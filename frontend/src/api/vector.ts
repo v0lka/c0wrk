@@ -2,8 +2,8 @@
 
 import { getApp } from './runtime'
 import { logger } from '@/lib/logger'
-import { isArrayOf, isGPUDevice, isVectorIndexDiagnosticsDump, isVectorStoreEntry } from '@/types/guards'
-import type { SearchRequest, VectorStoreEntry, VectorIndexStatus, VectorIndexDiagnosticsDump, GPUDeviceResponse } from '@/types/models'
+import { isArrayOf, isVectorGPUListResponse, isVectorIndexDiagnosticsDump, isVectorStoreEntry } from '@/types/guards'
+import type { SearchRequest, VectorStoreEntry, VectorIndexStatus, VectorIndexDiagnosticsDump, VectorGPUListResponse } from '@/types/models'
 
 export async function searchVectorStore(req: SearchRequest): Promise<VectorStoreEntry[]> {
   try {
@@ -72,25 +72,31 @@ export async function dumpVectorIndexDiagnostics(): Promise<VectorIndexDiagnosti
 }
 
 /**
- * List the GPUs visible on the machine (for the vector-index settings
- * device picker). The backend merges two external probe sources under a
- * bounded 2s probe budget each — `nvidia-smi --query-gpu=index,name`
- * (provider "cuda") and `vulkaninfo --summary` filtered to Intel
- * (provider "openvino"): machines without either tool yield an empty list
- * (absence of a driver's userspace means "no GPUs to offer", not a
- * failure); a present-but-failing driver (down, non-zero exit, timeout)
- * rejects the promise so the UI can distinguish "no hardware" from "probe
- * failed" — but only when no source answered; a healthy source wins over
- * a broken one. The result reflects what the drivers report right now —
- * the running embedder's facts travel in VectorIndexStatus, not here.
+ * List the GPUs visible on the machine plus the per-OS selectable-provider
+ * list, for the vector-index settings UI. The backend merges two external
+ * probe sources under a bounded 2s probe budget each — `nvidia-smi
+ * --query-gpu=index,name` (provider "cuda") and `vulkaninfo --summary`
+ * filtered to Intel (provider "openvino") — and adds the macOS CoreML entry
+ * (provider "coreml") on darwin with no probe at all: machines without any
+ * GPU tooling yield an empty device list (absence of a driver's userspace
+ * means "no GPUs to offer", not a failure); a present-but-failing driver
+ * (down, non-zero exit, timeout) rejects the promise so the UI can
+ * distinguish "no hardware" from "probe failed" — but only when no source
+ * answered; a healthy source wins over a broken one.
+ *
+ * `supported_providers` carries the per-OS selectable list ("auto", "cpu",
+ * then the hardware rungs the OS ladder carries) — the settings UI renders
+ * its provider options and decides the controls' visibility from this data
+ * instead of a host check. An unexpected response shape degrades to an
+ * empty payload (controls stay muted), never to a guessed one.
  */
-export async function listVectorIndexGPUs(): Promise<GPUDeviceResponse[]> {
+export async function listVectorIndexGPUs(): Promise<VectorGPUListResponse> {
   try {
     const app = getApp()
     const result = await app.ListVectorIndexGPUs()
-    if (!isArrayOf(result, isGPUDevice)) {
-      logger.error('listVectorIndexGPUs: unexpected response shape, returning []', result)
-      return []
+    if (!isVectorGPUListResponse(result)) {
+      logger.error('listVectorIndexGPUs: unexpected response shape, returning an empty payload', result)
+      return { devices: [], supported_providers: [] }
     }
     return result
   } catch (err) {

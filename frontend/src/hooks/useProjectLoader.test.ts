@@ -47,6 +47,7 @@ function makeProject(overrides: Partial<ProjectInfo> & { id: string }): ProjectI
     workspace_path: overrides.workspace_path ?? '/tmp',
     is_external: overrides.is_external ?? false,
     is_no_project: overrides.is_no_project ?? false,
+    archived: overrides.archived ?? false,
     created_at: overrides.created_at ?? '2026-01-01T00:00:00Z',
     last_active_at: overrides.last_active_at ?? '2026-01-01T00:00:00Z',
     ...overrides,
@@ -101,6 +102,17 @@ describe('pickMostRecentRealProject', () => {
     pickMostRecentRealProject(projects)
     expect(projects.map((p) => p.id)).toEqual(['old', 'new'])
   })
+
+  it('skips archived projects (ADR-169 D5) — the CODE-first default never lands in a read-only project', () => {
+    const archived = makeProject({ id: 'arch', archived: true, last_active_at: '2026-08-01T00:00:00Z' })
+    const live = makeProject({ id: 'live', last_active_at: '2026-01-01T00:00:00Z' })
+    expect(pickMostRecentRealProject([archived, live])).toEqual(live)
+  })
+
+  it('returns null when every real project is archived', () => {
+    const archived = makeProject({ id: 'arch', archived: true })
+    expect(pickMostRecentRealProject([archived])).toBeNull()
+  })
 })
 
 describe('pickStartupRestoreTarget', () => {
@@ -124,6 +136,12 @@ describe('pickStartupRestoreTarget', () => {
     const noProject = makeProject({ id: NO_PROJECT_ID, is_no_project: true })
     const real = makeProject({ id: 'real-1' })
     expect(pickStartupRestoreTarget([noProject, real], NO_PROJECT_ID)).toEqual(noProject)
+  })
+
+  it('skips an archived project (the backend already blanks the persisted id; this is the backstop)', () => {
+    const archived = makeProject({ id: 'arch', archived: true })
+    const live = makeProject({ id: 'live' })
+    expect(pickStartupRestoreTarget([archived, live], 'arch')).toBeNull()
   })
 })
 
@@ -353,5 +371,66 @@ describe('useProjectLoader — project:deleted cleanup', () => {
     // ...while every other project's entries are untouched.
     expect(useGitPanelStore.getState().activeTabByProject['p2']).toBe('history')
     expect(useUIStore.getState().workspaceTabByProject['p2']).toBe('semantics')
+  })
+})
+
+describe('useProjectLoader — project:archived (ADR-169 D1)', () => {
+  it('applies the event delta to the project store in both directions', async () => {
+    apiMocks.listProjects.mockResolvedValue([
+      makeProject({ id: 'p1', name: 'Alpha' }),
+      makeProject({ id: 'p2', name: 'Beta' }),
+    ])
+    renderLoader()
+    await flushMicrotasks()
+
+    const onArchived = subscribeHandlers.get('project:archived')
+    expect(onArchived).toBeTypeOf('function')
+
+    act(() => {
+      onArchived!({ id: 'p1', archived: true })
+    })
+    expect(useProjectStore.getState().projects?.find((p) => p.id === 'p1')?.archived).toBe(true)
+    expect(useProjectStore.getState().projects?.find((p) => p.id === 'p2')?.archived).toBe(false)
+
+    act(() => {
+      onArchived!({ id: 'p1', archived: false })
+    })
+    expect(useProjectStore.getState().projects?.find((p) => p.id === 'p1')?.archived).toBe(false)
+  })
+
+  it('drops malformed payloads without touching the store', async () => {
+    apiMocks.listProjects.mockResolvedValue([makeProject({ id: 'p1', name: 'Alpha' })])
+    renderLoader()
+    await flushMicrotasks()
+
+    const onArchived = subscribeHandlers.get('project:archived')!
+    act(() => {
+      onArchived('not-an-object')
+    })
+    act(() => {
+      onArchived({ id: 'p1' })
+    })
+    act(() => {
+      onArchived({ id: 1, archived: true })
+    })
+    expect(useProjectStore.getState().projects?.find((p) => p.id === 'p1')?.archived).toBe(false)
+  })
+})
+
+describe('useProjectLoader — archived startup restore', () => {
+  it('falls back to the most recent LIVE project when the persisted last-active project is archived', async () => {
+    const archived = makeProject({ id: 'arch', archived: true, last_active_at: '2026-08-01T00:00:00Z' })
+    const live = makeProject({ id: 'live', last_active_at: '2026-01-01T00:00:00Z' })
+    apiMocks.listProjects.mockResolvedValue([archived, live])
+    // A stale list can still name the archived project even though the
+    // backend blanks the id while archived — the frontend skips it too.
+    apiMocks.getLastActiveProjectID.mockResolvedValue('arch')
+
+    renderLoader()
+
+    await vi.waitFor(() => {
+      expect(switchMocks.switchProjectWithState).toHaveBeenCalledWith('live')
+    })
+    expect(switchMocks.switchProjectWithState).toHaveBeenCalledTimes(1)
   })
 })

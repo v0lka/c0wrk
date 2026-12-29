@@ -16,7 +16,7 @@ import (
 
 // TestServiceReasoningEffort pins the oneshot service policy's reasoning
 // resolution: the tier is mapped to the ACTIVE model's native wire spelling
-// via the model catalog (including architecture aliases), and unknown
+// via the model catalog, and unknown
 // models/families fail closed to "" (no reasoning field sent).
 func TestServiceReasoningEffort(t *testing.T) {
 	tests := []struct {
@@ -27,7 +27,6 @@ func TestServiceReasoningEffort(t *testing.T) {
 	}{
 		{"qwen3.8 off", "qwen3.8-max", llm.ReasoningTierOff, "Off"},
 		{"qwen3.8 minimal", "qwen3.8-max", llm.ReasoningTierMinimal, "low"},
-		{"bonsai alias off (catalog-first family)", "Bonsai 2 27B", llm.ReasoningTierOff, "Off"},
 		{"deepseek off (title/commit 1-shot tier)", "deepseek-v4-pro", llm.ReasoningTierOff, "Off"},
 		{"deepseek minimal", "deepseek-v4-pro", llm.ReasoningTierMinimal, "High"},
 		{"openai off degrades to minimal", "gpt-5", llm.ReasoningTierOff, "minimal"},

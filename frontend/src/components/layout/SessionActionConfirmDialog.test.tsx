@@ -81,11 +81,18 @@ describe('SessionActionConfirmDialog', () => {
     expect(buttonByText('Archive')).toBeUndefined()
   })
 
-  it('names the session in archive copy', () => {
+  it('names the session in archive copy (honest loss inventory, ADR-169)', () => {
     renderDialog(makePending({ kind: 'archive' }))
     expect(document.body.textContent).toContain('Archive session?')
     expect(document.body.textContent).toContain(
-      '"my-session" has a task in progress or unfinished. Archiving will cancel it and make the session read-only.',
+      '"my-session" has a task in progress or unfinished. Archiving will cancel it, make the session read-only and purge its disk artifacts',
+    )
+    // What is lost vs. what survives — the copy must state both halves.
+    expect(document.body.textContent).toContain(
+      'images, dumps, step dumps and logs are lost, and a managed worktree is released',
+    )
+    expect(document.body.textContent).toContain(
+      'The chat history stays in the database and the session\'s workspace survives',
     )
     expect(buttonByText('Archive')).toBeTruthy()
   })
@@ -100,6 +107,23 @@ describe('SessionActionConfirmDialog', () => {
     expect(document.body.textContent).toContain('Delete sessions?')
     expect(document.body.textContent).toContain(
       'Branch "feature/long-branch" groups 2 sessions. Deleting will cancel any running tasks and permanently remove the sessions and their files.',
+    )
+  })
+
+  it('uses count-aware group copy for an archive group (loss inventory, ADR-169)', () => {
+    renderDialog(
+      makePending({
+        kind: 'archive',
+        sessionName: 'feature/long-branch',
+        sessionIds: ['s-1', 's-2'],
+      }),
+    )
+    expect(document.body.textContent).toContain('Archive sessions?')
+    expect(document.body.textContent).toContain(
+      'Branch "feature/long-branch" groups 2 sessions. Archiving will cancel any tasks in progress, make the sessions read-only and purge their disk artifacts',
+    )
+    expect(document.body.textContent).toContain(
+      'The chat history stays in the database and the sessions\' workspaces survive',
     )
   })
 

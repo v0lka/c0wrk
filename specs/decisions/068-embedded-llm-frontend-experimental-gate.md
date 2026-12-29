@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted → Partially supersedes [ADR-044](./044-model-profiles-out-of-experimental.md) (the "experimental.enabled gates only E2S" scope claim only; the Model Profiles graduation — its own master toggle, no builder gate, always-visible tab — stands unchanged) and the same incidental clause in [ADR-056](./056-research-always-on-global-seeding.md) (whose substantive decision — RESEARCH always on, never gated — stands unchanged)
+Superseded by [163](./163-embedded-llm-removed.md)
 
 ## Context
 

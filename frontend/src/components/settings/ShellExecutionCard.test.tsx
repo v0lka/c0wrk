@@ -17,6 +17,7 @@ vi.mock('@/lib/logger', () => ({
 
 import { ShellExecutionCard } from './ShellExecutionCard'
 import type { ShellExecSettingsResponse } from '@/types/models'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 const PLACEHOLDER = '{command}'
 
@@ -61,10 +62,9 @@ function setInputValue(el: HTMLInputElement, value: string) {
 async function pickShell(ariaLabel: string, optionLabel: string) {
   const trigger = container.querySelector<HTMLButtonElement>(`button[aria-label="${ariaLabel}"]`)
   if (!trigger) throw new Error(`${ariaLabel} dropdown not found`)
-  await act(async () => {
+  await withVirtualTimers(() => {
     trigger.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-    await new Promise((r) => setTimeout(r, 10))
-  })
+  }, 10)
   const option = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'))
     .find((o) => o.textContent?.includes(optionLabel))
   if (!option) throw new Error(`Option "${optionLabel}" not found in ${ariaLabel} menu`)

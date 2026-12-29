@@ -98,17 +98,53 @@ const (
 	// openvino.go.
 	ExecutionProviderOpenVINO = "openvino"
 
+	// ExecutionProviderCoreML runs inference on Apple Silicon via the CoreML
+	// execution provider, which dispatches the graph across the ANE, GPU and
+	// CPU compute units per CoreML's own policy. Unlike OpenVINO the provider
+	// is compiled into the stock macOS ONNX Runtime build
+	// (onnxruntime-osx-arm64; evidence probe:
+	// TestCoreMLProbe_StockDarwinLibraryHasCoreML) — no plugin registration
+	// and no separate library flavor (the T0.1 spike verdict recorded in
+	// specs/domains/updates.md). CoreML exposes no device selection through
+	// the onnxruntime_go surface, so a non-zero device_id is a hard error
+	// (the same loud-configuration rule as OpenVINO), and the provider on any
+	// non-darwin host is a hard error too — a portable config must fail
+	// loudly where it cannot be honored, never degrade silently (ADR-045).
+	// See coreml.go for the append call.
+	ExecutionProviderCoreML = "coreml"
+
+	// ExecutionProviderDirectML runs inference on any DirectX 12 GPU (NVIDIA,
+	// AMD, Intel — no per-vendor driver stack or plugin build required) via
+	// the DirectML execution provider, windows-only. Like CoreML the provider
+	// is registered through the generic EP-API surface at append time: the
+	// wrapper resolves OrtGetExecutionProviderApi("DML") inside the append
+	// call, so a CPU-only ONNX Runtime library fails closed right there (the
+	// same loud-failure invariant as an explicit cuda/openvino request,
+	// ADR-045) — the DML-capable windows/amd64 build ships DirectML.dll
+	// beside onnxruntime.dll. Device selection is supported: deviceID is the
+	// DXGI adapter ordinal (0 = primary adapter, per IDXGIFactory::EnumAdapters
+	// order), a negative value is a hard error. Unlike CoreML the runtime's
+	// memory-pattern optimization is not supported by the DML EP (the ONNX
+	// Runtime DirectML documentation requires disabling it), so the append
+	// call turns memory patterns off itself before appending — see directml.go.
+	// On any non-windows host an explicit request is a hard error naming the
+	// constraint — a portable config must fail loudly where it cannot be
+	// honored, never degrade silently (ADR-045). See directml.go for the
+	// append call.
+	ExecutionProviderDirectML = "directml"
+
 	// ExecutionProviderAuto asks NewEmbedder to prefer a hardware execution
 	// provider and fall back to the CPU provider when none is available.
-	// The attempts run in a fixed ladder — CUDA first (the largest measured
-	// win), then the OpenVINO plugin — and the CPU provider is the terminal
-	// fallback, reached only after the last rung. A rung is skipped or fails
-	// for concrete reasons: the CPU-only ONNX Runtime build, a missing
-	// driver, a missing OpenVINO plugin, an invalid device id — and a rung
-	// whose options build but whose session cannot be created on the device
-	// advances the ladder at the session stage the same way (see
-	// advanceAutoLadderSession). Unlike an explicit ExecutionProviderCUDA or
-	// ExecutionProviderOpenVINO request, the fallback downgrades the request
+	// The attempts run the per-OS ladder (providerLadder) — CoreML on
+	// darwin, DirectML on windows, CUDA first (the largest measured win)
+	// then the OpenVINO plugin on linux — and the CPU provider is the
+	// terminal fallback, reached only after the last rung. A rung is skipped or fails for concrete reasons: the CPU-only
+	// ONNX Runtime build, a missing driver, a missing OpenVINO plugin, an
+	// invalid device id — and a rung whose options build but whose session
+	// cannot be created on the device advances the ladder at the session
+	// stage the same way (see advanceAutoLadderSession). Unlike an explicit
+	// ExecutionProviderCUDA, ExecutionProviderOpenVINO or
+	// ExecutionProviderCoreML request, the fallback downgrades the request
 	// to a WARN log naming every failed attempt instead of failing
 	// NewEmbedder. Which provider actually won is observable via
 	// Embedder.ExecutionProvider.
@@ -124,11 +160,11 @@ func normalizeExecutionProvider(provider string) (string, error) {
 	switch provider {
 	case "":
 		return ExecutionProviderCPU, nil
-	case ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderAuto:
+	case ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderCoreML, ExecutionProviderDirectML, ExecutionProviderAuto:
 		return provider, nil
 	default:
-		return "", fmt.Errorf("unknown execution provider %q (want %q, %q, %q or %q)",
-			provider, ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderAuto)
+		return "", fmt.Errorf("unknown execution provider %q (want %q, %q, %q, %q, %q or %q)",
+			provider, ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderCoreML, ExecutionProviderDirectML, ExecutionProviderAuto)
 	}
 }
 
@@ -142,16 +178,19 @@ func normalizeExecutionProvider(provider string) (string, error) {
 // allocated via ort.NewSessionOptions and configured: SetCpuMemArena(false)
 // when disableCPUMemArena is set, SetIntraOpNumThreads for a positive
 // intraOpThreads, an appended CUDA execution provider for provider ==
-// ExecutionProviderCUDA, and an appended OpenVINO execution provider for
-// provider == ExecutionProviderOpenVINO. ortLibraryPath is the main ONNX
-// Runtime shared library path; only the OpenVINO provider reads it (to locate
-// its plugin beside the library) — the CPU and CUDA providers ignore it.
+// ExecutionProviderCUDA, an appended OpenVINO execution provider for provider
+// == ExecutionProviderOpenVINO, an appended CoreML execution provider for
+// provider == ExecutionProviderCoreML, and an appended DirectML execution
+// provider for provider == ExecutionProviderDirectML. ortLibraryPath is the
+// main ONNX Runtime shared library path; only the OpenVINO provider reads it
+// (to locate its plugin beside the library) — the CPU, CUDA, CoreML and
+// DirectML providers ignore it.
 //
 // ONNX Runtime never selects a GPU on its own: without an explicit
 // AppendExecutionProviderCUDA call it executes the graph on the CPU provider
 // even when the shared library is a GPU build. That is why a non-nil
-// *SessionOptions is mandatory for the hardware providers (cuda, openvino)
-// regardless of the thread count.
+// *SessionOptions is mandatory for the hardware providers (cuda, openvino,
+// coreml, directml) regardless of the thread count.
 //
 // The ONNX Runtime environment must be initialized before calling this with
 // anything but the legacy nil-returning combination, because
@@ -161,6 +200,10 @@ func normalizeExecutionProvider(provider string) (string, error) {
 // function: the append calls copy what they need, so partial options are
 // destroyed before returning.
 func buildSessionOptions(provider, ortLibraryPath string, deviceID, intraOpThreads int, disableCPUMemArena bool) (*ort.SessionOptions, error) {
+	return buildSessionOptionsForModel(provider, ortLibraryPath, deviceID, intraOpThreads, disableCPUMemArena, nil)
+}
+
+func buildSessionOptionsForModel(provider, ortLibraryPath string, deviceID, intraOpThreads int, disableCPUMemArena bool, coreMLOptions map[string]string) (*ort.SessionOptions, error) {
 	normalized, err := normalizeExecutionProvider(provider)
 	if err != nil {
 		return nil, err
@@ -171,7 +214,9 @@ func buildSessionOptions(provider, ortLibraryPath string, deviceID, intraOpThrea
 
 	cuda := normalized == ExecutionProviderCUDA
 	openvino := normalized == ExecutionProviderOpenVINO
-	if !cuda && !openvino && intraOpThreads <= 0 && !disableCPUMemArena {
+	coreml := normalized == ExecutionProviderCoreML
+	directml := normalized == ExecutionProviderDirectML
+	if !cuda && !openvino && !coreml && !directml && intraOpThreads <= 0 && !disableCPUMemArena {
 		return nil, nil
 	}
 
@@ -203,6 +248,23 @@ func buildSessionOptions(provider, ortLibraryPath string, deviceID, intraOpThrea
 			return nil, err
 		}
 	}
+	if coreml {
+		if coreMLOptions != nil {
+			err = appendCoreMLOptions(opts, deviceID, coreMLOptions)
+		} else {
+			err = appendCoreMLProvider(opts, deviceID)
+		}
+		if err != nil {
+			_ = opts.Destroy()
+			return nil, err
+		}
+	}
+	if directml {
+		if err := appendDirectMLProvider(opts, deviceID); err != nil {
+			_ = opts.Destroy()
+			return nil, err
+		}
+	}
 	return opts, nil
 }
 
@@ -226,99 +288,95 @@ func appendCUDAProvider(opts *ort.SessionOptions, deviceID int) error {
 	return nil
 }
 
-// onnxSession holds a reusable ONNX Runtime session with pre-allocated tensors
-// for fixed-capacity batch inference. Creating an ONNX session is expensive
-// (~2s for model loading + graph optimization), while inference is fast
-// (~50ms). Reusing the session eliminates per-call overhead: one session with
-// capacity 1 serves the single-text fast path, and one session with the
-// configured batch capacity serves all multi-text EmbedDocuments calls
-// (smaller batches are zero-padded up to the capacity).
+// onnxSession keeps the model and backing arrays across changes in row count.
+// See specs/decisions/177-exact-embedding-batch-rows.md.
 type onnxSession struct {
-	session    *ort.AdvancedSession
+	session *ort.DynamicAdvancedSession
+	tensorViews
+	idsData, maskData, typesData []int64
+	outputData                   []float32
+	batchSize                    int
+	seqLen                       int
+	hiddenDim                    int
+	telemetry                    *Telemetry
+	closed                       atomic.Bool
+}
+
+type tensorViews struct {
 	inputIDs   *ort.Tensor[int64]
 	attMask    *ort.Tensor[int64]
 	tokenTypes *ort.Tensor[int64]
 	output     *ort.Tensor[float32]
-	batchSize  int // fixed row capacity of the input/output tensors
-	seqLen     int
-	hiddenDim  int
-	telemetry  *Telemetry
-	closed     atomic.Bool
 }
 
-// newONNXSession creates a persistent ONNX session whose input tensors are
-// shaped [batchSize, seqLen] and output tensor [batchSize, seqLen, hiddenDim].
-// batchSize is the fixed capacity of the session; individual runs may feed
-// fewer rows (see runBatch). The session and its tensors are kept alive for
-// reuse across multiple calls.
-// opts may be nil (legacy behavior) or a *SessionOptions produced by
-// buildSessionOptions to limit intra-op parallelism. opts ownership is NOT
-// transferred: the caller keeps the handle and must destroy it separately.
+// The caller retains ownership of opts.
 func newONNXSession(modelPath string, batchSize, seqLen, hiddenDim int, opts *ort.SessionOptions, telemetry *Telemetry) (*onnxSession, error) {
+	return openONNXSession(modelPath, nil, batchSize, seqLen, hiddenDim, opts, telemetry)
+}
+
+func openONNXSession(modelPath string, model []byte, batchSize, seqLen, hiddenDim int, opts *ort.SessionOptions, telemetry *Telemetry) (*onnxSession, error) {
 	if batchSize < 1 {
 		return nil, fmt.Errorf("batchSize must be >= 1, got %d", batchSize)
 	}
-	inputShape := ort.NewShape(int64(batchSize), int64(seqLen))
-
-	inputIDsData := make([]int64, batchSize*seqLen)
-	inputIDsTensor, err := ort.NewTensor(inputShape, inputIDsData)
-	if err != nil {
-		return nil, fmt.Errorf("creating input_ids tensor: %w", err)
+	size := batchSize * seqLen
+	s := &onnxSession{
+		idsData: make([]int64, size), maskData: make([]int64, size), typesData: make([]int64, size),
+		outputData: make([]float32, size*hiddenDim),
+		batchSize:  batchSize, seqLen: seqLen, hiddenDim: hiddenDim, telemetry: telemetry,
 	}
-
-	attMaskData := make([]int64, batchSize*seqLen)
-	attMaskTensor, err := ort.NewTensor(inputShape, attMaskData)
-	if err != nil {
-		_ = inputIDsTensor.Destroy()
-		return nil, fmt.Errorf("creating attention_mask tensor: %w", err)
+	if err := s.bindRows(batchSize); err != nil {
+		return nil, err
 	}
-
-	tokenTypesData := make([]int64, batchSize*seqLen)
-	tokenTypesTensor, err := ort.NewTensor(inputShape, tokenTypesData)
-	if err != nil {
-		_ = inputIDsTensor.Destroy()
-		_ = attMaskTensor.Destroy()
-		return nil, fmt.Errorf("creating token_type_ids tensor: %w", err)
+	inputs := []string{"input_ids", "attention_mask", "token_type_ids"}
+	outputs := []string{"last_hidden_state"}
+	var session *ort.DynamicAdvancedSession
+	var err error
+	if model == nil {
+		session, err = ort.NewDynamicAdvancedSession(modelPath, inputs, outputs, opts)
+	} else {
+		session, err = ort.NewDynamicAdvancedSessionWithONNXData(model, inputs, outputs, opts)
 	}
-
-	outputShape := ort.NewShape(int64(batchSize), int64(seqLen), int64(hiddenDim))
-	outputTensor, err := ort.NewEmptyTensor[float32](outputShape)
 	if err != nil {
-		_ = inputIDsTensor.Destroy()
-		_ = attMaskTensor.Destroy()
-		_ = tokenTypesTensor.Destroy()
-		return nil, fmt.Errorf("creating output tensor: %w", err)
-	}
-
-	session, err := ort.NewAdvancedSession(
-		modelPath,
-		[]string{"input_ids", "attention_mask", "token_type_ids"},
-		[]string{"last_hidden_state"},
-		[]ort.Value{inputIDsTensor, attMaskTensor, tokenTypesTensor},
-		[]ort.Value{outputTensor},
-		opts,
-	)
-	if err != nil {
-		_ = inputIDsTensor.Destroy()
-		_ = attMaskTensor.Destroy()
-		_ = tokenTypesTensor.Destroy()
-		_ = outputTensor.Destroy()
+		s.tensorViews.destroy()
 		return nil, fmt.Errorf("creating ONNX session: %w", err)
 	}
-
+	s.session = session
 	onnxSessionsCreated.Add(1)
+	return s, nil
+}
 
-	return &onnxSession{
-		session:    session,
-		inputIDs:   inputIDsTensor,
-		attMask:    attMaskTensor,
-		tokenTypes: tokenTypesTensor,
-		output:     outputTensor,
-		batchSize:  batchSize,
-		seqLen:     seqLen,
-		hiddenDim:  hiddenDim,
-		telemetry:  telemetry,
-	}, nil
+// Replace the current views only after all four handles are valid.
+func (s *onnxSession) bindRows(n int) error {
+	size := n * s.seqLen
+	if s.inputIDs != nil && len(s.inputIDs.GetData()) == size {
+		return nil
+	}
+	shape := ort.NewShape(int64(n), int64(s.seqLen))
+	var next tensorViews
+	var err error
+	next.inputIDs, err = ort.NewTensor(shape, s.idsData[:size])
+	if err != nil {
+		return fmt.Errorf("creating input_ids tensor: %w", err)
+	}
+	next.attMask, err = ort.NewTensor(shape, s.maskData[:size])
+	if err != nil {
+		next.destroy()
+		return fmt.Errorf("creating attention_mask tensor: %w", err)
+	}
+	next.tokenTypes, err = ort.NewTensor(shape, s.typesData[:size])
+	if err != nil {
+		next.destroy()
+		return fmt.Errorf("creating token_type_ids tensor: %w", err)
+	}
+	outputShape := ort.NewShape(int64(n), int64(s.seqLen), int64(s.hiddenDim))
+	next.output, err = ort.NewTensor(outputShape, s.outputData[:size*s.hiddenDim])
+	if err != nil {
+		next.destroy()
+		return fmt.Errorf("creating output tensor: %w", err)
+	}
+	s.tensorViews.destroy()
+	s.tensorViews = next
+	return nil
 }
 
 // run executes inference using the persistent session with the given input data.
@@ -333,31 +391,13 @@ func (s *onnxSession) run(inputIDs, attMask, tokenTypes []int64) ([]float32, err
 		return nil, fmt.Errorf("input length mismatch: got (%d,%d,%d), want seqLen=%d",
 			len(inputIDs), len(attMask), len(tokenTypes), s.seqLen)
 	}
-	copy(s.inputIDs.GetData(), inputIDs)
-	copy(s.attMask.GetData(), attMask)
-	copy(s.tokenTypes.GetData(), tokenTypes)
-
-	inferenceStarted := time.Now()
-	runErr := s.session.Run()
-	// Count every attempt (not only successes) so InferenceCount always
-	// equals Stages[StageONNXInference].Calls and a derived average
-	// inference latency stays meaningful after transient failures.
-	s.telemetry.observeInference(1, 1, time.Since(inferenceStarted))
-	if runErr != nil {
-		return nil, fmt.Errorf("running ONNX inference: %w", runErr)
+	results, err := s.runBatch(1, inputIDs, attMask, tokenTypes)
+	if err != nil {
+		return nil, err
 	}
-	onnxInferenceRuns.Add(1)
-
-	results := meanPoolAndNormalize(s.output.GetData(), attMask, 1, s.seqLen, s.hiddenDim)
 	return results[0], nil
 }
 
-// runBatch executes ONE inference on the persistent batch session for the
-// first n rows of the flattened inputs. Each input slice must hold exactly
-// n*seqLen elements in row-major order ([n, seqLen]). Rows n..batchSize-1 of
-// the session tensors are zero-padded so they cannot influence the returned
-// embeddings; pooling covers only the first n rows, and padded rows are
-// never pooled.
 func (s *onnxSession) runBatch(n int, inputIDs, attMask, tokenTypes []int64) ([][]float32, error) {
 	if s == nil || s.closed.Load() {
 		return nil, errors.New("ONNX session is closed")
@@ -371,32 +411,22 @@ func (s *onnxSession) runBatch(n int, inputIDs, attMask, tokenTypes []int64) ([]
 			len(inputIDs), len(attMask), len(tokenTypes), want)
 	}
 
-	// Zero the full tensors first so any rows beyond n are zero-padded, then
-	// copy the n real rows over the front. This also clears stale data from
-	// prior inferences for rows the current call no longer fills.
-	idsData := s.inputIDs.GetData()
-	maskData := s.attMask.GetData()
-	typesData := s.tokenTypes.GetData()
-	clear(idsData)
-	clear(maskData)
-	clear(typesData)
-	copy(idsData, inputIDs)
-	copy(maskData, attMask)
-	copy(typesData, tokenTypes)
+	if err := s.bindRows(n); err != nil {
+		return nil, err
+	}
+	copy(s.inputIDs.GetData(), inputIDs)
+	copy(s.attMask.GetData(), attMask)
+	copy(s.tokenTypes.GetData(), tokenTypes)
 
 	inferenceStarted := time.Now()
-	runErr := s.session.Run()
-	// Count every attempt (not only successes) — see run for the rationale.
-	s.telemetry.observeInference(n, s.batchSize, time.Since(inferenceStarted))
+	runErr := s.session.Run([]ort.Value{s.inputIDs, s.attMask, s.tokenTypes}, []ort.Value{s.output})
+	s.telemetry.observeInference(n, n, time.Since(inferenceStarted))
 	if runErr != nil {
 		return nil, fmt.Errorf("running ONNX inference: %w", runErr)
 	}
 	onnxInferenceRuns.Add(1)
 
-	// Rows are independent, so pool over the n real rows only; padded rows
-	// are never touched.
-	pooled := meanPoolAndNormalize(s.output.GetData(), maskData, n, s.seqLen, s.hiddenDim)
-	return pooled, nil
+	return meanPoolAndNormalize(s.output.GetData(), attMask, n, s.seqLen, s.hiddenDim), nil
 }
 
 // destroy releases the session and all associated tensors exactly once.
@@ -408,6 +438,11 @@ func (s *onnxSession) destroy() {
 		_ = s.session.Destroy()
 		s.session = nil
 	}
+	s.tensorViews.destroy()
+	s.idsData, s.maskData, s.typesData, s.outputData = nil, nil, nil, nil
+}
+
+func (s *tensorViews) destroy() {
 	if s.inputIDs != nil {
 		_ = s.inputIDs.Destroy()
 		s.inputIDs = nil

@@ -110,6 +110,32 @@ export async function archiveSession(id: string): Promise<void> {
   }
 }
 
+/**
+ * Archive a session carrying the user's explicit decisions about its managed
+ * worktree (ADR-169 D2) — the typed counterpart of `ArchiveSessionWithOptions`.
+ * The release pre-flight runs before any session state is touched, so a
+ * blocked archive leaves the session, its tree and its branch fully intact
+ * and retryable. Like `deleteSessionWithOptions` this wrapper does not log or
+ * wrap the failure: the refusal (`session deletion blocked: <reason>
+ * (confirm via <option>)`) must reach the caller intact — recognize it with
+ * `parseSessionDeleteBlock`, then re-issue the archive with the named option
+ * once the user confirms. Unarchiving never blocks (a flag flip), so the
+ * plain `archiveSession` toggle is the right call for that direction.
+ */
+export async function archiveSessionWithOptions(
+  id: string,
+  options: SessionDeleteOptionsUI = {},
+): Promise<void> {
+  if (typeof id !== 'string' || id.trim() === '') {
+    throw new Error('archiveSessionWithOptions: session id is required')
+  }
+  const app = getApp()
+  await app.ArchiveSessionWithOptions(id.trim(), {
+    confirm_uncommitted_loss: options.confirmUncommittedLoss === true,
+    unlock_locked_tree: options.unlockLockedTree === true,
+  })
+}
+
 export async function pinSession(id: string): Promise<void> {
   try {
     const app = getApp()

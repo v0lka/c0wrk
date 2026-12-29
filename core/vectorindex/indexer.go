@@ -752,33 +752,24 @@ func (idx *Indexer) attachSnapshotPass(ctx context.Context, workspacePath, legac
 
 	idx.onProgress(PhasePreparation, IndexStatePreparing, 0, 0, "")
 	ensureErr := idx.service.EnsureCorpus(ctx, storage, key, legacyBranch, func() error {
-		// The build lease is held: bind the working store to the corpus,
-		// run the full pass through the ordinary pipeline, publish, and
-		// ONLY THEN release the corpus's read-write residents — the lease
-		// settles with no write handle left behind, so a concurrent
-		// attacher's read-only open never contends the lexical lock.
+		// The build lease is held. buildSnapshotCorpus (indexer_delta.go)
+		// assembles the corpus — from the NEAREST published corpus when one
+		// qualifies (ADR-166), otherwise through the ordinary full pass —
+		// and releases the corpus's read-write residents only after
+		// publication, so the lease settles with no write handle left
+		// behind and a concurrent attacher's read-only open never contends
+		// the lexical lock.
 		//
-		// Every release is OWNERSHIP-GATED (CloseWorkingStoreIfCurrent):
-		// the lease is single-flight per snapshot KEY, so an attach of a
-		// different snapshot racing this build can displace the working
-		// store between the full pass and the publish — that slot is the
-		// displacer's now, and closing it would strand the displacer's
-		// pass on a nil collection mid-commit (a process-killing panic in
-		// chromem's commit goroutines). A displaced build simply fails its
-		// own publish and replays on the next attach.
-		if err := idx.service.BuildCorpusStore(ctx, key); err != nil {
-			return err
-		}
-		if err := idx.IndexFull(ctx, workspacePath); err != nil {
-			idx.service.CloseWorkingStoreIfCurrent(key)
-			return err
-		}
-		if err := idx.service.PublishCorpus(ctx, key); err != nil {
-			idx.service.CloseWorkingStoreIfCurrent(key)
-			return err
-		}
-		idx.service.CloseWorkingStoreIfCurrent(key)
-		return nil
+		// Every release is OWNERSHIP-GATED (CloseWorkingStoreIfCurrent): the
+		// lease is single-flight per snapshot KEY and the build slot
+		// (ADR-164) serializes BUILDS, but an attach of a different,
+		// already-published snapshot racing this build still rebinds the
+		// working store to its overlay between the full pass and the
+		// publish — that slot is the displacer's now, and closing it would
+		// strand the displacer's pass on a nil collection mid-commit (a
+		// process-killing panic in chromem's commit goroutines). A displaced
+		// build simply fails its own publish and replays on the next attach.
+		return idx.buildSnapshotCorpus(ctx, workspacePath, key)
 	}, func() {
 		idx.onProgress(PhaseMigration, IndexStateMigrating, 0, 0, "")
 	})
@@ -824,7 +815,14 @@ func sanitizeChunkContent(content []byte) ([]byte, bool) {
 // callers — and a spent budget refuses the file with
 // ErrReadSkipBudgetExhausted before any read is attempted, so a sick pass
 // cannot strand wedged reader goroutines without bound.
-func (idx *Indexer) processFile(filePath, root string, budget *readSkipBudget) ([]chromem.Document, []lexical.Doc, error) {
+//
+// The third return value is the file's SKIPPED verdict (see skippedFile): set
+// exactly when processFile fully examined the file and deliberately produced
+// no documents (content policy, chunk-count cap) — the pass records it in the
+// sidecar so the file is examined once. nil for every indexed file, for the
+// pre-read refusals ValidateCollection already excludes from its walk
+// (non-regular, oversized, binary, empty), and for every error.
+func (idx *Indexer) processFile(filePath, root string, budget *readSkipBudget) ([]chromem.Document, []lexical.Doc, *skippedFile, error) {
 	// The occurrence coordinate: root-relative when the file sits under the
 	// bound root, the absolute path otherwise (identity must be stable even
 	// for paths a caller feeds from outside the tree).
@@ -841,7 +839,7 @@ func (idx *Indexer) processFile(filePath, root string, budget *readSkipBudget) (
 	// optimization).
 	info, statErr := os.Stat(filePath)
 	if statErr != nil {
-		return nil, nil, fmt.Errorf("stat file %s: %w", filePath, statErr)
+		return nil, nil, nil, fmt.Errorf("stat file %s: %w", filePath, statErr)
 	}
 	// Only regular files are read: processFile may be reached via a watcher
 	// event that bypasses the walk, and a FIFO/socket/device planted at a
@@ -850,12 +848,12 @@ func (idx *Indexer) processFile(filePath, root string, budget *readSkipBudget) (
 	// never blocks, so the skip costs nothing and no open is attempted.
 	if !info.Mode().IsRegular() {
 		idx.logger.Debug("skipping non-regular file", "path", filePath)
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	if tooLargeForIndex(info.Size(), idx.maxFileSize) {
 		idx.logger.Debug("skipping oversized file", "path", filePath, "size", info.Size(),
 			"limit", idx.maxFileSize)
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 
 	// Read watchdog: safeio hardens the OPEN (FIFOs/devices refused via the
@@ -867,7 +865,7 @@ func (idx *Indexer) processFile(filePath, root string, budget *readSkipBudget) (
 	// the file. A spent budget refuses before the read so no further readers
 	// are attempted.
 	if budget != nil && budget.exhausted() {
-		return nil, nil, fmt.Errorf("reading file %s: %w: skipping before the read", filePath, ErrReadSkipBudgetExhausted)
+		return nil, nil, nil, fmt.Errorf("reading file %s: %w: skipping before the read", filePath, ErrReadSkipBudgetExhausted)
 	}
 
 	// Bounded header pre-read rejects multi-GB binary assets (.onnx,
@@ -882,13 +880,13 @@ func (idx *Indexer) processFile(filePath, root string, budget *readSkipBudget) (
 		return binaryHeaderFn(filePath)
 	})
 	if timedOut {
-		return nil, nil, readTimeoutSkipError(filePath, budget)
+		return nil, nil, nil, readTimeoutSkipError(filePath, budget)
 	}
 	if bErr != nil {
-		return nil, nil, fmt.Errorf("reading file %s: %w", filePath, bErr)
+		return nil, nil, nil, fmt.Errorf("reading file %s: %w", filePath, bErr)
 	}
 	if binary {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 
 	readFileFn := idx.readFileFn
@@ -896,26 +894,34 @@ func (idx *Indexer) processFile(filePath, root string, budget *readSkipBudget) (
 		return readFileFn(filePath)
 	})
 	if timedOut {
-		return nil, nil, readTimeoutSkipError(filePath, budget)
+		return nil, nil, nil, readTimeoutSkipError(filePath, budget)
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("reading file %s: %w", filePath, err)
+		return nil, nil, nil, fmt.Errorf("reading file %s: %w", filePath, err)
 	}
 
 	if len(content) == 0 {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
+
+	// The raw-bytes hash is computed before any verdict: a skipped file's
+	// sidecar record carries it (see skippedFile), exactly like an indexed
+	// one, so ValidateCollection's unchanged-file detection treats both the
+	// same way.
+	hash := idx.hashFn(content)
 
 	// Content policy runs on the SAME raw bytes ValidateCollection reads, so
 	// the skip verdict is identical on both paths regardless of UTF-8
-	// validity; a skipped file produces no documents and its raw-hash sidecar
-	// entry is simply never written.
+	// validity; a skipped file produces no documents, and its sidecar entry
+	// records the verdict (skippedFile) instead of a chunk set — the file is
+	// examined once, not re-detected as new on every pass.
 	if reason, skip := DetectContentSkip(content, idx.contentFilter); skip {
 		idx.logger.Info("skipping file by content policy", "path", filePath, "reason", reason)
-		return nil, nil, nil
+		return nil, nil, &skippedFile{
+			info: fileHashInfoFromStat(relPath, info, hash),
+			skip: sidecarSkip{kind: skipKindContentPolicy, detail: string(reason)},
+		}, nil
 	}
-
-	hash := idx.hashFn(content)
 
 	// The embedding tokenizer panics on invalid UTF-8, and such
 	// bytes pass the NUL-header check above, so sanitize before chunking
@@ -929,17 +935,22 @@ func (idx *Indexer) processFile(filePath, root string, budget *readSkipBudget) (
 
 	chunks, err := idx.chunkFn(filePath, content, idx.maxChunkSize, idx.overlap)
 	if err != nil {
-		return nil, nil, fmt.Errorf("chunking file %s: %w", filePath, err)
+		return nil, nil, nil, fmt.Errorf("chunking file %s: %w", filePath, err)
 	}
 
 	// Chunk-count guard: a pathological chunker result (a data-format file
 	// fragmented into tens of thousands of tiny chunks) would hang/OOM the
-	// embedder via AddDocuments; the cap turns it into a clean WARN skip.
-	// See the canonical rationale on DefaultMaxChunksPerFile.
+	// embedder via AddDocuments; the cap turns it into a clean WARN skip
+	// recorded in the sidecar (the verdict names the cap it was made under,
+	// so raising max_chunks_per_file re-examines the file). See the canonical
+	// rationale on DefaultMaxChunksPerFile.
 	if len(chunks) > idx.maxChunksPerFile {
 		idx.logger.Warn("skipping file: chunk count exceeds per-file cap",
 			"path", filePath, "chunks", len(chunks), "cap", idx.maxChunksPerFile)
-		return nil, nil, nil
+		return nil, nil, &skippedFile{
+			info: fileHashInfoFromStat(relPath, info, hash),
+			skip: sidecarSkip{kind: skipKindChunkCap, detail: strconv.Itoa(idx.maxChunksPerFile)},
+		}, nil
 	}
 
 	fileName := filepath.Base(filePath)
@@ -983,7 +994,19 @@ func (idx *Indexer) processFile(filePath, root string, budget *readSkipBudget) (
 			Content:  chunk.Content,
 		})
 	}
-	return vecDocs, lexDocs, nil
+	return vecDocs, lexDocs, nil, nil
+}
+
+// skippedFile is processFile's deliberate "examined, not indexed" verdict for
+// one file: the per-file facts (hash/size/mtime of the exact bytes examined,
+// keyed by the occurrence coordinate) plus the reason. The pass records it in
+// the file-hash sidecar as a SKIPPED entry (see skipMarkerPrefix) instead of
+// writing nothing, so ValidateCollection's stat fast path keeps the file seen
+// — it is detected once, never "new" on every pass — and re-examines it when
+// its bytes, the chunker configuration or the recorded cap change.
+type skippedFile struct {
+	info fileHashInfo
+	skip sidecarSkip
 }
 
 // prepUnit is one file's output from the preparation stage: the parallel
@@ -998,8 +1021,12 @@ type prepUnit struct {
 	path     string
 	skipped  bool
 	fatalErr error
-	vecDocs  []chromem.Document
-	lexDocs  []lexical.Doc
+	// skip carries a deliberate skip verdict (content policy / chunk cap) — a
+	// successful preparation that produced no documents; the consumer records
+	// it in the sidecar. Distinct from `skipped` (a per-file FAILURE).
+	skip    *skippedFile
+	vecDocs []chromem.Document
+	lexDocs []lexical.Doc
 }
 
 // streamPreparedFiles fans file preparation out across idx.prepWorkers
@@ -1018,8 +1045,12 @@ type prepUnit struct {
 // The stream closes after every path has been prepared, skipped, or dropped:
 // every send and the feeder select on ctx.Done(), so a consumer that returns
 // early never deadlocks the pool — the feeder stops feeding, workers abandon
-// in-flight sends, all goroutines exit.
-func (idx *Indexer) streamPreparedFiles(ctx context.Context, paths []string, root, skipLogLabel string, budget *readSkipBudget, wd *passWatchdog) <-chan prepUnit {
+// in-flight sends, all goroutines exit. The returned join waits for every
+// prep worker to return: the consumer calls it after an early return so a
+// worker that already logged its skip Warn (or is about to) has finished
+// before the pass reports its terminal error — the pass's diagnostic surface
+// is complete when indexPrepared returns.
+func (idx *Indexer) streamPreparedFiles(ctx context.Context, paths []string, root, skipLogLabel string, budget *readSkipBudget, wd *passWatchdog) (stream <-chan prepUnit, join func()) {
 	in := make(chan string)
 	out := make(chan prepUnit)
 
@@ -1039,11 +1070,11 @@ func (idx *Indexer) streamPreparedFiles(ctx context.Context, paths []string, roo
 				// the most recently started read.
 				wd.heartbeat(StageReadHashChunk, path)
 				prepStarted := time.Now()
-				vecDocs, lexDocs, err := idx.processFile(path, root, budget)
+				vecDocs, lexDocs, skip, err := idx.processFile(path, root, budget)
 				idx.telemetry.observe(StageReadHashChunk, len(vecDocs), time.Since(prepStarted))
 				// Completion is progress and re-arms the stall watchdog.
 				wd.heartbeat(StageReadHashChunk, path)
-				unit := prepUnit{path: path, vecDocs: vecDocs, lexDocs: lexDocs}
+				unit := prepUnit{path: path, vecDocs: vecDocs, lexDocs: lexDocs, skip: skip}
 				if err != nil {
 					if errors.Is(err, ErrReadSkipBudgetExhausted) {
 						// The pass refusal travels to the consumer as a
@@ -1054,7 +1085,7 @@ func (idx *Indexer) streamPreparedFiles(ctx context.Context, paths []string, roo
 						idx.logger.Warn(skipLogLabel, "path", path, "error", err)
 						unit.skipped = true
 					}
-					unit.vecDocs, unit.lexDocs = nil, nil
+					unit.vecDocs, unit.lexDocs, unit.skip = nil, nil, nil
 				}
 				select {
 				case out <- unit:
@@ -1081,7 +1112,7 @@ func (idx *Indexer) streamPreparedFiles(ctx context.Context, paths []string, roo
 		}
 	}()
 
-	return out
+	return out, wg.Wait
 }
 
 // indexPass is one full/incremental pass's staged-acquisition guard (ADR-123):
@@ -1230,8 +1261,8 @@ type pendingFile struct {
 // documentAccumulator decouples ONNX inference batches from chromem commit
 // windows (embedding optimization policy: see
 // specs/decisions/036-vector-index-embedding-optimization-policy.md).
-// pendingInference stays below one configured inference batch between Add
-// calls, pendingCommit below one bounded commit window between drains.
+// A positive missLimit aligns unique misses across files, bounded by one
+// commit window of waiting documents. See specs/domains/workspace.md.
 type documentAccumulator struct {
 	service   *Service
 	telemetry *Telemetry
@@ -1241,12 +1272,22 @@ type documentAccumulator struct {
 	// commits and sidecar publishes take identity-checked windows.
 	pass             *indexPass
 	cache            *embeddingCache
+	missLimit        int
+	plan             *embeddingPlan
 	pendingInference []pendingDocument
 	pendingCommit    []pendingDocument
 }
 
 func newDocumentAccumulator(service *Service, telemetry *Telemetry, pass *indexPass) *documentAccumulator {
+	var limit int
+	if pref, ok := service.batchEmbedder.(interface{ PreferredBatchMultiple() int }); ok {
+		capacity := min(service.embeddingBatchSize, embeddingCommitWindowSize)
+		if n := pref.PreferredBatchMultiple(); n > 1 && n <= capacity {
+			limit = capacity - capacity%n
+		}
+	}
 	return &documentAccumulator{
+		missLimit:        limit,
 		service:          service,
 		telemetry:        telemetry,
 		pass:             pass,
@@ -1272,13 +1313,25 @@ func (a *documentAccumulator) addFile(ctx context.Context, vecDocs []chromem.Doc
 			return fmt.Errorf("vector/lexical document ID mismatch at offset %d: %q != %q", i, vecDocs[i].ID, lexDocs[i].ID)
 		}
 		a.pendingInference = append(a.pendingInference, pendingDocument{vec: vecDocs[i], lex: lexDocs[i], file: file})
-		if len(a.pendingInference) == a.service.embeddingBatchSize {
+		if a.batchReady(vecDocs[i]) {
 			if err := a.embedPending(ctx); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// batchReady counts actual inference work for providers with a group size.
+func (a *documentAccumulator) batchReady(doc chromem.Document) bool {
+	if a.missLimit == 0 {
+		return len(a.pendingInference) == a.service.embeddingBatchSize
+	}
+	if a.plan == nil {
+		a.plan = newEmbeddingPlan(a.cache, a.missLimit)
+	}
+	a.plan.addDocument(doc, a.service.telemetry)
+	return len(a.plan.misses) == a.missLimit || len(a.pendingInference) == embeddingCommitWindowSize
 }
 
 func (a *documentAccumulator) finish(ctx context.Context) error {
@@ -1300,14 +1353,25 @@ func (a *documentAccumulator) embedPending(ctx context.Context) error {
 	for i := range a.pendingInference {
 		docs[i] = a.pendingInference[i].vec
 	}
-	a.telemetry.observeBatch(len(docs), a.service.embeddingBatchSize)
+	if a.plan == nil {
+		a.telemetry.observeBatch(len(docs), a.service.embeddingBatchSize)
+	} else if len(a.plan.misses) != 0 {
+		a.telemetry.observeBatch(len(a.plan.misses), a.missLimit)
+	}
 	a.pass.wd.heartbeat(StageEmbedding, "")
 	embedStarted := time.Now()
 	// Inference runs OUTSIDE the service write window (ADR-123) through the
 	// cache captured with the pass's working-store identity; a displacement
 	// renders the work moot (wasted inference, never corruption) and the
 	// commit window aborts the pass.
-	kept, dropped, err := a.service.embedSubBatchFrom(ctx, docs, a.cache)
+	plan := a.plan
+	if plan == nil {
+		plan = newEmbeddingPlan(a.cache, len(docs))
+		for i := range docs {
+			plan.addDocument(docs[i], a.service.telemetry)
+		}
+	}
+	kept, dropped, err := a.service.embedPlanned(ctx, docs, plan)
 	a.telemetry.observe(StageEmbedding, len(docs), time.Since(embedStarted))
 	if err != nil {
 		return err
@@ -1339,6 +1403,8 @@ func (a *documentAccumulator) embedPending(ctx context.Context) error {
 			}
 		}
 	}
+	a.plan = nil
+	clear(a.pendingInference)
 	a.pendingInference = a.pendingInference[:0]
 	// Files whose LAST chunk poison-dropped completed during inference: their
 	// sidecar publish (publish-after-commit — every committed chunk of such a
@@ -1405,9 +1471,8 @@ func (a *documentAccumulator) publishFileIfComplete(file *pendingFile) {
 
 // indexPrepared runs one indexing pass over paths: a bounded pool of
 // idx.prepWorkers goroutines prepares files (read/hash/chunk) while this
-// single consumer streams their documents through one configured-capacity
-// inference accumulator and a separate bounded chromem commit window; the
-// inference tail flushes once, at pass end. Embedding stays single-threaded.
+// single consumer streams documents through a bounded inference accumulator
+// and a separate chromem commit window. Embedding stays single-threaded.
 //
 // Staged acquisition (ADR-123): preparation touches no shared state and
 // inference runs through the embedding cache captured with the pass's
@@ -1434,7 +1499,7 @@ func (idx *Indexer) indexPrepared(ctx context.Context, paths []string, o indexPi
 	defer cancel()
 
 	budget := newReadSkipBudget(fileReadTimeoutSkipBudget)
-	units := idx.streamPreparedFiles(poolCtx, paths, o.root, o.skipLogLabel, budget, pass.wd)
+	units, joinPrep := idx.streamPreparedFiles(poolCtx, paths, o.root, o.skipLogLabel, budget, pass.wd)
 
 	progress := o.progressStart
 	var vecBatch []chromem.Document
@@ -1443,6 +1508,10 @@ func (idx *Indexer) indexPrepared(ctx context.Context, paths []string, o indexPi
 	if idx.service.batchEmbedder != nil {
 		accumulator = newDocumentAccumulator(idx.service, idx.telemetry, pass)
 	}
+	// Deliberate skip verdicts (content policy / chunk cap) collected across the
+	// pass and recorded in ONE identity-checked window after the final document
+	// flush — the same deferred-persistence discipline as every sidecar upsert.
+	var skippedFiles []skippedFile
 
 	for unit := range units {
 		if err := ctx.Err(); err != nil {
@@ -1451,12 +1520,22 @@ func (idx *Indexer) indexPrepared(ctx context.Context, paths []string, o indexPi
 		// The read-timeout skip budget refusal: the pass's one explicit
 		// per-file failure. Returning cancels the pool, so already-fed
 		// paths are dropped without reads instead of stranding further
-		// reader goroutines.
+		// reader goroutines. The cancel is issued before joining: a worker
+		// that already spent an allowance logs its skip Warn after
+		// processFile returns, so the join waits for the diagnostic surface
+		// to be complete before the refusal is reported to the caller. The
+		// join is bounded by the per-file read watchdog (every in-flight
+		// read times out at its deadline and returns).
 		if unit.fatalErr != nil {
+			cancel()
+			joinPrep()
 			return progress, unit.fatalErr
 		}
 		if unit.skipped && !o.countSkipped {
 			continue
+		}
+		if unit.skip != nil {
+			skippedFiles = append(skippedFiles, *unit.skip)
 		}
 		if !unit.skipped {
 			if accumulator != nil {
@@ -1495,9 +1574,7 @@ func (idx *Indexer) indexPrepared(ctx context.Context, paths []string, o indexPi
 		return progress, fmt.Errorf("%s: %w", o.cancelMsg, err)
 	}
 
-	// Flush remaining documents. The batch path carries inference tails across
-	// file boundaries and commit windows, so only the final pass drain may be
-	// underfilled. The legacy path retains its historical 50-document flush.
+	// Drain the final inference tail before committing the remaining documents.
 	if accumulator != nil {
 		if finishErr := accumulator.finish(ctx); finishErr != nil {
 			return progress, fmt.Errorf("flushing accumulated documents: %w", finishErr)
@@ -1513,6 +1590,16 @@ func (idx *Indexer) indexPrepared(ctx context.Context, paths []string, o indexPi
 			return progress, fmt.Errorf("adding final document batch: %w", addErr)
 		}
 		idx.logger.Debug("final batch embedded successfully")
+	}
+	if len(skippedFiles) > 0 {
+		pass.wd.heartbeat(StageChromemCommit, "")
+		if err := pass.window("recording skipped files", func() error {
+			idx.service.recordSkippedFilesLocked(skippedFiles)
+			return nil
+		}); err != nil {
+			return progress, err
+		}
+		idx.logger.Debug("recorded skipped files in the sidecar", "count", len(skippedFiles))
 	}
 	return progress, nil
 }
@@ -1593,7 +1680,13 @@ func (idx *Indexer) RebuildLexical(ctx context.Context) error {
 	}
 
 	paths := make([]string, 0, len(hashes))
-	for fp := range hashes {
+	for fp, entry := range hashes {
+		// A skipped entry (see skipMarkerPrefix) has no documents to mirror;
+		// it is neither a skip cause nor a set-less entry, so it must not
+		// count toward the "nothing eligible" fallback either.
+		if entrySkipped(entry) {
+			continue
+		}
 		paths = append(paths, fp)
 	}
 	slices.Sort(paths)
@@ -1697,6 +1790,13 @@ func (idx *Indexer) RebuildLexical(ctx context.Context) error {
 // workspace root is bound); root resolves it to the absolute source path for
 // this rebuild's reads, while the emitted IDs stay keyed by the coordinate.
 func (idx *Indexer) lexicalDocsForSidecarFile(key, entry, root string) (docs []lexical.Doc, reason string) {
+	// A skipped entry committed no chunks, so there is nothing to mirror and
+	// nothing the incremental pass could repair (the file stays seen) — the
+	// sidecar-driven walk filters such entries out; this guard keeps direct
+	// callers from re-chunking a file the index deliberately refused.
+	if skip, ok := fileHashEntrySkipped(entry); ok {
+		return nil, "skipped at index time (" + skip.kind + ")"
+	}
 	entryFP := fileHashEntryChunkerFP(entry)
 	if entryFP == "" {
 		return nil, lexicalSkipNoFingerprint

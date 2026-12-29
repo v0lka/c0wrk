@@ -3,10 +3,7 @@ import { create } from 'zustand'
 /**
  * Experimental-features switch, loaded once from GetConfig and updated in place
  * when the user toggles it in Settings. Its gated features are the E2S
- * execution mode, the embedded local model's frontend surfaces (the
- * Settings → LLM block plus the model's entries in BOTH model pickers — the
- * default-model picker and the chat toolbar's ModelCombobox; backend RPCs stay
- * ungated), and the General tab's Session Statistics settings block. The
+ * execution mode and the General tab's Session Statistics settings block. The
  * chat toolbar's branch/workspace picker (`SessionWorkspaceSelector`) is NOT
  * gated — it renders regardless of this switch. Model Profiles is a
  * first-class feature and is not gated either.

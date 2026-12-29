@@ -6,16 +6,15 @@ import { create } from 'zustand'
  * `resolved_profile_id` / `suggested_profile_id`) — see `useModelProfilesGate`.
  * Single source of truth for the goal-mode block and profile identity /
  * recommendation state. `suggestedProfileId` is reserved surface: no component
- * renders it yet (the Bonsai banner resolves its recommendation through the
- * model catalog, not this field); it stays latched so a future recommendation
- * UI starts from live state.
+ * renders it yet; it stays latched so a future recommendation UI starts from
+ * live state.
  *
  * `activeProfileId` is the STORED id, verbatim; `resolvedProfileId` is the id
  * the backend resolver resolved it to (retired-predefined alias / soft
- * fallback applied). Value-wise decisions — the Bonsai banner's "already on
- * the preset?" check — compare against `resolvedProfileId`, never the
- * verbatim id: a legacy dashed id that already resolves to the bonsai preset
- * must not re-trigger the advisory.
+ * fallback applied). Value-wise decisions — an "is the active profile the
+ * recommended one?" check — compare against `resolvedProfileId`, never the
+ * verbatim id: a legacy spelling that already resolves to the recommended
+ * profile must not re-trigger the advisory.
  *
  * GetModelProfiles is deliberately not issued by this store's refresh path:
  * it is a consuming read that drains the one-shot profile notices Settings

@@ -523,42 +523,42 @@ func TestCustomModelProfileNameLimitCountsRunes(t *testing.T) {
 	}
 }
 
-// TestPredefinedBonsaiIDCannotCollideWithLegacyCustom pins the upgrade
-// compatibility the dotted embedded preset id exists for. Against the
-// pre-bonsai catalog a custom profile named "Bonsai 2 27B" was creatable and
-// derives exactly the id "bonsai-2-27b" (generateCustomModelProfileID collapses
-// every non-[a-z0-9] run to '-'), so a dash-only predefined id would have
-// claimed it on upgrade: the load would drop the operator's stored profile and
-// ensureStoreWritable would then refuse every later custom write. The dotted
-// "bonsai.2-27b" spelling cannot be produced by the custom generator, so the
-// legacy entry keeps loading, stays resolvable as the active profile with its
-// own tuning, and ordinary custom CRUD survives the catalog growth.
-func TestPredefinedBonsaiIDCannotCollideWithLegacyCustom(t *testing.T) {
+// TestPredefinedDottedIDCannotCollideWithCustom pins the upgrade
+// compatibility the dotted predefined ids exist for. A custom profile named
+// after the same model derives a DASH-only id ("Qwen3.8-27B" →
+// "qwen3-8-27b": generateCustomModelProfileID collapses every non-[a-z0-9]
+// run to '-'), so a predefined id containing a dot can never be claimed by a
+// custom profile — a dash-only preset id would have claimed the operator's
+// stored profile on upgrade: the load would drop it and ensureStoreWritable
+// would then refuse every later custom write. The custom entry therefore
+// keeps loading, stays resolvable as the active profile with its own tuning,
+// and ordinary custom CRUD survives beside the predefined catalog.
+func TestPredefinedDottedIDCannotCollideWithCustom(t *testing.T) {
 	dir := t.TempDir()
 	path := ModelProfilesPath(dir)
 
-	// The pre-upgrade state: a custom profile under the id a dash-only
-	// embedded preset would later claim.
-	legacy, err := CreateCustomModelProfile("Bonsai 2 27B", storeTestConfigB(), nil)
+	// The pre-upgrade state: a custom profile named after a model whose
+	// predefined id is dotted.
+	legacy, err := CreateCustomModelProfile("Qwen3.8-27B", storeTestConfigB(), nil)
 	if err != nil {
 		t.Fatalf("create legacy custom profile: %v", err)
 	}
-	if legacy.ID != "bonsai-2-27b" {
-		t.Fatalf("legacy id = %q, want the slug the custom generator derives for the name (bonsai-2-27b)", legacy.ID)
+	if legacy.ID != "qwen3-8-27b" {
+		t.Fatalf("legacy id = %q, want the slug the custom generator derives for the name (qwen3-8-27b)", legacy.ID)
 	}
 	if err := SaveCustomModelProfiles(path, []ModelProfile{legacy}); err != nil {
 		t.Fatalf("save legacy store: %v", err)
 	}
 
-	// The post-upgrade load through the production catalog path: the enlarged
-	// predefined catalog must not reject the formerly valid entry.
+	// The post-upgrade load through the production catalog path: the predefined
+	// catalog must not reject the formerly valid entry.
 	catalog, warnings := LoadModelProfilesCatalog(dir)
 	if len(warnings) != 0 {
 		t.Fatalf("catalog load produced warnings: %v", warnings)
 	}
-	pre, ok := FindModelProfile(catalog, "bonsai.2-27b")
+	pre, ok := FindModelProfile(catalog, "qwen3.8-27b")
 	if !ok || pre.Kind != ModelProfileKindPredefined {
-		t.Fatalf("predefined bonsai.2-27b missing from the catalog: %+v (ok=%v)", pre, ok)
+		t.Fatalf("predefined qwen3.8-27b missing from the catalog: %+v (ok=%v)", pre, ok)
 	}
 	got, ok := FindModelProfile(catalog, legacy.ID)
 	if !ok || got.Kind != ModelProfileKindCustom {
@@ -570,7 +570,7 @@ func TestPredefinedBonsaiIDCannotCollideWithLegacyCustom(t *testing.T) {
 
 	// Identity resolution: the persisted active-profile reference keeps
 	// resolving to the OPERATOR'S custom tuning, not to the predefined preset
-	// that now sits beside it in the catalog.
+	// named after the same model.
 	resolved, resolveWarnings := ResolveModelProfilesConfig(
 		ModelProfilesPersistConfig{Enabled: true, ActiveProfile: legacy.ID}, catalog)
 	if len(resolveWarnings) != 0 {
@@ -583,8 +583,8 @@ func TestPredefinedBonsaiIDCannotCollideWithLegacyCustom(t *testing.T) {
 		!reflect.DeepEqual(resolved.Context, legacy.Config.Context) {
 		t.Fatalf("resolved values drifted from the legacy custom tuning:\n got=%+v\nwant=%+v", resolved, legacy.Config)
 	}
-	if reflect.DeepEqual(resolved.Sampling, pre.Config.Sampling) {
-		t.Fatalf("resolved sampling equals the predefined preset's (%+v): the identity was substituted", resolved.Sampling)
+	if reflect.DeepEqual(resolved.Context, pre.Config.Context) {
+		t.Fatalf("resolved context equals the predefined preset's (%+v): the identity was substituted", resolved.Context)
 	}
 
 	// Store writability: the fail-closed writer still accepts the store, so

@@ -368,6 +368,86 @@ func (f *FrontendAPI) UpdateMCPServers(servers map[string]config.MCPServerConfig
 	return nil
 }
 
+// GetMCPPathExtensions returns the mcp.path_extensions list — the directories
+// prepended to the PATH of every stdio MCP server process
+// (specs/domains/capabilities.md § PATH extensions). The list is copied out
+// of the config lock, and the wire shape is ALWAYS an array: a nil config or
+// an empty list yields an empty slice, never nil.
+func (f *FrontendAPI) GetMCPPathExtensions() []string {
+	f.configMu.RLock()
+	defer f.configMu.RUnlock()
+	if f.config == nil {
+		return []string{}
+	}
+	src := f.config.MCP.PathExtensions
+	out := make([]string, len(src))
+	copy(out, src)
+	return out
+}
+
+// UpdateMCPPathExtensions replaces mcp.path_extensions wholesale and
+// hot-reloads the gateway. Unlike UpdateCapabilityModes (policy — no gateway
+// work), a PATH change is TOPOLOGY for stdio servers: the child environment
+// changes, so the gateway must reconnect them to pick the new PATH up
+// (fl1nt's configChanged sees the Env diff on every stdio entry). An empty
+// list clears the setting.
+//
+// Locking contract mirrors UpdateMCPServers: saveMu serializes whole save
+// sequences; configMu covers only the field mutation and the bounded disk
+// write, never the ReconfigureMCP propagation — a queued writer stops
+// RWMutex readers, so the write lock across a reconfigure would freeze the
+// settings dialog behind an unreachable endpoint.
+func (f *FrontendAPI) UpdateMCPPathExtensions(paths []string) error {
+	// Strict save gate first: an invalid list mutates nothing and never
+	// reaches the gateway.
+	if err := config.ValidateMCPPathExtensions(paths); err != nil {
+		return fmt.Errorf("invalid MCP PATH extensions: %w", err)
+	}
+
+	f.saveMu.Lock()
+	defer f.saveMu.Unlock()
+
+	f.configMu.Lock()
+	if f.config == nil {
+		f.configMu.Unlock()
+		return errors.New("config not initialized")
+	}
+	// Copy: the stored config must never alias the caller's slice. An empty
+	// list is stored as nil, the shape the load normalizer produces, so the
+	// in-memory config matches what the next launch would hold.
+	var stored []string
+	if len(paths) > 0 {
+		stored = make([]string, len(paths))
+		copy(stored, paths)
+	}
+	f.config.MCP.PathExtensions = stored
+
+	if err := f.persistConfig(); err != nil {
+		f.log().Warn("failed to persist MCP PATH extensions", "error", err)
+	}
+
+	// Snapshot what the reconfigure needs while the lock is still held; after
+	// the unlock f.config must only be touched under configMu again.
+	b := f.builder()
+	bcfg := f.toBuilderConfigLocked()
+	f.configMu.Unlock()
+
+	// --- Heavy work below runs OUTSIDE configMu (readers stay responsive) ---
+	// saveMu is still held, so concurrent MCP config writes are serialized;
+	// the propagation is bounded by mcpReconfigureTimeout, a ctx the gateway
+	// reconfigure's server.Connect honours.
+	if b != nil {
+		reconfigureCtx, cancel := context.WithTimeout(context.Background(), mcpReconfigureTimeout)
+		err := b.ReconfigureMCP(reconfigureCtx, bcfg)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("failed to reconfigure MCP gateway: %w", err)
+		}
+	}
+
+	return nil
+}
+
 // validateMCPServerConfig validates a single MCP server configuration.
 func validateMCPServerConfig(name string, cfg config.MCPServerConfig) error {
 	transport := cfg.Transport

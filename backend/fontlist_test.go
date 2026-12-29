@@ -122,9 +122,9 @@ func TestListFontFamilies_StubbedSeam(t *testing.T) {
 	})
 
 	t.Run("nil list with nil error is available but empty", func(t *testing.T) {
-		// A fontless system (successful fc-list, zero fonts) is a working
-		// enumeration mechanism: Available=true, an empty — never nil, so
-		// the wire payload is [] — list.
+		// A fontless system (a successful reader run, zero fonts) is a
+		// working enumeration mechanism: Available=true, an empty — never
+		// nil, so the wire payload is [] — list.
 		f := &FrontendAPI{listFontFamiliesFn: func(monospace bool) ([]string, error) {
 			return nil, nil
 		}}
@@ -144,8 +144,8 @@ func TestListFontFamilies_StubbedSeam(t *testing.T) {
 
 	t.Run("monospace flag is passed through to the reader", func(t *testing.T) {
 		// The RPC owns no filtering of its own — the flag must reach the
-		// seam verbatim (fontlist_linux.go turns it into the `:mono`
-		// fontconfig pattern).
+		// seam verbatim (each platform reader turns it into its fixed-pitch
+		// filter, e.g. fontconfig's `:mono` pattern on Linux).
 		var seen []bool
 		f := &FrontendAPI{listFontFamiliesFn: func(monospace bool) ([]string, error) {
 			seen = append(seen, monospace)
@@ -163,10 +163,11 @@ func TestListFontFamilies_StubbedSeam(t *testing.T) {
 }
 
 // TestListFontFamilies_NilSeamUsesRealRead exercises the production read
-// path (listFontFamilies): on Linux with fontconfig installed it must report
-// real families; anywhere else (non-Linux build, no fc-list) the read errors
-// and the RPC reports unavailable. Both outcomes are correct, so the test
-// only skips when the environment read itself fails.
+// path (listFontFamilies): with the host platform's reader working
+// (fontconfig on Linux, CoreText on macOS, GDI on Windows) it must report
+// real families; anywhere the reader is unusable the read errors and the
+// RPC reports unavailable. Both outcomes are correct, so the test only
+// skips when the environment read itself fails.
 func TestListFontFamilies_NilSeamUsesRealRead(t *testing.T) {
 	families, err := listFontFamilies(false)
 	if err != nil {
@@ -202,10 +203,12 @@ func TestListFontFamilies_NilSeamUsesRealRead(t *testing.T) {
 		}
 	}
 
-	// The monospace narrowing (the `:mono` fontconfig pattern) must stay a
-	// subset of the full listing: every family fontconfig tags as mono is
-	// also an installed family. This is exactly the invariant the picker
-	// relies on — the mono combobox is a filtered view of the same space.
+	// The monospace narrowing (the platform's fixed-pitch filter:
+	// fontconfig's `:mono` pattern on Linux, the CoreText mono trait on
+	// macOS, GDI's FIXED_PITCH bit on Windows) must stay a subset of the
+	// full listing: every family the platform tags as mono is also an
+	// installed family. This is exactly the invariant the picker relies on —
+	// the mono combobox is a filtered view of the same space.
 	mono, err := listFontFamilies(true)
 	if err != nil {
 		t.Skipf("listFontFamilies(mono) unavailable in this environment: %v", err)

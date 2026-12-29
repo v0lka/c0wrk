@@ -3,6 +3,8 @@
 package desktop
 
 import (
+	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -96,9 +98,9 @@ Gtk.main()
 		xidCh <- strings.TrimSpace(string(buf[:n]))
 	}()
 	var scratchXID string
-	select {
-	case scratchXID = <-xidCh:
-	case <-time.After(5 * time.Second):
+	if xid, reported := awaitWithin(xidCh, scratchXIDWatchdog); reported {
+		scratchXID = xid
+	} else {
 		t.Skip("scratch window did not report its XID")
 	}
 	if scratchXID == "" {
@@ -109,15 +111,7 @@ Gtk.main()
 	// root's _NET_CLIENT_LIST (the production discovery reads exactly that
 	// list). Finding it via xdotool by name is NOT enough — unmanaged
 	// windows are searchable too.
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		list := mustOut(t, "xprop", "-root", "_NET_CLIENT_LIST")
-		hex := "0x" + strconv.FormatUint(parseXID(t, scratchXID), 16)
-		if strings.Contains(list, hex) {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	awaitRootProperty(t, "_NET_CLIENT_LIST", "0x"+strconv.FormatUint(parseXID(t, scratchXID), 16))
 
 	// Repoint _NET_WM_PID at THIS test process so the production PID match
 	// finds the scratch window (the XID stays owned by the subprocess; only
@@ -132,16 +126,8 @@ Gtk.main()
 		t.Fatal("x11ActivateOwnWindow returned false on a live X session with an owned window")
 	}
 
-	deadline = time.Now().Add(2 * time.Second)
-	active := ""
-	for time.Now().Before(deadline) {
-		active = strings.TrimSpace(mustOut(t, "xdotool", "getactivewindow"))
-		if active == scratchXID {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if active != scratchXID {
+	awaitRootProperty(t, "_NET_ACTIVE_WINDOW", "0x"+strconv.FormatUint(parseXID(t, scratchXID), 16))
+	if active := strings.TrimSpace(mustOut(t, "xdotool", "getactivewindow")); active != scratchXID {
 		t.Fatalf("activation did not make the owned window active: %s, want %s", active, scratchXID)
 	}
 
@@ -167,6 +153,51 @@ Gtk.main()
 		_ = exec.CommandContext(t.Context(), "xdotool", "windowactivate", activeBefore).Run()
 	}
 }
+
+// awaitRootProperty parks until the root-window property reports a value
+// containing want. `xprop -spy` prints the current value and then every
+// change, so the wait is a stream read instead of a sampling loop; the bound
+// only fails a hang (a watchdog, never an absence sample) and is read from
+// the watchdogAfter seam.
+func awaitRootProperty(t *testing.T, property, want string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "xprop", "-spy", "-root", property)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Skipf("cannot stream %s: %v", property, err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Skipf("cannot start xprop -spy %s: %v", property, err)
+	}
+	defer func() {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	}()
+	found := make(chan struct{})
+	go func() {
+		defer func() { _ = stdout.Close() }()
+		scanner := bufio.NewScanner(stdout)
+		for scanner.Scan() {
+			if strings.Contains(scanner.Text(), want) {
+				close(found)
+				return
+			}
+		}
+	}()
+	if _, ok := awaitWithin(found, rootPropertyWatchdog); !ok {
+		t.Fatalf("%s never reported %s (the window manager did not act in time)", property, want)
+	}
+}
+
+// scratchXIDWatchdog and rootPropertyWatchdog bound the waits above (the
+// scratch subprocess reporting its XID, the window manager publishing a root
+// property): hang diagnosis windows, never elapsed-time assertions.
+const (
+	scratchXIDWatchdog   = 5 * time.Second
+	rootPropertyWatchdog = 10 * time.Second
+)
 
 func mustOut(t *testing.T, name string, args ...string) string {
 	t.Helper()

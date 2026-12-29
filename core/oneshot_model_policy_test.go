@@ -38,7 +38,7 @@ func TestOneshotServices_ModelMatrix(t *testing.T) {
 		{"glm-4.7", "Off", "On"}, {"gpt-5", "minimal", "minimal"},
 		{"gpt-5.1", "none", "low"}, {"gpt-5.3-codex", "low", "low"},
 		{"gpt-5-pro", "high", "high"}, {"gpt-5.2-pro", "medium", "medium"},
-		{"qwen3.8-max", "Off", "low"}, {"Bonsai 2 27B", "Off", "low"},
+		{"qwen3.8-max", "Off", "low"},
 		{"deepseek-v4-pro", "Off", "High"}, {"claude-sonnet-4-5", "Off", "On"},
 		{"gemini-2.5-pro", "MINIMAL", "MINIMAL"}, {"kimi-k3", "low", "low"},
 		{"kimi-k2", "", ""}, {"totally-unknown-model", "", ""},

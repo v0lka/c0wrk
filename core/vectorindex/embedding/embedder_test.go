@@ -407,7 +407,7 @@ func TestBuildSessionOptions_UnknownProvider(t *testing.T) {
 	// working GPU setup. "auto" is likewise refused here: it is a NewEmbedder
 	// directive, not a constructible provider. Rejection happens before any
 	// ONNX call, so this test needs no shared library.
-	for _, provider := range []string{"CUDA", "gpu", "cuda11", "coreml", ExecutionProviderAuto} {
+	for _, provider := range []string{"CUDA", "gpu", "cuda11", ExecutionProviderAuto} {
 		opts, err := buildSessionOptions(provider, "", 0, 0, false)
 		if err == nil {
 			t.Errorf("buildSessionOptions(%q, \"\", 0, 0) error = nil, want non-nil", provider)
@@ -452,7 +452,7 @@ func (p *providerLogs) contains(substr string) bool {
 // loud-rejection requirement: a typo must produce an error, never a silent
 // CPU degradation.
 func TestNormalizeExecutionProvider(t *testing.T) {
-	for _, provider := range []string{"", ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderAuto} {
+	for _, provider := range []string{"", ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderCoreML, ExecutionProviderDirectML, ExecutionProviderAuto} {
 		got, err := normalizeExecutionProvider(provider)
 		if err != nil {
 			t.Errorf("normalizeExecutionProvider(%q) error = %v, want nil", provider, err)
@@ -466,7 +466,7 @@ func TestNormalizeExecutionProvider(t *testing.T) {
 			t.Errorf("normalizeExecutionProvider(%q) = %q, want %q", provider, got, want)
 		}
 	}
-	for _, provider := range []string{"CUDA", "gpu", "cuda11", "coreml", "OpenVINO", "Auto"} {
+	for _, provider := range []string{"CUDA", "gpu", "cuda11", "OpenVINO", "Auto"} {
 		if _, err := normalizeExecutionProvider(provider); err == nil {
 			t.Errorf("normalizeExecutionProvider(%q) error = nil, want non-nil", provider)
 		}
@@ -505,7 +505,7 @@ func TestNewEmbedder_UnknownExecutionProvider(t *testing.T) {
 // touched.
 func TestNewEmbedder_NegativeDeviceID(t *testing.T) {
 	destroys := onnxEnvDestroys.Load()
-	for _, provider := range []string{ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderAuto} {
+	for _, provider := range []string{ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderCoreML, ExecutionProviderAuto} {
 		_, err := NewEmbedder(EmbedderConfig{
 			ModelPath:         "m.onnx",
 			TokenizerPath:     "t.json",
@@ -567,7 +567,7 @@ func TestNewEmbedder_FailurePaths_NeverDestroyEnv(t *testing.T) {
 	// Negative DeviceID (validation): rejected for every provider before
 	// ONNX is touched, unlike an out-of-range positive ordinal, which stays a
 	// runtime provider rejection.
-	for _, provider := range []string{ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderAuto} {
+	for _, provider := range []string{ExecutionProviderCPU, ExecutionProviderCUDA, ExecutionProviderOpenVINO, ExecutionProviderCoreML, ExecutionProviderAuto} {
 		if _, err := NewEmbedder(EmbedderConfig{
 			ModelPath: "m.onnx", TokenizerPath: "t.json", LibraryPath: "lib.so",
 			ExecutionProvider: provider,
@@ -622,8 +622,10 @@ func TestNewEmbedder_FailurePaths_NeverDestroyEnv(t *testing.T) {
 // Which library the process loaded is decided once by TestMain, so this test
 // is driven by probing the loaded environment: it runs (rather than skips)
 // exactly when the initialized library is a CPU-only build AND the OpenVINO
-// plugin is absent — with the plugin present the ladder legitimately lands on
-// openvino instead of degrading to the CPU.
+// plugin is absent AND the library lacks the CoreML EP — with the plugin
+// present the ladder legitimately lands on
+// openvino instead of degrading to the CPU, and with the CoreML EP present
+// (every stock darwin build) the darwin ladder's CoreML rung wins instead.
 func TestNewEmbedder_ExecutionProviderAuto_CPUOnlyBuild(t *testing.T) {
 	libPath := testLibraryPath(t)
 	tokPath := testTokenizerPath(t)
@@ -633,6 +635,9 @@ func TestNewEmbedder_ExecutionProviderAuto_CPUOnlyBuild(t *testing.T) {
 	}
 	if openVINOPluginAvailable(t) {
 		t.Skip("OpenVINO plugin is installed; auto resolves to openvino instead of degrading to the CPU")
+	}
+	if librarySupportsCoreML(t) {
+		t.Skip("ONNX Runtime library carries the CoreML EP (every stock darwin build); the darwin ladder's CoreML rung wins instead of degrading to the CPU")
 	}
 
 	logs := newProviderLogs()
@@ -837,6 +842,9 @@ func TestNewEmbedder_ExecutionProviderAuto_NamesOpenVINOReason(t *testing.T) {
 	if openVINOPluginAvailable(t) {
 		t.Skip("OpenVINO plugin is installed; the OpenVINO rung would win the ladder")
 	}
+	if librarySupportsCoreML(t) {
+		t.Skip("ONNX Runtime library carries the CoreML EP (every stock darwin build); the darwin ladder's CoreML rung wins instead of degrading to the CPU")
+	}
 
 	logs := newProviderLogs()
 	destroys := onnxEnvDestroys.Load()
@@ -913,9 +921,11 @@ func xpuComputeMaxUtilization(xpuSMI string, samples int) float64 {
 
 // TestLadderIndex pins the rung lookup the session-stage ladder walk starts
 // from: hardware providers map to their ladder position, the CPU fallback is
-// not a rung.
+// not a rung. The lookup is per-ladder — a darwin rung list contains CoreML
+// only, so CUDA is not a rung there.
 func TestLadderIndex(t *testing.T) {
 	t.Parallel()
+	linuxLadder := providerLadder("linux")
 	for _, tc := range []struct {
 		provider string
 		want     int
@@ -925,8 +935,41 @@ func TestLadderIndex(t *testing.T) {
 		{ExecutionProviderCPU, -1},
 		{ExecutionProviderAuto, -1},
 	} {
-		if got := ladderIndex(tc.provider); got != tc.want {
-			t.Errorf("ladderIndex(%q) = %d, want %d", tc.provider, got, tc.want)
+		if got := ladderIndex(linuxLadder, tc.provider); got != tc.want {
+			t.Errorf("ladderIndex(linux, %q) = %d, want %d", tc.provider, got, tc.want)
+		}
+	}
+	darwinLadder := providerLadder("darwin")
+	if got := ladderIndex(darwinLadder, ExecutionProviderCoreML); got != 0 {
+		t.Errorf("ladderIndex(darwin, %q) = %d, want 0", ExecutionProviderCoreML, got)
+	}
+	if got := ladderIndex(darwinLadder, ExecutionProviderCUDA); got != -1 {
+		t.Errorf("ladderIndex(darwin, %q) = %d, want -1 (CUDA is not a darwin rung)", ExecutionProviderCUDA, got)
+	}
+}
+
+// TestProviderLadder pins the per-OS auto ladder: darwin carries CoreML only,
+// windows carries DirectML only (any DX12 adapter — no per-vendor driver
+// stack), linux keeps the CUDA → OpenVINO order (the measured ~20x winner
+// first, ADR-045), and every other platform carries no rungs — there the CPU
+// fallback is the entire auto contract, announced loudly with a platform
+// reason.
+func TestProviderLadder(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		goos string
+		want []string
+	}{
+		{"darwin", []string{ExecutionProviderCoreML}},
+		{"windows", []string{ExecutionProviderDirectML}},
+		{"linux", []string{ExecutionProviderCUDA, ExecutionProviderOpenVINO}},
+		{"js", nil},
+		{"plan9", nil},
+	}
+	for _, tc := range tests {
+		got := providerLadder(tc.goos)
+		if !equalStrings(got, tc.want) {
+			t.Errorf("providerLadder(%q) = %v, want %v", tc.goos, got, tc.want)
 		}
 	}
 }
@@ -941,6 +984,9 @@ func TestLadderIndex(t *testing.T) {
 // fallback happens only after the last rung.
 func TestAdvanceAutoLadderSession(t *testing.T) {
 	t.Parallel()
+	// The subtests exercise the linux rung list (CUDA → OpenVINO) over fake
+	// callbacks; providerLadder("linux") is the canonical rung order.
+	linuxLadder := providerLadder("linux")
 	// fakeRungs builds ladder callbacks where optsFails[rung] makes
 	// buildSessionOptions fail for that rung and sessFails[rung] makes
 	// session creation fail for it; the returned slices record what the walk
@@ -976,7 +1022,7 @@ func TestAdvanceAutoLadderSession(t *testing.T) {
 		t.Parallel()
 		buildOpts, install, createSess, installed, reasons := fakeRungs(
 			nil, map[string]bool{ExecutionProviderCUDA: true})
-		sess, ok, _ := advanceAutoLadderSession(0, buildOpts, install, createSess,
+		sess, ok, _ := advanceAutoLadderSession(0, linuxLadder, buildOpts, install, createSess,
 			func(string, string, string) {}, reasons)
 		if !ok {
 			t.Fatalf("advanceAutoLadderSession() ok = false, want true (OpenVINO rung succeeds)")
@@ -996,7 +1042,7 @@ func TestAdvanceAutoLadderSession(t *testing.T) {
 		t.Parallel()
 		buildOpts, install, createSess, installed, reasons := fakeRungs(
 			map[string]bool{ExecutionProviderCUDA: true, ExecutionProviderOpenVINO: true}, nil)
-		sess, ok, lastErr := advanceAutoLadderSession(0, buildOpts, install, createSess,
+		sess, ok, lastErr := advanceAutoLadderSession(0, linuxLadder, buildOpts, install, createSess,
 			func(string, string, string) {}, reasons)
 		if ok || sess != nil {
 			t.Fatalf("advanceAutoLadderSession() = (%v, %v), want no session and ok=false", sess, ok)
@@ -1016,7 +1062,7 @@ func TestAdvanceAutoLadderSession(t *testing.T) {
 		t.Parallel()
 		buildOpts, install, createSess, installed, reasons := fakeRungs(nil,
 			map[string]bool{ExecutionProviderCUDA: true, ExecutionProviderOpenVINO: true})
-		_, ok, lastErr := advanceAutoLadderSession(0, buildOpts, install, createSess,
+		_, ok, lastErr := advanceAutoLadderSession(0, linuxLadder, buildOpts, install, createSess,
 			func(string, string, string) {}, reasons)
 		if ok {
 			t.Fatal("advanceAutoLadderSession() ok = true, want false (both sessions failed)")
@@ -1039,7 +1085,7 @@ func TestAdvanceAutoLadderSession(t *testing.T) {
 		t.Parallel()
 		buildOpts, install, createSess, installed, reasons := fakeRungs(
 			map[string]bool{ExecutionProviderOpenVINO: true}, nil)
-		_, ok, lastErr := advanceAutoLadderSession(1, buildOpts, install, createSess,
+		_, ok, lastErr := advanceAutoLadderSession(1, linuxLadder, buildOpts, install, createSess,
 			func(string, string, string) {}, reasons)
 		if ok || lastErr != nil {
 			t.Fatalf("advanceAutoLadderSession(from=1) = (%v, %v), want no successful rung", lastErr, ok)
@@ -1057,7 +1103,7 @@ func TestAdvanceAutoLadderSession(t *testing.T) {
 	t.Run("beyond the last rung", func(t *testing.T) {
 		t.Parallel()
 		buildOpts, install, createSess, installed, reasons := fakeRungs(nil, nil)
-		_, ok, lastErr := advanceAutoLadderSession(len(autoAttemptLadder), buildOpts, install, createSess,
+		_, ok, lastErr := advanceAutoLadderSession(len(linuxLadder), linuxLadder, buildOpts, install, createSess,
 			func(string, string, string) {}, reasons)
 		if ok || lastErr != nil {
 			t.Fatalf("advanceAutoLadderSession(from=len) = (%v, %v), want nothing attempted", lastErr, ok)
@@ -1533,67 +1579,67 @@ func TestEmbedder_BatchEmbedDocuments_LazyInitAndDefaultBatchSize(t *testing.T) 
 	}
 }
 
-// TestEmbedder_BatchEmbedDocuments_PaddedChunk verifies that a batch smaller
-// than the session capacity performs exactly one inference, returns exactly n
-// results, and matches per-item embeddings — proving zero-padded rows never
-// leak into results.
-func TestEmbedder_BatchEmbedDocuments_PaddedChunk(t *testing.T) {
-	libPath := testLibraryPath(t)
-	tokPath := testTokenizerPath(t)
-	modelPath := testModelPath(t)
-
+func TestEmbedder_BatchEmbedDocuments_ExactRows(t *testing.T) {
 	const capacity = 4
 	emb, err := NewEmbedder(EmbedderConfig{
-		ModelPath:     modelPath,
-		TokenizerPath: tokPath,
-		LibraryPath:   libPath,
-		BatchSize:     capacity,
+		ModelPath: testModelPath(t), TokenizerPath: testTokenizerPath(t), LibraryPath: testLibraryPath(t),
+		BatchSize: capacity,
 	})
 	if err != nil {
 		t.Fatalf("NewEmbedder() error = %v", err)
 	}
-	defer closeSessionOnly(emb)
-
-	texts := batchTestTexts(2) // n=2 < capacity=4 → rows 2..3 zero-padded
-	ctx := context.Background()
-
+	t.Cleanup(func() { closeSessionOnly(emb) })
+	texts := batchTestTexts(capacity + 1)
 	refs := embedBatchRefs(t, emb, texts)
-
-	beforeRuns := onnxInferenceRuns.Load()
 	beforeSessions := onnxSessionsCreated.Load()
-	got, err := emb.EmbedDocuments(ctx, texts)
-	if err != nil {
-		t.Fatalf("EmbedDocuments() error = %v", err)
-	}
-
-	// n <= capacity → exactly one inference and one lazy session creation.
-	if d := onnxInferenceRuns.Load() - beforeRuns; d != 1 {
-		t.Errorf("n<=capacity performed %d inferences, want 1", d)
-	}
-	if d := onnxSessionsCreated.Load() - beforeSessions; d != 1 {
-		t.Errorf("first batch call created %d sessions, want 1 (lazy init)", d)
-	}
-
-	// Padded rows never leak: exactly n unit-norm results, each matching its
-	// per-item reference. A leaked padded row would be an all-zero vector or
-	// change the result count.
-	if len(got) != len(texts) {
-		t.Fatalf("len(got) = %d, want %d (padded rows must not leak)", len(got), len(texts))
-	}
-	for i := range texts {
-		if len(got[i]) != DefaultHiddenDim {
-			t.Errorf("got[%d] dim = %d, want %d", i, len(got[i]), DefaultHiddenDim)
-		}
-		if c := cosineSimilarity(got[i], refs[i]); c < 0.999 {
-			t.Errorf("cosine(got[%d], ref[%d]) = %f, want >= 0.999", i, i, c)
-		}
-		var sqNorm float64
-		for _, v := range got[i] {
-			sqNorm += float64(v) * float64(v)
-		}
-		if diff := math.Abs(math.Sqrt(sqNorm) - 1.0); diff > 1e-5 {
-			t.Errorf("got[%d] norm = %f, want 1.0", i, math.Sqrt(sqNorm))
-		}
+	var buffer *float32
+	for _, tc := range []struct {
+		name                  string
+		count, lastRows, runs int
+	}{
+		{"partial", 2, 2, 1}, {"full", 4, 4, 1}, {"singleton tail", 5, 1, 2}, {"grow", 3, 3, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			beforeRuns := onnxInferenceRuns.Load()
+			got, err := emb.EmbedDocuments(t.Context(), texts[:tc.count])
+			if err != nil {
+				t.Fatalf("EmbedDocuments(%d) error = %v", tc.count, err)
+			}
+			if d := onnxInferenceRuns.Load() - beforeRuns; int(d) != tc.runs {
+				t.Errorf("EmbedDocuments(%d) inferences = %d, want %d", tc.count, d, tc.runs)
+			}
+			if d := onnxSessionsCreated.Load() - beforeSessions; d != 1 {
+				t.Errorf("EmbedDocuments(%d) batch sessions = %d, want 1", tc.count, d)
+			}
+			s := emb.batchSess
+			want := tc.lastRows * s.seqLen
+			if len(s.inputIDs.GetData()) != want || len(s.attMask.GetData()) != want || len(s.tokenTypes.GetData()) != want || len(s.output.GetData()) != want*s.hiddenDim {
+				t.Errorf("EmbedDocuments(%d) tensor lengths = (%d,%d,%d,%d), want (%d,%d,%d,%d)", tc.count, len(s.inputIDs.GetData()), len(s.attMask.GetData()), len(s.tokenTypes.GetData()), len(s.output.GetData()), want, want, want, want*s.hiddenDim)
+			}
+			if buffer == nil {
+				buffer = &s.output.GetData()[0]
+			} else if buffer != &s.output.GetData()[0] {
+				t.Errorf("EmbedDocuments(%d) allocated a new output buffer, want reuse", tc.count)
+			}
+			if len(got) != tc.count {
+				t.Fatalf("EmbedDocuments(%d) returned %d vectors, want %d", tc.count, len(got), tc.count)
+			}
+			for i, vector := range got {
+				if len(vector) != DefaultHiddenDim {
+					t.Fatalf("EmbedDocuments(%d)[%d] dim = %d, want %d", tc.count, i, len(vector), DefaultHiddenDim)
+				}
+				if c := cosineSimilarity(vector, refs[i]); !(c >= 0.999) {
+					t.Errorf("EmbedDocuments(%d)[%d] cosine vs single = %f, want >= 0.999", tc.count, i, c)
+				}
+				var sqNorm float64
+				for _, v := range vector {
+					sqNorm += float64(v) * float64(v)
+				}
+				if norm := math.Sqrt(sqNorm); !(math.Abs(norm-1) <= 1e-5) {
+					t.Errorf("EmbedDocuments(%d)[%d] norm = %f, want 1", tc.count, i, norm)
+				}
+			}
+		})
 	}
 }
 

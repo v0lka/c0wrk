@@ -53,10 +53,10 @@ export function SessionList() {
     pendingAction,
     confirmPendingAction,
     cancelPendingAction,
-    blockedDelete,
-    blockedDeleteError,
-    confirmBlockedDelete,
-    cancelBlockedDelete,
+    blockedAction,
+    blockedActionError,
+    confirmBlockedAction,
+    cancelBlockedAction,
   } = useSessionActions();
 
   const [search, setSearch] = useState("");
@@ -231,12 +231,11 @@ export function SessionList() {
       </div>
       <SessionActionConfirmDialog pending={pendingAction} onConfirm={confirmPendingAction} onCancel={cancelPendingAction} />
       <SessionDeleteBlockedDialog
-        blocked={blockedDelete}
-        error={blockedDeleteError}
-        onConfirm={confirmBlockedDelete}
-        onCancel={cancelBlockedDelete}
-      />
-      {promoteTarget && (
+        blocked={blockedAction}
+        error={blockedActionError}
+        onConfirm={confirmBlockedAction}
+        onCancel={cancelBlockedAction}
+      />      {promoteTarget && (
         <PromoteSessionDialog
           key={promoteTarget.id}
           sessionId={promoteTarget.id}

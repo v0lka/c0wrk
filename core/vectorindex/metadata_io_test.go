@@ -97,7 +97,7 @@ func TestLargeOccurrenceTable_ReopenAndSearch(t *testing.T) {
 		if err != nil || len(hits) != 1 || hits[0].ID != docs[0].ID {
 			t.Fatalf("lexical search %d: hits=%v err=%v", pass, hits, err)
 		}
-		vectors, err := svc.v2VectorCandidates(context.Background(), handle.v2, "query", 3, "", nil, nil)
+		vectors, err := svc.v2VectorCandidates(context.Background(), handle.v2, "query", 3, "", nil, nil, nil)
 		if err != nil || len(vectors) != 3 {
 			t.Fatalf("vector search %d: hits=%d err=%v", pass, len(vectors), err)
 		}

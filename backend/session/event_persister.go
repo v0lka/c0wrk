@@ -244,18 +244,27 @@ func (p *EventPersister) Persist(evt Event) {
 		// after a reload; goal_progress stays transient (turn/budget telemetry).
 		role = "goal_status"
 	case "goal_verdict":
-		// The independent verifier's verdict on a "met" claim (rejection or
-		// blocked) — a persistent verdict message (metadata kind goal_verdict)
-		// that must render in the chat stream after a restart; the payload's
-		// `text` field carries the same message the accumulated trajectory
-		// injects into the next iteration's context. goal_progress stays
-		// transient; this row is chat content, not store state.
+		// The independent verifier's adjudication of a "met" claim — met
+		// (confirmed), not_met (rejected) or blocked — a persistent verdict
+		// message (metadata kind goal_verdict) that must render in the chat
+		// stream after a restart; the payload's `text` field carries the same
+		// message the accumulated trajectory injects into the next iteration's
+		// context. goal_progress stays transient; this row is chat content,
+		// not store state.
 		role = "goal_verdict"
 		if d, ok := evt.Data.(map[string]any); ok {
 			if c, ok := d["text"].(string); ok {
 				content = c
 			}
 		}
+	case "goal_phase":
+		// A formal goal-loop phase marker (ADR-161 D6): a compact one-line
+		// timeline row (derivation_started / turn_started / turn_continued /
+		// claim_submitted / verification_started / goal_paused /
+		// goal_resumed) that must survive a restart, like goal_status. The
+		// frontend renders it from the metadata payload (kind goal_phase);
+		// the content falls back to the metadata like goal_status.
+		role = "goal_phase"
 	case "goal_proposal":
 		// Pending action persists so it reappears via GetPendingActions after
 		// a reload; see specs/contracts/event-catalog.md.

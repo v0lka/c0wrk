@@ -211,3 +211,41 @@ func TestWebviewGpuPolicyOptions(t *testing.T) {
 		})
 	}
 }
+
+// TestWebview2GpuDisabled pins the Windows binary collapse: the WebView2 GPU
+// switch has no WebKit degrees, so the four-choice canonical alphabet maps
+// onto never → disabled (the operator lever for GPU-rendering failures) and
+// everything else → the default accelerated path. Untagged, so the mapping
+// is pinned on every CI leg; the windows-tagged production-entry test
+// (webview_gpu_policy_windows_test.go) exercises it through wails options.
+func TestWebview2GpuDisabled(t *testing.T) {
+	cases := []struct {
+		policy   string
+		disabled bool
+	}{
+		{backend.WebviewGpuPolicyNever, true},
+		{backend.WebviewGpuPolicyAlways, false},
+		{backend.WebviewGpuPolicyOnDemand, false},
+		{backend.WebviewGpuPolicyAuto, false},
+	}
+	for _, tc := range cases {
+		if got := webview2GpuDisabled(tc.policy); got != tc.disabled {
+			t.Errorf("webview2GpuDisabled(%q) = %v, want %v", tc.policy, got, tc.disabled)
+		}
+	}
+}
+
+// TestWebviewGpuWindowsOptionsNilOffWindows pins the fail-closed goos switch
+// through the production seam: every non-windows platform — including the
+// real darwin host this suite runs on and an unknown goos — yields nil
+// options, and the Linux-only env lever cannot conjure options there. The
+// windows leg's non-nil path is covered by the windows-tagged test.
+func TestWebviewGpuWindowsOptionsNilOffWindows(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	for _, goos := range []string{"darwin", "linux", "plan9"} {
+		t.Setenv(backend.WebviewGpuPolicyEnvVar, backend.WebviewGpuPolicyNever)
+		if got := webviewGpuWindowsOptions(goos, t.TempDir(), true, logger); got != nil {
+			t.Fatalf("goos %q: expected nil windows options, got %+v", goos, got)
+		}
+	}
+}

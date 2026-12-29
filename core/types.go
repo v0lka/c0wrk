@@ -69,11 +69,19 @@ type Emitter interface {
 	// specs/contracts/event-catalog.md ("goal_status").
 	GoalStatus(data map[string]any)
 	// GoalVerdict emits the dedicated goal_verdict session event when the
-	// independent verifier adjudicates a "met" claim (rejection or blocked):
-	// the persistent verdict message (persisted as a chat row, role
-	// goal_verdict). Payload contract:
+	// independent verifier adjudicates a "met" claim — met (confirmed),
+	// not_met (rejected) or blocked: the persistent verdict message
+	// (persisted as a chat row, role goal_verdict). Payload contract:
 	// specs/contracts/event-catalog.md ("goal_verdict").
 	GoalVerdict(data map[string]any)
+	// GoalPhase emits the dedicated goal_phase session event — the formal
+	// marker of ONE phase entry of the goal loop (derivation_started,
+	// turn_started, turn_continued, claim_submitted, verification_started,
+	// goal_paused, goal_resumed), emitted by the backend at the loop's own
+	// transition points and persisted (role goal_phase) so the marker
+	// survives a restart. Payload contract:
+	// specs/contracts/event-catalog.md ("goal_phase").
+	GoalPhase(data map[string]any)
 	// GoalProgress emits the dedicated goal_progress session event with
 	// turn/budget telemetry mid-loop. specs/contracts/event-catalog.md
 	// ("goal_progress").
@@ -210,6 +218,7 @@ func (n *noopEmitter) Service(_ string)                                         
 func (n *noopEmitter) ServiceWithMeta(_ string, _ map[string]any)                   {}
 func (n *noopEmitter) GoalStatus(_ map[string]any)                                  {}
 func (n *noopEmitter) GoalVerdict(_ map[string]any)                                 {}
+func (n *noopEmitter) GoalPhase(_ map[string]any)                                   {}
 func (n *noopEmitter) GoalProgress(_ map[string]any)                                {}
 func (n *noopEmitter) E2SState(_ map[string]any)                                    {}
 func (n *noopEmitter) ReplanFailed(_ error)                                         {}

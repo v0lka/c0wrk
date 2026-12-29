@@ -66,10 +66,11 @@ func serviceCall[T any](
 		return v, err
 	}
 
-	start := time.Now()
+	now := metrics.clock()
+	start := now()
 	req.MaxTokens = serviceOutputTokenBudget(req.MaxTokens, req.ReasoningEffort)
 	result, err := oneshot.Do(withOpenCodeGoOperation(ctx), metered, req, wrapParse, opts)
-	duration := time.Since(start)
+	duration := now().Sub(start)
 
 	outcome := classifyServiceOutcome(err, lastParseErr, metered.transportErrors)
 	metrics.record(kind, outcome, metered.attempts, duration) // nil-safe

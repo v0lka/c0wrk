@@ -31,16 +31,26 @@ var WaitingPlaceholderLines = []string{
 }
 
 // waitingSentence renders the guidance for the advertised subset. Empty when
-// no wait tool is advertised — the placeholder line is then removed.
+// no wait tool is advertised — the placeholder line is then removed. The
+// interrupt clause is tool-agnostic: every waiting tool can be ended early
+// by a user action, the result says so, and it is explicitly not an error —
+// the model must keep going instead of reading the interrupt as a failure or
+// as evidence the awaited event happened.
 func waitingSentence(wait, waitForDelegations bool) string {
-	const neverSleep = " — never run `sleep` through the shell tool."
+	const (
+		neverSleep = " — never run `sleep` through the shell tool."
+		// userInterruptible pins the interrupt contract in the model-facing
+		// prompt so an "Interrupted by the user" result is never mistaken for
+		// a failure (mirrors the interrupted results the tools return).
+		userInterruptible = " The user can end a wait early; the result then says so and marks it as not an error — continue normally, without inferring whether the awaited event happened."
+	)
 	switch {
 	case wait && waitForDelegations:
-		return "to pause use `wait(seconds)`; to wait for async delegations use `wait_for_one` / `wait_for_all`" + neverSleep
+		return "to pause use `wait(seconds)`; to wait for async delegations use `wait_for_one` / `wait_for_all`" + neverSleep + userInterruptible
 	case wait:
-		return "to pause use `wait(seconds)`" + neverSleep
+		return "to pause use `wait(seconds)`" + neverSleep + userInterruptible
 	case waitForDelegations:
-		return "to wait for async delegations use `wait_for_one` / `wait_for_all`" + neverSleep
+		return "to wait for async delegations use `wait_for_one` / `wait_for_all`" + neverSleep + userInterruptible
 	}
 	return ""
 }

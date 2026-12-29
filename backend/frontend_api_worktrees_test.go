@@ -21,6 +21,7 @@ import (
 	"io"
 
 	"github.com/google/uuid"
+	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/backend/review"
 	"github.com/v0lka/c0wrk/backend/session"
@@ -547,29 +548,43 @@ func TestDeleteManagedSession_SharedTreeSurvivesUntilLastOwner(t *testing.T) {
 	}
 }
 
-func TestDeleteManagedSession_ArchivedCoOwnerKeepsTree(t *testing.T) {
+func TestDeleteManagedSession_ArchivedCoOwnerDropsClaim(t *testing.T) {
 	h := newWTHarness(t, wtFactory())
 	wtGit(t, h.repoRoot, "branch", "feature/archived")
 	first := h.api.mustManagedSession(t, "feature/archived", false, "")
 	second := h.api.mustManagedSession(t, "feature/archived", false, "")
 	sharedPath := second.WorkspaceBinding.WorkspacePath
-	// Archive one co-owner: an archived session can be unarchived and runs in
-	// its tree again, so its reference keeps the tree alive.
+	// Archive one co-owner: an archived row holds no tree claim (ADR-169 D2),
+	// so only the live co-owner's binding keeps the tree open.
 	if err := h.api.ArchiveSession(first.ID); err != nil {
 		t.Fatalf("archive co-owner: %v", err)
 	}
+	if entry := treeEntry(t, h.project.WorkspacePath, sharedPath); entry == nil {
+		t.Fatal("the live co-owner must keep the tree open")
+	}
+	// The archived row survives the archive gesture with archived=1 and the
+	// session is evicted from memory.
+	if row, err := h.store.LoadSession(context.Background(), first.ID); err != nil || row == nil || !row.Archived {
+		t.Fatalf("archived row must carry archived=1 (err=%v row=%v)", err, row)
+	}
+	if h.manager.HasSession(first.ID) {
+		t.Fatal("archiving must evict the session from manager memory")
+	}
+	// Deleting the live co-owner releases the tree: the archived row does not
+	// count as an owner, and the tree is otherwise clean.
 	if err := h.api.DeleteSession(second.ID); err != nil {
 		t.Fatalf("deleting the live co-owner must succeed: %v", err)
 	}
-	if entry := treeEntry(t, h.project.WorkspacePath, sharedPath); entry == nil {
-		t.Fatal("archived co-owner must keep the tree alive")
-	}
-	// Deleting the archived last owner finally releases the (clean) tree.
-	if err := h.api.DeleteSession(first.ID); err != nil {
-		t.Fatalf("deleting the archived last owner: %v", err)
-	}
 	if entry := treeEntry(t, h.project.WorkspacePath, sharedPath); entry != nil {
-		t.Fatalf("tree must be removed with its last owner, still listed: %+v", entry)
+		t.Fatal("an archived row must not keep the tree alive")
+	}
+	if !branchExists(t, h.repoRoot, "feature/archived") {
+		t.Fatal("branch must never be deleted")
+	}
+	// The archived row survives the co-owner's deletion too — unarchive
+	// restores lazily from the pinned branch.
+	if row, _ := h.store.LoadSession(context.Background(), first.ID); row == nil {
+		t.Fatal("archived row must survive the co-owner deletion")
 	}
 }
 
@@ -782,10 +797,16 @@ func TestForkManagedSession_RollbackWhenStoreForkFails(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Archive: retains tree and branch
+// Archive: releases the tree (ADR-169 D2), keeps the branch (as everywhere)
 // ---------------------------------------------------------------------------
 
-func TestArchiveManagedSession_RetainsTreeAndBranch(t *testing.T) {
+// TestArchiveManagedSession_ReleasesTreeKeepsBranch pins the last-live-owner
+// archive: the release pre-flight runs (join task → stop terminal → count live
+// owners → release), the tree is removed, the branch survives, the row stays
+// with archived=1, and the session is evicted from memory. Unarchive is the
+// flag flip; the next open's lazy restore re-creates the tree from the pinned
+// branch.
+func TestArchiveManagedSession_ReleasesTreeKeepsBranch(t *testing.T) {
 	h := newWTHarness(t, wtFactory())
 	info := h.api.mustManagedSession(t, "", true, "")
 	binding := info.WorkspaceBinding
@@ -797,20 +818,139 @@ func TestArchiveManagedSession_RetainsTreeAndBranch(t *testing.T) {
 	if err != nil || row == nil || !row.Archived {
 		t.Fatalf("row must be archived (err=%v row=%v)", err, row)
 	}
-	if entry := treeEntry(t, h.project.WorkspacePath, binding.WorkspacePath); entry == nil {
-		t.Fatal("archiving must retain the tree")
+	if h.manager.HasSession(info.ID) {
+		t.Fatal("archiving must evict the session from manager memory")
 	}
+	// The last live owner archiving releases the tree…
+	if entry := treeEntry(t, h.project.WorkspacePath, binding.WorkspacePath); entry != nil {
+		t.Fatal("archiving the last live owner must release the tree")
+	}
+	// …and the branch is kept, so unarchive's restore recreates the tree from it.
 	if !branchExists(t, h.repoRoot, binding.Branch) {
 		t.Fatal("archiving must retain the branch")
 	}
 
-	// Unarchive round-trips and the tree still restores.
+	// Unarchive round-trips: the flag flip, then the next open lazily
+	// restores the tree from the pinned branch.
 	if err := h.api.ArchiveSession(info.ID); err != nil {
 		t.Fatalf("unarchive: %v", err)
 	}
 	row, _ = h.store.LoadSession(context.Background(), info.ID)
 	if row == nil || row.Archived {
 		t.Fatalf("row must be unarchived: %+v", row)
+	}
+	if _, ok := h.manager.GetSession(info.ID); !ok {
+		t.Fatal("the next open must lazily restore the session")
+	}
+	if entry := treeEntry(t, h.project.WorkspacePath, binding.WorkspacePath); entry == nil {
+		t.Fatal("unarchive's lazy restore must recreate the tree from the pinned branch")
+	}
+	// The recreation warns about the unrecoverable uncommitted changes via
+	// the persisted orchestration-phase service event.
+	h.eventsMu.Lock()
+	var warned bool
+	for _, e := range h.events {
+		if e.Type != "service" {
+			continue
+		}
+		if d, ok := e.Data.(map[string]any); ok && d["phase"] == "orchestration" {
+			if content, ok := d["content"].(string); ok && strings.Contains(content, "recreated from the pinned branch") {
+				warned = true
+			}
+		}
+	}
+	h.eventsMu.Unlock()
+	if !warned {
+		t.Fatal("the lazy restore after unarchive must emit the worktree-recreation warning")
+	}
+}
+
+// TestArchiveManagedSession_BlockedDirtyTreeRetries pins the typed block on
+// archive: a dirty (or locked) tree refuses the unconfirmed archive with
+// *SessionDeleteBlockedError BEFORE anything is touched — row, tree, branch,
+// memory all intact — and the retry through ArchiveSessionWithOptions with
+// the consent proceeds.
+func TestArchiveManagedSession_BlockedDirtyTreeRetries(t *testing.T) {
+	h := newWTHarness(t, wtFactory())
+	info := h.api.mustManagedSession(t, "", true, "")
+	binding := info.WorkspaceBinding
+	uncommitted := filepath.Join(binding.WorkspacePath, "dirty.txt")
+	if err := os.WriteFile(uncommitted, []byte("uncommitted"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err := h.api.ArchiveSession(info.ID)
+	var blocked *SessionDeleteBlockedError
+	if !errors.As(err, &blocked) || blocked.Option != "confirm_uncommitted_loss" {
+		t.Fatalf("dirty-tree archive must be blocked with the typed refusal, got %v", err)
+	}
+	// Nothing was touched: row live, tree and uncommitted work intact, no
+	// terminal stop — the retry has a clean slate. (The session is store-only
+	// in this fixture: the send-time bind evicts it after provisioning.)
+	if row, _ := h.store.LoadSession(context.Background(), info.ID); row == nil || row.Archived {
+		t.Fatalf("blocked archive must leave the row live: %+v", row)
+	}
+	if entry := treeEntry(t, h.project.WorkspacePath, binding.WorkspacePath); entry == nil {
+		t.Fatal("blocked archive must leave the tree in place")
+	}
+	if _, statErr := os.Stat(uncommitted); statErr != nil {
+		t.Fatalf("blocked archive must leave uncommitted work in place: %v", statErr)
+	}
+	if h.terminal.stopCount() != 0 {
+		t.Fatalf("blocked archive must not stop the terminal, got %d stops", h.terminal.stopCount())
+	}
+
+	// The explicit confirmation retries the whole protocol.
+	if err := h.api.ArchiveSessionWithOptions(info.ID, SessionDeleteOptions{ConfirmUncommittedLoss: true}); err != nil {
+		t.Fatalf("confirmed archive: %v", err)
+	}
+	if row, _ := h.store.LoadSession(context.Background(), info.ID); row == nil || !row.Archived {
+		t.Fatalf("confirmed archive must flip the row (row=%+v)", row)
+	}
+	if entry := treeEntry(t, h.project.WorkspacePath, binding.WorkspacePath); entry != nil {
+		t.Fatal("confirmed archive must release the dirty tree")
+	}
+	if !branchExists(t, h.repoRoot, binding.Branch) {
+		t.Fatal("branch must never be deleted by archiving")
+	}
+}
+
+// TestArchiveLocalSession_StopsTerminalEvictsPurges pins the non-managed
+// archive shape: the PTY stops exactly once, the session is evicted from
+// memory, the SessionDir artifacts are purged, and the row survives with
+// archived=1.
+func TestArchiveLocalSession_StopsTerminalEvictsPurges(t *testing.T) {
+	h := newWTHarness(t, wtFactory())
+	fresh := newFreshLocalSession(t, h)
+	// A live PTY: an archived session is read-only, nobody may keep a shell
+	// open in it.
+	if err := h.terminal.Start(fresh.ID, h.project.WorkspacePath); err != nil {
+		t.Fatalf("start terminal: %v", err)
+	}
+	// The eager creation wrote the session's log artifacts on disk.
+	logDir := config.SessionLogsDir(h.agentDir, fresh.ProjectID, fresh.ID)
+	if _, err := os.Stat(logDir); err != nil {
+		t.Fatalf("log directory should exist before archive: %v", err)
+	}
+
+	if err := h.api.ArchiveSession(fresh.ID); err != nil {
+		t.Fatalf("ArchiveSession: %v", err)
+	}
+
+	if h.terminal.IsActive(fresh.ID) {
+		t.Fatal("archiving must stop the session's terminal")
+	}
+	if h.terminal.stopCount() != 1 {
+		t.Fatalf("terminal Stop must run exactly once, got %d", h.terminal.stopCount())
+	}
+	if h.manager.HasSession(fresh.ID) {
+		t.Fatal("archiving must evict the session from manager memory")
+	}
+	if row, err := h.store.LoadSession(context.Background(), fresh.ID); err != nil || row == nil || !row.Archived {
+		t.Fatalf("row must survive with archived=1 (err=%v row=%v)", err, row)
+	}
+	if _, err := os.Stat(logDir); !os.IsNotExist(err) {
+		t.Errorf("archive must purge the session's log artifacts (stat err=%v)", err)
 	}
 }
 

@@ -119,6 +119,38 @@ func (s *unitSink) begin(parentID string, spec tools.DelegationSpec) {
 	s.mu.Unlock()
 }
 
+// checkpointPass writes the verification pass's OWN trajectory as the
+// goal_verification container's resume checkpoint (ADR-160 §3): the partial
+// ReAct steps of the paused verifier run, read back by the resumed pass to
+// seed its Conductor. Best-effort like every sink write.
+func (s *unitSink) checkpointPass(steps []agent.Step) {
+	if s == nil || len(steps) == 0 {
+		return
+	}
+	if err := s.ledger.Checkpoint(s.parentID, steps); err != nil {
+		s.warn("checkpoint pass", s.parentID, err)
+	}
+}
+
+// settlePass records the goal_verification container's status: `paused` when
+// the pass was interrupted before a verdict at a resumable checkpoint — a
+// cooperative pause, an errored pass, or one that ended without a declaration
+// (the phase marker on the goal state names the pass; this row makes the
+// interruption durable in the ledger, and the gate's bounded retry or a later
+// resume continues it — ADR-160 §3, ADR-161 §1) — and `completed` only when
+// the pass ended with a DECLARED verdict. The container is a grouping record —
+// never relaunched by any funnel — so the status is the ledger's account of
+// the pass, not work to resume. See
+// specs/decisions/160-pause-resume-continuity-execution-tree.md.
+func (s *unitSink) settlePass(status units.UnitStatus) {
+	if s == nil {
+		return
+	}
+	if err := s.ledger.Settle(s.parentID, status); err != nil {
+		s.warn("settle pass", s.parentID, err)
+	}
+}
+
 // record persists a settled unit's resume checkpoint (the ReAct steps) and
 // its terminal status, inferred from execErr.
 func (s *unitSink) record(id string, execErr error, steps []agent.Step) {

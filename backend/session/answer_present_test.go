@@ -483,18 +483,3 @@ func TestAnswerPresentation_NoGeneratorIsInert(t *testing.T) {
 		t.Fatal("nil generator = nil error, want an inert refusal")
 	}
 }
-
-func TestAnswerPresentation_GateFailureRefuses(t *testing.T) {
-	store := newAnswerTestStore()
-	store.setAnswer("ans-gate", "answer-1", "the answer")
-	caller := newRecordingAnswerCaller()
-	mgr, _ := newAnswerPresentManager(t, store, caller)
-	mgr.serviceLLMGate = func(context.Context, string) error { return errors.New("model not ready") }
-
-	if _, err := mgr.GenerateAnswerPresentationForAnswer(context.Background(), "ans-gate", "answer-1"); err == nil {
-		t.Fatal("gate failure = nil error, want an actionable refusal")
-	}
-	if got := caller.callCount(); got != 0 {
-		t.Errorf("calls = %d, want 0", got)
-	}
-}

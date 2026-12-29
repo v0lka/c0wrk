@@ -30,6 +30,7 @@ import {
   createSession,
   renameSession,
   archiveSession,
+  archiveSessionWithOptions,
   deleteSession,
   deleteSessionWithOptions,
   forkSession,
@@ -56,15 +57,20 @@ export interface PendingSessionAction {
 }
 
 /**
- * A delete the backend refused until an explicit decision about the session's
- * managed worktree is made. The refused session (plus, for a group
- * confirmation, every member still pending when the refusal hit) is parked
- * here — NOTHING has been deleted; the whole set stays intact and retryable
- * with the named decision. Cleared by {@link SessionActions.confirmBlockedDelete}
- * on success or {@link SessionActions.cancelBlockedDelete} on dismiss.
+ * A destructive action the backend refused until an explicit decision about
+ * the session's managed worktree is made — `kind` names which gesture was
+ * refused (delete or archive; ADR-169 D2 gave archiving the same release
+ * pre-flight and typed block as deletion). The refused session (plus, for a
+ * group confirmation, every member still pending when the refusal hit) is
+ * parked here — NOTHING has been deleted or archived; the whole set stays
+ * intact and retryable with the named decision. Cleared by {@link
+ * SessionActions.confirmBlockedAction} on success or {@link
+ * SessionActions.cancelBlockedAction} on dismiss.
  */
-export interface BlockedSessionDelete {
-  /** Sessions still to be deleted — the refused one first. */
+export interface BlockedSessionAction {
+  /** Which gesture was refused — drives the dialog copy and the retry RPC. */
+  kind: 'delete' | 'archive'
+  /** Sessions still to act on — the refused one first. */
   sessionIds: string[]
   /** Display label: the session name, or the branch name for a group action. */
   sessionName: string
@@ -116,26 +122,28 @@ export interface SessionActions {
   /** Dismiss the pending action (user cancelled). */
   cancelPendingAction: () => void
   /**
-   * A delete the backend refused pending an explicit worktree decision
-   * (`session deletion blocked: …`), parked with everything still to be
-   * deleted — null when nothing is parked. The parking never touches the
-   * session list: a blocked refusal deletes nothing.
+   * A destructive action the backend refused pending an explicit worktree
+   * decision (`session deletion blocked: …` — the typed block shared by
+   * deletion and archiving, ADR-169 D2), parked with everything still to act
+   * on — null when nothing is parked. The parking never touches the session
+   * list: a blocked refusal deletes and archives nothing.
    */
-  blockedDelete: BlockedSessionDelete | null
+  blockedAction: BlockedSessionAction | null
   /**
    * Message of the last NON-blocked failure during
-   * {@link confirmBlockedDelete} — surfaced inline; the parked state stays so
+   * {@link confirmBlockedAction} — surfaced inline; the parked state stays so
    * the user can retry or cancel. Reset on the next confirm/cancel/park.
    */
-  blockedDeleteError: string | null
-  /** Re-issue the parked deletions carrying the user's explicit decisions.
-   *  Each success runs the same finalization as a plain delete; a renewed
-   *  refusal refreshes the parked reason/option; any other failure parks an
-   *  inline {@link blockedDeleteError}. */
-  confirmBlockedDelete: (options: SessionDeleteOptionsUI) => Promise<void>
-  /** Dismiss the parked blocked deletion — deletes nothing, clears the
-   *  parked state and any inline error. */
-  cancelBlockedDelete: () => void
+  blockedActionError: string | null
+  /** Re-issue the parked action carrying the user's explicit decisions.
+   *  Each success runs the same finalization as the plain gesture (delete:
+   *  full teardown; archive: the read-only flag flip); a renewed refusal
+   *  refreshes the parked reason/option; any other failure parks an inline
+   *  {@link blockedActionError}. */
+  confirmBlockedAction: (options: SessionDeleteOptionsUI) => Promise<void>
+  /** Dismiss the parked blocked action — deletes and archives nothing,
+   *  clears the parked state and any inline error. */
+  cancelBlockedAction: () => void
 }
 
 export function useSessionActions(): SessionActions {
@@ -148,8 +156,8 @@ export function useSessionActions(): SessionActions {
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
   const [pendingAction, setPendingAction] = useState<PendingSessionAction | null>(null)
-  const [blockedDelete, setBlockedDelete] = useState<BlockedSessionDelete | null>(null)
-  const [blockedDeleteError, setBlockedDeleteError] = useState<string | null>(null)
+  const [blockedAction, setBlockedAction] = useState<BlockedSessionAction | null>(null)
+  const [blockedActionError, setBlockedActionError] = useState<string | null>(null)
   const renameRef = useRef<HTMLInputElement>(null)
 
   const handleNewSession = useCallback(async () => {
@@ -228,7 +236,7 @@ export function useSessionActions(): SessionActions {
   /**
    * Shared post-delete cleanup — runs ONLY after the backend confirmed the
    * deletion. A blocked refusal must never reach this: it parks
-   * {@link BlockedSessionDelete} state instead, leaving the session fully
+   * {@link BlockedSessionAction} state instead, leaving the session fully
    * listed and retryable.
    */
   const finalizeDeletedSession = useCallback(
@@ -273,7 +281,7 @@ export function useSessionActions(): SessionActions {
    * Delete ONE session and, on success, run the shared finalization.
    * A structured refusal (`session deletion blocked: <reason> (confirm via
    * <option>)`) is recognized and returned to the caller — nothing was
-   * deleted, and the caller parks it as blocked-delete state. Any other
+   * deleted, and the caller parks it as blocked-action state. Any other
    * failure surfaces the backend's message through the app-wide
    * runtime_error toast (a bare console log would leave the click feeling
    * dead — the session stays listed with no visible feedback), logs, and
@@ -310,8 +318,9 @@ export function useSessionActions(): SessionActions {
       if (result.status !== 'blocked') return
       const name =
         useSessionStore.getState().sessions?.find((s) => s.id === id)?.name ?? id
-      setBlockedDeleteError(null)
-      setBlockedDelete({
+      setBlockedActionError(null)
+      setBlockedAction({
+        kind: 'delete',
         sessionIds: [id],
         sessionName: name,
         reason: result.block.reason,
@@ -321,16 +330,59 @@ export function useSessionActions(): SessionActions {
     [attemptDelete],
   )
 
-  const performArchive = useCallback(
-    async (id: string, isArchived: boolean) => {
+  /**
+   * Archive/unarchive ONE session and, on success, flip the row's flag.
+   * Archiving runs the managed-worktree release pre-flight (ADR-169 D2), so
+   * a dirty or locked tree refuses with the SAME typed block as deletion —
+   * recognized here and parked; the session, its tree and its branch stay
+   * fully intact and retryable. Unarchiving is the flag flip and never
+   * blocks (the parse simply cannot match its errors). Any other failure
+   * surfaces through the runtime_error toast (the visible-failure pattern of
+   * {@link attemptDelete}) instead of a silent console log — a dead click
+   * with the session still listed is the worst outcome.
+   */
+  const attemptArchive = useCallback(
+    async (
+      id: string,
+      isArchived: boolean,
+    ): Promise<{ status: 'archived' } | { status: 'blocked'; block: SessionDeleteBlock } | { status: 'failed' }> => {
       try {
         await archiveSession(id)
         updateSession(id, { archived: !isArchived })
+        return { status: 'archived' }
       } catch (error) {
+        const block = parseSessionDeleteBlock(error)
+        if (block !== null) return { status: 'blocked', block }
+        const message = error instanceof Error ? error.message : String(error)
+        const name = useSessionStore.getState().sessions?.find((s) => s.id === id)?.name ?? id
+        emit('runtime_error', { id: crypto.randomUUID(), message: `Failed to archive "${name}": ${message}` })
         logger.error('Failed to archive session:', error)
+        return { status: 'failed' }
       }
     },
     [updateSession],
+  )
+
+  /** Archive/unarchive one session, parking a blocked refusal as singleton
+   *  state (the label is the session's own name). Used by the direct
+   *  (non-group) gestures; group confirmations park via
+   *  {@link confirmPendingAction}. */
+  const performArchive = useCallback(
+    async (id: string, isArchived: boolean) => {
+      const result = await attemptArchive(id, isArchived)
+      if (result.status !== 'blocked') return
+      const name =
+        useSessionStore.getState().sessions?.find((s) => s.id === id)?.name ?? id
+      setBlockedActionError(null)
+      setBlockedAction({
+        kind: 'archive',
+        sessionIds: [id],
+        sessionName: name,
+        reason: result.block.reason,
+        option: result.block.option,
+      })
+    },
+    [attemptArchive],
   )
 
   const handleDelete = useCallback(
@@ -427,17 +479,18 @@ export function useSessionActions(): SessionActions {
     const { kind, sessionId, sessionName, isArchived, sessionIds } = pendingAction
     setPendingAction(null)
     // Group actions (sessionIds set) apply the operation to EVERY member;
-    // a per-member failure never breaks the loop. A BLOCKED delete does:
+    // a per-member failure never breaks the loop. A BLOCKED action does:
     // the refusal names a decision about that member's managed worktree, so
     // the rest of the group is parked with it (the refused member first) —
-    // nothing further is deleted until the user decides.
+    // nothing further is deleted or archived until the user decides.
     const ids = sessionIds ?? [sessionId]
     for (const [index, id] of ids.entries()) {
       if (kind === 'delete') {
         const result = await attemptDelete(id)
         if (result.status === 'blocked') {
-          setBlockedDeleteError(null)
-          setBlockedDelete({
+          setBlockedActionError(null)
+          setBlockedAction({
+            kind: 'delete',
             sessionIds: ids.slice(index),
             sessionName,
             reason: result.block.reason,
@@ -446,34 +499,63 @@ export function useSessionActions(): SessionActions {
           return
         }
       } else {
-        await performArchive(id, isArchived)
+        // Archiving runs the same release pre-flight as deletion
+        // (ADR-169 D2): a dirty or locked tree refuses mid-group too.
+        const result = await attemptArchive(id, isArchived)
+        if (result.status === 'blocked') {
+          setBlockedActionError(null)
+          setBlockedAction({
+            kind: 'archive',
+            sessionIds: ids.slice(index),
+            sessionName,
+            reason: result.block.reason,
+            option: result.block.option,
+          })
+          return
+        }
       }
     }
-  }, [pendingAction, attemptDelete, performArchive])
+  }, [pendingAction, attemptDelete, attemptArchive])
 
   const cancelPendingAction = useCallback(() => setPendingAction(null), [])
 
   /**
-   * Re-issue every parked deletion carrying the user's explicit decisions
-   * (the flag named by `blockedDelete.option` set true). Success runs the
-   * shared finalization per member; a RENEWED refusal means another decision
-   * is still missing — the parked state is refreshed in place (remaining ids,
-   * new reason/option) and nothing is cleared; any other failure parks an
-   * inline error message while the parked state stays retryable. Only when
-   * the whole parked set is gone is the state released.
+   * Re-issue every parked action carrying the user's explicit decisions
+   * (the flag named by `blockedAction.option` set true) — deletion retries
+   * through `deleteSessionWithOptions`, archiving through
+   * `archiveSessionWithOptions` (ADR-169 D2). Success runs the shared
+   * finalization per member (delete: the full teardown; archive: the
+   * read-only flag flip); a RENEWED refusal means another decision is still
+   * missing — the parked state is refreshed in place (remaining ids, new
+   * reason/option) and nothing is cleared; any other failure parks an inline
+   * error message while the parked state stays retryable — shrunk to the
+   * failed member and the rest, exactly like the renewed-refusal branch.
+   * Succeeded members MUST leave the park: `archiveSessionWithOptions` is a
+   * toggle, so re-issuing it for an already-archived member would silently
+   * un-archive it (and a re-issued delete would fail "session not found"
+   * forever). Only when the whole parked set is gone is the state released.
    */
-  const confirmBlockedDelete = useCallback(
+  const confirmBlockedAction = useCallback(
     async (options: SessionDeleteOptionsUI) => {
-      if (!blockedDelete) return
-      const { sessionIds, sessionName } = blockedDelete
-      setBlockedDeleteError(null)
+      if (!blockedAction) return
+      const { kind, sessionIds, sessionName, reason, option } = blockedAction
+      setBlockedActionError(null)
       for (const [index, id] of sessionIds.entries()) {
         try {
-          await deleteSessionWithOptions(id, options)
+          if (kind === 'delete') {
+            await deleteSessionWithOptions(id, options)
+            finalizeDeletedSession(id)
+          } else {
+            // A blocked ARCHIVE is always the archiving direction (the
+            // release gate refuses only it), so the retry flips archived on.
+            await archiveSessionWithOptions(id, options)
+            updateSession(id, { archived: true })
+          }
         } catch (error) {
           const block = parseSessionDeleteBlock(error)
           if (block !== null) {
-            setBlockedDelete({
+            setBlockedAction({
+              kind,
               sessionIds: sessionIds.slice(index),
               sessionName,
               reason: block.reason,
@@ -482,20 +564,38 @@ export function useSessionActions(): SessionActions {
             return
           }
           const message = error instanceof Error ? error.message : String(error)
-          logger.error('Failed to delete session:', error)
-          setBlockedDeleteError(message)
+          logger.error(
+            kind === 'delete' ? 'Failed to delete session:' : 'Failed to archive session:',
+            error,
+          )
+          // Shrink the park to the failed member and everything after it,
+          // mirroring the renewed-refusal branch: members before `index`
+          // already succeeded, and the parked set must hold ONLY sessions
+          // still to act on (the `sessionIds` contract). Leaving a succeeded
+          // member parked would re-issue its RPC on the next confirm — and
+          // archiveSessionWithOptions is a TOGGLE, so an already-archived
+          // member would silently flip back to live (a re-issued delete
+          // would fail "session not found" and re-park the same error
+          // forever). The parked reason/option stay armed for the retry.
+          setBlockedAction({
+            kind,
+            sessionIds: sessionIds.slice(index),
+            sessionName,
+            reason,
+            option,
+          })
+          setBlockedActionError(message)
           return
         }
-        finalizeDeletedSession(id)
       }
-      setBlockedDelete(null)
+      setBlockedAction(null)
     },
-    [blockedDelete, finalizeDeletedSession],
+    [blockedAction, finalizeDeletedSession, updateSession],
   )
 
-  const cancelBlockedDelete = useCallback(() => {
-    setBlockedDelete(null)
-    setBlockedDeleteError(null)
+  const cancelBlockedAction = useCallback(() => {
+    setBlockedAction(null)
+    setBlockedActionError(null)
   }, [])
 
   const startRename = useCallback((id: string, currentName: string) => {
@@ -543,9 +643,9 @@ export function useSessionActions(): SessionActions {
     pendingAction,
     confirmPendingAction,
     cancelPendingAction,
-    blockedDelete,
-    blockedDeleteError,
-    confirmBlockedDelete,
-    cancelBlockedDelete,
+    blockedAction,
+    blockedActionError,
+    confirmBlockedAction,
+    cancelBlockedAction,
   }
 }

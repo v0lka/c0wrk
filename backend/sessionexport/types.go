@@ -319,6 +319,20 @@ type Snapshot struct {
 	Review      *ReviewSnapshot `json:"review,omitempty"`
 }
 
+// RenamedFile reports one restore-side rename: an archive entry whose name
+// the restoring platform could not write — a Windows-hostile name (forbidden
+// characters, a reserved device name, trailing dots/spaces — see
+// sanitizeWindowsEntryName) or a collision with an already-occupied restore
+// target — restored under a sanitized, collision-free name instead of being
+// skipped. Original and Restored are archive-relative entry names
+// (subtree prefix included) so the report is self-describing; Reason names
+// every rule that fired, joined with ";".
+type RenamedFile struct {
+	Original string `json:"original"`
+	Restored string `json:"restored"`
+	Reason   string `json:"reason"`
+}
+
 // ImportResult reports what one archive import produced: the fresh session
 // id, the source→fresh task id map, and the source→fresh message row id map
 // (bookmark event-key remapping), plus non-fatal warnings surfaced to the UI.

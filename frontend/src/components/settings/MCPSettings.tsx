@@ -3,12 +3,15 @@ import { Plus, RefreshCw, Server, AlertCircle } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog'
 import { getMCPStatus, getMCPServers, getToolList, updateMCPServers } from '@/api/mcp'
-import { getCapabilityModes, updateCapabilityModes } from '@/api/capabilities'
+import { getCapabilityModes, getMCPPathExtensions, updateCapabilityModes, updateMCPPathExtensions } from '@/api/capabilities'
 import { subscribe } from '@/api/runtime'
 import { logger } from '@/lib/logger'
 import { MCPServerCard } from './MCPServerCard'
 import { MCPServerForm } from './MCPServerForm'
+import { MCPPathExtensionsEditor } from './MCPPathExtensionsEditor'
 import { HighlightedText } from './search/HighlightedText'
+import { useSettingsSearch } from './search/SettingsSearchContext'
+import { CAPABILITIES_MCP_PATH_UNIT } from './search/settingsSearchUnits'
 import type { CapabilityModes, MCPServerConfig, MCPServerMode, MCPServerStatus, ToolInfo } from '@/types/models'
 
 export function MCPSettings() {
@@ -20,6 +23,12 @@ export function MCPSettings() {
   // updateCapabilityModes REPLACES the whole section — writing from a
   // half-known map would silently reset every other server's modes.
   const [caps, setCaps] = useState<Record<string, CapabilityModes> | null>(null)
+  // The mcp.path_extensions list (null until loaded, or after a failed load —
+  // the editor then stays disabled, since saving from an unknown list would
+  // overwrite the stored one) and its working copy. The draft lives here, not
+  // in the editor, so a successful save or a reload resets it in one place.
+  const [pathExtensions, setPathExtensions] = useState<string[] | null>(null)
+  const [pathDraft, setPathDraft] = useState<string[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [isSaving, setIsSaving] = useState(false)
   // Guard full-map writes synchronously, including callbacks from already-open menus.
@@ -32,6 +41,10 @@ export function MCPSettings() {
   const [editingName, setEditingName] = useState<string | null>(null)
   const [editServer, setEditServer] = useState<{ name: string; transport: string } | undefined>()
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null)
+  // Settings search: the Executable PATH block is its own corpus unit inside
+  // this section; outside the modal's search provider the predicate is a
+  // constant true.
+  const { matchesUnit } = useSettingsSearch()
 
   const loadData = useCallback(async () => {
     setIsLoading(true)
@@ -57,6 +70,18 @@ export function MCPSettings() {
       // Drop any previously loaded map: a failed load must never leave a
       // stale section behind for the selectors to write back.
       setCaps(null)
+      loadError = loadError ?? (err instanceof Error ? err.message : String(err))
+    }
+    // The PATH extensions list loads on its own too: a failure leaves the
+    // editor disabled (paths stays null) rather than blanking the section,
+    // and never leaves a stale list behind to be written back.
+    try {
+      const loaded = await getMCPPathExtensions()
+      setPathExtensions(loaded)
+      setPathDraft(loaded)
+    } catch (err) {
+      logger.error('Failed to load MCP PATH extensions:', err)
+      setPathExtensions(null)
       loadError = loadError ?? (err instanceof Error ? err.message : String(err))
     }
     if (loadError) setError(loadError)
@@ -108,6 +133,30 @@ export function MCPSettings() {
     }
   }
 
+  // Persist the WHOLE path_extensions list in one call. The backend
+  // reconfigures the gateway — every stdio server reconnects with the new
+  // PATH — so the editor batches its chip edits behind one Save instead of
+  // committing per chip. Shares savingRef/isSaving with the server save so
+  // the two writes cannot interleave; a rejection propagates to the editor,
+  // which renders it inline and keeps the draft for a retry.
+  const handleSavePathExtensions = async (next: string[]): Promise<void> => {
+    if (savingRef.current) throw new Error('An MCP configuration save is already in progress.')
+    savingRef.current = true
+    setIsSaving(true)
+    setError(null)
+    try {
+      await updateMCPPathExtensions(next)
+      setPathExtensions(next)
+      setPathDraft(next)
+      // The reconnect changes the live server statuses; reload the section
+      // the same way a server save does so the cards reflect the new state.
+      await loadData()
+    } finally {
+      savingRef.current = false
+      setIsSaving(false)
+    }
+  }
+
   const handleDelete = async (name: string) => {
     if (savingRef.current) return
     const next = { ...configs }; delete next[name]
@@ -141,6 +190,16 @@ export function MCPSettings() {
       </div>
 
       {error && <div className="flex items-start gap-2 p-3 rounded-md bg-destructive/10 border border-destructive/20 text-sm"><AlertCircle className="h-4 w-4 text-destructive flex-shrink-0 mt-0.5" /><p>{error}</p></div>}
+
+      {matchesUnit(CAPABILITIES_MCP_PATH_UNIT.id) && (
+        <MCPPathExtensionsEditor
+          paths={pathExtensions}
+          draft={pathDraft}
+          onDraftChange={setPathDraft}
+          onSave={handleSavePathExtensions}
+          disabled={isSaving}
+        />
+      )}
 
       {servers.length === 0
         ? <div className="text-sm text-muted-foreground py-4 text-center">No MCP servers configured.</div>

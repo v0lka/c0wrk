@@ -20,6 +20,7 @@ import type { SessionInfo, ProjectInfo } from '@/types/models'
 const spies = vi.hoisted(() => ({
   createSession: vi.fn<() => Promise<SessionInfo>>(),
   archiveSession: vi.fn<() => Promise<void>>(),
+  archiveSessionWithOptions: vi.fn<() => Promise<void>>(),
   deleteSession: vi.fn<() => Promise<void>>(),
   deleteSessionWithOptions: vi.fn<() => Promise<void>>(),
   pinSession: vi.fn<() => Promise<void>>(),
@@ -31,6 +32,7 @@ vi.mock('@/api/sessions', () => ({
   createSession: spies.createSession,
   renameSession: vi.fn(),
   archiveSession: spies.archiveSession,
+  archiveSessionWithOptions: spies.archiveSessionWithOptions,
   deleteSession: spies.deleteSession,
   deleteSessionWithOptions: spies.deleteSessionWithOptions,
   forkSession: vi.fn(),
@@ -74,6 +76,7 @@ function makeProject(overrides: Partial<ProjectInfo> = {}): ProjectInfo {
     workspace_path: '/w/proj',
     is_external: false,
     is_no_project: false,
+    archived: false,
     created_at: '2026-01-01T00:00:00Z',
     last_active_at: '2026-01-01T00:00:00Z',
     ...overrides,
@@ -102,6 +105,7 @@ function makeSession(id = 's-1', projectId = 'proj-1', overrides: Partial<Sessio
 beforeEach(() => {
   spies.createSession.mockReset()
   spies.archiveSession.mockReset().mockResolvedValue(undefined)
+  spies.archiveSessionWithOptions.mockReset().mockResolvedValue(undefined)
   spies.deleteSession.mockReset().mockResolvedValue(undefined)
   spies.deleteSessionWithOptions.mockReset().mockResolvedValue(undefined)
   spies.pinSession.mockReset().mockResolvedValue(undefined)
@@ -478,7 +482,7 @@ describe('SessionActionConfirmDialog — group copy', () => {
     })
     expect(archiveText).toContain('Archive session?')
     expect(archiveText).toContain(
-      '"Solo" has a task in progress or unfinished. Archiving will cancel it and make the session read-only.',
+      '"Solo" has a task in progress or unfinished. Archiving will cancel it, make the session read-only and purge its disk artifacts',
     )
     expect(archiveText).not.toContain('groups')
   })
@@ -503,7 +507,8 @@ describe('blocked delete — managed-worktree refusal parks, retries, finalizes'
 
     // The refusal is parked with everything the dialog needs — ids, name,
     // reason, and the exact option field to set true on confirm.
-    expect(captured!.blockedDelete).toEqual({
+    expect(captured!.blockedAction).toEqual({
+      kind: 'delete',
       sessionIds: ['s-m'],
       sessionName: 'Managed',
       reason: 'worktree "s-m" has uncommitted changes',
@@ -516,7 +521,7 @@ describe('blocked delete — managed-worktree refusal parks, retries, finalizes'
     // A recognized refusal is not a failure — nothing logged, no retry.
     expect(spies.logError).not.toHaveBeenCalled()
     expect(spies.deleteSessionWithOptions).not.toHaveBeenCalled()
-    expect(captured!.blockedDeleteError).toBeNull()
+    expect(captured!.blockedActionError).toBeNull()
   })
 
   it('a NON-blocked delete failure never opens the blocked dialog', async () => {
@@ -527,11 +532,11 @@ describe('blocked delete — managed-worktree refusal parks, retries, finalizes'
       await captured!.handleDelete('s-1')
     })
 
-    expect(captured!.blockedDelete).toBeNull()
+    expect(captured!.blockedAction).toBeNull()
     expect(spies.logError).toHaveBeenCalledWith('Failed to delete session:', expect.any(Error))
   })
 
-  it('confirmBlockedDelete success finalizes exactly like performDelete', async () => {
+  it('confirmBlockedAction success finalizes exactly like performDelete', async () => {
     useSessionStore.setState({ sessions: [makeSession('s-m', 'proj-1', { name: 'Managed' })] })
     spies.deleteSession.mockRejectedValueOnce(
       blockedError('worktree "s-m" has uncommitted changes', 'confirm_uncommitted_loss'),
@@ -546,7 +551,7 @@ describe('blocked delete — managed-worktree refusal parks, retries, finalizes'
       .setChoice('s-m', { kind: 'branch', branch: 'feat/a', createBranch: false, startPoint: '' })
 
     await act(async () => {
-      await captured!.confirmBlockedDelete({ confirmUncommittedLoss: true })
+      await captured!.confirmBlockedAction({ confirmUncommittedLoss: true })
     })
 
     expect(spies.deleteSessionWithOptions).toHaveBeenCalledTimes(1)
@@ -557,8 +562,8 @@ describe('blocked delete — managed-worktree refusal parks, retries, finalizes'
     expect(useTerminalRegistryStore.getState().instances).not.toContain('s-m')
     expect(useChatInputStore.getState().inputs['s-m']).toBeUndefined()
     expect(useSessionWorkspaceStore.getState().choices['s-m']).toBeUndefined()
-    expect(captured!.blockedDelete).toBeNull()
-    expect(captured!.blockedDeleteError).toBeNull()
+    expect(captured!.blockedAction).toBeNull()
+    expect(captured!.blockedActionError).toBeNull()
   })
 
   it('group [local-ok, managed-blocked]: earlier members finalize, the block parks the remainder', async () => {
@@ -582,7 +587,8 @@ describe('blocked delete — managed-worktree refusal parks, retries, finalizes'
     expect(ids).toContain('s-2')
     // The remainder (the refused member — here the last) is parked under the
     // GROUP's branch label, not a session name.
-    expect(captured!.blockedDelete).toEqual({
+    expect(captured!.blockedAction).toEqual({
+      kind: 'delete',
       sessionIds: ['s-2'],
       sessionName: 'feat/a',
       reason: 'worktree "s-2" has uncommitted changes',
@@ -607,7 +613,8 @@ describe('blocked delete — managed-worktree refusal parks, retries, finalizes'
     expect(spies.deleteSession).toHaveBeenCalledTimes(1)
     expect(useSessionStore.getState().sessions!.map((s) => s.id)).toEqual(['s-1', 's-2'])
     // Everything still-to-delete is parked — the refused member first.
-    expect(captured!.blockedDelete).toEqual({
+    expect(captured!.blockedAction).toEqual({
+      kind: 'delete',
       sessionIds: ['s-1', 's-2'],
       sessionName: 'feat/a',
       reason: 'worktree "s-1" is locked',
@@ -617,7 +624,7 @@ describe('blocked delete — managed-worktree refusal parks, retries, finalizes'
     expect(spies.emit).not.toHaveBeenCalled()
   })
 
-  it('confirmBlockedDelete retries the whole parked remainder with the decision and releases the state', async () => {
+  it('confirmBlockedAction retries the whole parked remainder with the decision and releases the state', async () => {
     useSessionStore.setState({
       sessions: [makeSession('s-1', 'proj-1', { name: 'Managed One' }), makeSession('s-2')],
     })
@@ -630,7 +637,7 @@ describe('blocked delete — managed-worktree refusal parks, retries, finalizes'
     })
 
     await act(async () => {
-      await captured!.confirmBlockedDelete({ unlockLockedTree: true })
+      await captured!.confirmBlockedAction({ unlockLockedTree: true })
     })
 
     expect(spies.deleteSessionWithOptions).toHaveBeenCalledTimes(2)
@@ -639,7 +646,7 @@ describe('blocked delete — managed-worktree refusal parks, retries, finalizes'
     const ids = useSessionStore.getState().sessions!.map((s) => s.id)
     expect(ids).not.toContain('s-1')
     expect(ids).not.toContain('s-2')
-    expect(captured!.blockedDelete).toBeNull()
+    expect(captured!.blockedAction).toBeNull()
   })
 
   it('a renewed refusal on retry refreshes reason/option and keeps the remainder parked', async () => {
@@ -660,12 +667,13 @@ describe('blocked delete — managed-worktree refusal parks, retries, finalizes'
     )
 
     await act(async () => {
-      await captured!.confirmBlockedDelete({ confirmUncommittedLoss: true })
+      await captured!.confirmBlockedAction({ confirmUncommittedLoss: true })
     })
 
     // The retry stopped at s-1 again; the park is refreshed IN PLACE.
     expect(spies.deleteSessionWithOptions).toHaveBeenCalledTimes(1)
-    expect(captured!.blockedDelete).toEqual({
+    expect(captured!.blockedAction).toEqual({
+      kind: 'delete',
       sessionIds: ['s-1', 's-2'],
       sessionName: 'feat/a',
       reason: 'worktree "s-1" is locked by another process',
@@ -673,7 +681,7 @@ describe('blocked delete — managed-worktree refusal parks, retries, finalizes'
     })
     // A recognized refusal is still not a failure, and nothing was deleted.
     expect(spies.logError).not.toHaveBeenCalled()
-    expect(captured!.blockedDeleteError).toBeNull()
+    expect(captured!.blockedActionError).toBeNull()
     expect(useSessionStore.getState().sessions!.map((s) => s.id)).toEqual(['s-1', 's-2'])
   })
 
@@ -688,13 +696,14 @@ describe('blocked delete — managed-worktree refusal parks, retries, finalizes'
     spies.deleteSessionWithOptions.mockRejectedValueOnce(new Error('rpc down'))
 
     await act(async () => {
-      await captured!.confirmBlockedDelete({ confirmUncommittedLoss: true })
+      await captured!.confirmBlockedAction({ confirmUncommittedLoss: true })
     })
 
-    expect(captured!.blockedDeleteError).toBe('rpc down')
+    expect(captured!.blockedActionError).toBe('rpc down')
     expect(spies.logError).toHaveBeenCalledWith('Failed to delete session:', expect.any(Error))
     // Still parked, unchanged — the user can retry or cancel.
-    expect(captured!.blockedDelete).toEqual({
+    expect(captured!.blockedAction).toEqual({
+      kind: 'delete',
       sessionIds: ['s-m'],
       sessionName: 'Managed',
       reason: 'worktree "s-m" has uncommitted changes',
@@ -702,7 +711,7 @@ describe('blocked delete — managed-worktree refusal parks, retries, finalizes'
     })
   })
 
-  it('cancelBlockedDelete clears the parked state and any inline error', async () => {
+  it('cancelBlockedAction clears the parked state and any inline error', async () => {
     useSessionStore.setState({ sessions: [makeSession('s-m', 'proj-1', { name: 'Managed' })] })
     spies.deleteSession.mockRejectedValueOnce(
       blockedError('worktree "s-m" has uncommitted changes', 'confirm_uncommitted_loss'),
@@ -712,16 +721,16 @@ describe('blocked delete — managed-worktree refusal parks, retries, finalizes'
     })
     spies.deleteSessionWithOptions.mockRejectedValueOnce(new Error('rpc down'))
     await act(async () => {
-      await captured!.confirmBlockedDelete({ confirmUncommittedLoss: true })
+      await captured!.confirmBlockedAction({ confirmUncommittedLoss: true })
     })
-    expect(captured!.blockedDeleteError).toBe('rpc down')
+    expect(captured!.blockedActionError).toBe('rpc down')
 
     await act(async () => {
-      captured!.cancelBlockedDelete()
+      captured!.cancelBlockedAction()
     })
 
-    expect(captured!.blockedDelete).toBeNull()
-    expect(captured!.blockedDeleteError).toBeNull()
+    expect(captured!.blockedAction).toBeNull()
+    expect(captured!.blockedActionError).toBeNull()
     // The session was never deleted.
     expect(useSessionStore.getState().sessions!.map((s) => s.id)).toContain('s-m')
   })
@@ -742,7 +751,7 @@ describe('blocked delete — managed-worktree refusal parks, retries, finalizes'
       sessionName: 'Busy',
       isArchived: false,
     })
-    expect(captured!.blockedDelete).toBeNull()
+    expect(captured!.blockedAction).toBeNull()
     expect(spies.deleteSession).not.toHaveBeenCalled()
 
     spies.deleteSession.mockRejectedValueOnce(
@@ -753,11 +762,245 @@ describe('blocked delete — managed-worktree refusal parks, retries, finalizes'
     })
 
     expect(captured!.pendingAction).toBeNull()
-    expect(captured!.blockedDelete).toEqual({
+    expect(captured!.blockedAction).toEqual({
+      kind: 'delete',
       sessionIds: ['s-busy'],
       sessionName: 'Busy',
       reason: 'worktree "s-busy" has uncommitted changes',
       option: 'confirm_uncommitted_loss',
     })
+  })
+})
+
+describe('blocked archive — dirty worktree parks and retries via ArchiveSessionWithOptions (ADR-169 D2)', () => {
+  /** The exact backend refusal text (`SessionDeleteBlockedError.Error()`). */
+  function blockedError(reason: string, option: string): Error {
+    return new Error(`session deletion blocked: ${reason} (confirm via ${option})`)
+  }
+
+  it('a blocked archive parks the state and archives NOTHING', async () => {
+    useSessionStore.setState({ sessions: [makeSession('s-m', 'proj-1', { name: 'Managed' })] })
+    spies.archiveSession.mockRejectedValueOnce(
+      blockedError('worktree "s-m" has uncommitted changes', 'confirm_uncommitted_loss'),
+    )
+
+    await act(async () => {
+      await captured!.handleArchive('s-m', false)
+    })
+
+    expect(captured!.blockedAction).toEqual({
+      kind: 'archive',
+      sessionIds: ['s-m'],
+      sessionName: 'Managed',
+      reason: 'worktree "s-m" has uncommitted changes',
+      option: 'confirm_uncommitted_loss',
+    })
+    // Nothing was archived — the session stays live and the row untouched.
+    expect(useSessionStore.getState().sessions![0]?.archived).toBe(false)
+    // A recognized refusal is a decision request, not a failure: no toast, no log.
+    expect(spies.emit).not.toHaveBeenCalled()
+    expect(spies.logError).not.toHaveBeenCalled()
+    expect(spies.archiveSessionWithOptions).not.toHaveBeenCalled()
+  })
+
+  it('confirmBlockedAction retries through archiveSessionWithOptions and flips the flag', async () => {
+    useSessionStore.setState({ sessions: [makeSession('s-m', 'proj-1', { name: 'Managed' })] })
+    spies.archiveSession.mockRejectedValueOnce(
+      blockedError('worktree "s-m" has uncommitted changes', 'confirm_uncommitted_loss'),
+    )
+    await act(async () => {
+      await captured!.handleArchive('s-m', false)
+    })
+
+    await act(async () => {
+      await captured!.confirmBlockedAction({ confirmUncommittedLoss: true })
+    })
+
+    // The retry carries the user's explicit decision — never implicit. The
+    // hook forwards the caller's options object verbatim; the API wrapper
+    // normalizes both flags at the boundary.
+    expect(spies.archiveSessionWithOptions).toHaveBeenCalledTimes(1)
+    expect(spies.archiveSessionWithOptions).toHaveBeenCalledWith('s-m', {
+      confirmUncommittedLoss: true,
+    })
+    // Success finalizes like the plain archive: the read-only flag flip.
+    expect(useSessionStore.getState().sessions![0]?.archived).toBe(true)
+    expect(captured!.blockedAction).toBeNull()
+    expect(captured!.blockedActionError).toBeNull()
+  })
+
+  it('a mid-group plain failure shrinks the park: the retry never re-issues for the already-archived member (no silent un-archive)', async () => {
+    useSessionStore.setState({
+      sessions: [makeSession('s-1'), makeSession('s-2'), makeSession('s-3')],
+    })
+    // First pass: the group's first member is blocked (dirty tree), so the
+    // whole group parks.
+    spies.archiveSession.mockRejectedValueOnce(
+      blockedError('worktree "s-1" has uncommitted changes', 'confirm_uncommitted_loss'),
+    )
+    await act(async () => {
+      await captured!.handleArchiveGroup('feat/a', ['s-1', 's-2', 's-3'])
+    })
+    await act(async () => {
+      await captured!.confirmPendingAction()
+    })
+    expect(captured!.blockedAction?.sessionIds).toEqual(['s-1', 's-2', 's-3'])
+
+    // Retry with the consent: s-1 archives, s-2 fails with a TRANSIENT
+    // non-blocked error. The plain-failure branch must SHRINK the park to
+    // [s-2, s-3] — dropping the already-archived s-1.
+    spies.archiveSessionWithOptions
+      .mockResolvedValueOnce(undefined) // s-1: archives with the consent
+      .mockRejectedValueOnce(new Error('rpc down')) // s-2: transient failure
+    await act(async () => {
+      await captured!.confirmBlockedAction({ confirmUncommittedLoss: true })
+    })
+
+    expect(captured!.blockedActionError).toBe('rpc down')
+    // The parked reason/option stay armed for the retry; only the ids shrink.
+    expect(captured!.blockedAction).toEqual({
+      kind: 'archive',
+      sessionIds: ['s-2', 's-3'],
+      sessionName: 'feat/a',
+      reason: 'worktree "s-1" has uncommitted changes',
+      option: 'confirm_uncommitted_loss',
+    })
+    // s-1's successful retry flipped its row archived.
+    expect(
+      useSessionStore.getState().sessions!.find((s) => s.id === 's-1')?.archived,
+    ).toBe(true)
+
+    // The user retries once more: ONLY the still-parked members are
+    // re-issued. archiveSessionWithOptions is a TOGGLE — re-issuing it for
+    // s-1 would silently flip the session back to live.
+    spies.archiveSessionWithOptions.mockClear().mockResolvedValue(undefined)
+    await act(async () => {
+      await captured!.confirmBlockedAction({ confirmUncommittedLoss: true })
+    })
+
+    expect(spies.archiveSessionWithOptions).toHaveBeenCalledTimes(2)
+    expect(spies.archiveSessionWithOptions).toHaveBeenNthCalledWith(1, 's-2', {
+      confirmUncommittedLoss: true,
+    })
+    expect(spies.archiveSessionWithOptions).toHaveBeenNthCalledWith(2, 's-3', {
+      confirmUncommittedLoss: true,
+    })
+    // The end state matches the twice-confirmed intent: everyone archived.
+    expect(useSessionStore.getState().sessions!.every((s) => s.archived)).toBe(true)
+    expect(captured!.blockedAction).toBeNull()
+    expect(captured!.blockedActionError).toBeNull()
+  })
+
+  it('a renewed refusal on retry refreshes the park and archives nothing', async () => {
+    useSessionStore.setState({ sessions: [makeSession('s-m', 'proj-1', { name: 'Managed' })] })
+    spies.archiveSession.mockRejectedValueOnce(
+      blockedError('worktree "s-m" has uncommitted changes', 'confirm_uncommitted_loss'),
+    )
+    await act(async () => {
+      await captured!.handleArchive('s-m', false)
+    })
+    spies.archiveSessionWithOptions.mockRejectedValueOnce(
+      blockedError('worktree "s-m" is locked by another process', 'unlock_locked_tree'),
+    )
+
+    await act(async () => {
+      await captured!.confirmBlockedAction({ confirmUncommittedLoss: true })
+    })
+
+    expect(captured!.blockedAction).toEqual({
+      kind: 'archive',
+      sessionIds: ['s-m'],
+      sessionName: 'Managed',
+      reason: 'worktree "s-m" is locked by another process',
+      option: 'unlock_locked_tree',
+    })
+    expect(useSessionStore.getState().sessions![0]?.archived).toBe(false)
+    expect(spies.logError).not.toHaveBeenCalled()
+    expect(spies.emit).not.toHaveBeenCalled()
+  })
+
+  it('a NON-blocked archive failure surfaces the runtime_error toast (visible failure)', async () => {
+    useSessionStore.setState({ sessions: [makeSession('s-1')] })
+    spies.archiveSession.mockRejectedValueOnce(new Error('rpc down'))
+
+    await act(async () => {
+      await captured!.handleArchive('s-1', false)
+    })
+
+    expect(captured!.blockedAction).toBeNull()
+    expect(useSessionStore.getState().sessions![0]?.archived).toBe(false)
+    expect(spies.logError).toHaveBeenCalledWith('Failed to archive session:', expect.any(Error))
+    expect(spies.emit).toHaveBeenCalledTimes(1)
+    const [event, payload] = spies.emit.mock.calls[0]!
+    expect(event).toBe('runtime_error')
+    expect((payload as { message: string }).message).toContain('Failed to archive "Session": rpc down')
+  })
+
+  it('cancelBlockedAction releases the park without archiving', async () => {
+    useSessionStore.setState({ sessions: [makeSession('s-m', 'proj-1', { name: 'Managed' })] })
+    spies.archiveSession.mockRejectedValueOnce(
+      blockedError('worktree "s-m" has uncommitted changes', 'confirm_uncommitted_loss'),
+    )
+    await act(async () => {
+      await captured!.handleArchive('s-m', false)
+    })
+
+    await act(async () => {
+      captured!.cancelBlockedAction()
+    })
+
+    expect(captured!.blockedAction).toBeNull()
+    expect(useSessionStore.getState().sessions![0]?.archived).toBe(false)
+    expect(spies.archiveSessionWithOptions).not.toHaveBeenCalled()
+  })
+
+  it('a busy session archive confirm parks a block too (the release gate runs under the confirm)', async () => {
+    useSessionStore.setState({
+      sessions: [makeSession('s-busy', 'proj-1', { name: 'Busy', unfinished_task_status: 'in_progress' })],
+    })
+
+    await act(async () => {
+      await captured!.handleArchive('s-busy', false)
+    })
+
+    // The busy guard fires first: the plain confirm dialog, not the park.
+    expect(captured!.pendingAction).toEqual({
+      kind: 'archive',
+      sessionId: 's-busy',
+      sessionName: 'Busy',
+      isArchived: false,
+    })
+    expect(captured!.blockedAction).toBeNull()
+    expect(spies.archiveSession).not.toHaveBeenCalled()
+
+    spies.archiveSession.mockRejectedValueOnce(
+      blockedError('worktree "s-busy" has uncommitted changes', 'confirm_uncommitted_loss'),
+    )
+    await act(async () => {
+      await captured!.confirmPendingAction()
+    })
+
+    expect(captured!.pendingAction).toBeNull()
+    expect(captured!.blockedAction).toEqual({
+      kind: 'archive',
+      sessionIds: ['s-busy'],
+      sessionName: 'Busy',
+      reason: 'worktree "s-busy" has uncommitted changes',
+      option: 'confirm_uncommitted_loss',
+    })
+  })
+
+  it('unarchiving never parks (the flag flip cannot be blocked)', async () => {
+    useSessionStore.setState({ sessions: [makeSession('s-m', 'proj-1', { name: 'Managed', archived: true })] })
+    spies.archiveSession.mockRejectedValueOnce(new Error('rpc down'))
+
+    await act(async () => {
+      await captured!.handleArchive('s-m', true)
+    })
+
+    // A non-structured failure on the unarchive direction is a plain failure,
+    // never a worktree-decision park.
+    expect(captured!.blockedAction).toBeNull()
+    expect(useSessionStore.getState().sessions![0]?.archived).toBe(true)
   })
 })

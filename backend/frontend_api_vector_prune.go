@@ -41,32 +41,34 @@ func (f *FrontendAPI) pruneAbsentBranchVectorIndexes(p *project.ProjectInfo) {
 	}
 
 	// The registry accessor lazily creates (the same entry every vector
-	// path uses), so it never returns nil; on a not-yet-wired factory
-	// ManagerForCleanup reports no manager and the sweep is skipped below —
-	// unless the registry is DISABLED: that is a user preference, not a
-	// transient state, so the sweep runs the manager-free FS forms instead
-	// of skipping for the whole disabled period (Disable shut every manager
-	// down before dropping the factory, so no live or parked state holds
-	// handles and the branch surgery is pure fs).
-	mgr, disposable := f.vectorRootsRegistry().ManagerForCleanup()
+	// path uses), so it never returns nil; ManagerForCleanup is lookup-only
+	// — it never builds a throwaway (ADR-164 follow-up: a switch leaves no
+	// live manager under on-demand indexing). With a live manager the Service
+	// form runs on it. With NO live manager an ENABLED registry still carries
+	// the process-wide corpus registry, whose protected-key keep set, disk
+	// budget and ledger hygiene must stay in force — so it routes through the
+	// Service form on a registry-only maintenance Service (its live-state and
+	// park protection is vacuous with nothing live). Only the DISABLED
+	// registry (every manager shut down, no live handles by construction)
+	// takes the manager-free FS form: a user preference, not a transient
+	// state, so the sweep must not be skipped for the whole disabled period.
+	registry := f.vectorRootsRegistry()
+	mgr, disposable := registry.ManagerForCleanup()
 	if mgr == nil {
-		vr := f.vectorRootsRegistry()
-		if vr.Disabled() {
-			removed := 0
-			for _, root := range append([]string{viRoot}, worktreeStorageNames(viRoot)...) {
-				removed += vectorindex.PruneMissingBranchDataFS(f.log(), root, branches)
+		roots := append([]string{viRoot}, worktreeStorageNames(viRoot)...)
+		svc := f.managerlessMaintenanceService()
+		removed := 0
+		for _, root := range roots {
+			if svc != nil {
+				removed += svc.PruneMissingBranchData(root, branches)
+				continue
 			}
-			if removed > 0 {
-				f.log().Debug("vector index: pruned index data of branches absent from the local clone (indexing disabled)",
-					"project", p.ID, "artifacts_removed", removed)
-			}
-			return
+			removed += vectorindex.PruneMissingBranchDataFS(f.log(), root, branches)
 		}
-		// Embedder still loading or unavailable: nothing is readable right
-		// now. The next switch retries; the stale data is disk garbage
-		// until then, not a correctness problem.
-		f.log().Debug("vector index: stale-branch prune skipped: no vector manager available",
-			"project", p.ID)
+		if removed > 0 {
+			f.log().Debug("vector index: pruned index data of branches absent from the local clone (no live manager)",
+				"project", p.ID, "artifacts_removed", removed)
+		}
 		return
 	}
 	if disposable {
@@ -85,6 +87,23 @@ func (f *FrontendAPI) pruneAbsentBranchVectorIndexes(p *project.ProjectInfo) {
 				"project", p.ID, "storage", root, "artifacts_removed", removed)
 		}
 	}
+}
+
+// managerlessMaintenanceService returns a registry-only Service for the branch
+// prune/purge forms when the registry is enabled but has no live manager
+// (ADR-164 follow-up); nil when the registry is disabled — the manager-free FS
+// forms are for that case, where indexing is off and no live handles exist by
+// construction.
+func (f *FrontendAPI) managerlessMaintenanceService() *vectorindex.Service {
+	vr := f.vectorRootsRegistry()
+	if vr.Disabled() {
+		return nil
+	}
+	corpus := vr.CorpusRegistry()
+	if corpus == nil {
+		return nil
+	}
+	return vectorindex.NewStoreMaintenanceService(f.log(), corpus)
 }
 
 // localBranchNames lists the repository's existing local branch names
@@ -149,27 +168,30 @@ func (f *FrontendAPI) purgeBranchIndexData(p *project.ProjectInfo, branch string
 	viRoot := config.ProjectVectorIndexPath(f.agentDir, p.ID)
 
 	// The registry accessor lazily creates (the same entry every vector
-	// path uses), so it never returns nil; on a not-yet-wired factory
-	// ManagerForCleanup reports no manager and the purge is skipped below —
-	// unless the registry is DISABLED: that is a user preference, not a
-	// transient state, so the purge runs the manager-free FS form instead
-	// of skipping for the whole disabled period (see the sweep above).
-	mgr, disposable := f.vectorRootsRegistry().ManagerForCleanup()
+	// path uses), so it never returns nil; ManagerForCleanup is lookup-only
+	// — it never builds a throwaway (ADR-164 follow-up: a switch leaves no
+	// live manager under on-demand indexing). With no live manager an enabled
+	// registry routes through the Service form on a registry-only maintenance
+	// Service (the corpus registry's protected-key/budget/ledger steps stay
+	// in force), and only the disabled registry uses the manager-free FS form
+	// — neither may strand the deleted branch's artifacts.
+	registry := f.vectorRootsRegistry()
+	mgr, disposable := registry.ManagerForCleanup()
 	if mgr == nil {
-		vr := f.vectorRootsRegistry()
-		if vr.Disabled() {
-			removed := 0
-			for _, root := range append([]string{viRoot}, worktreeStorageNames(viRoot)...) {
-				removed += vectorindex.DeleteBranchDataFS(f.log(), root, branch, remaining)
+		roots := append([]string{viRoot}, worktreeStorageNames(viRoot)...)
+		svc := f.managerlessMaintenanceService()
+		removed := 0
+		for _, root := range roots {
+			if svc != nil {
+				removed += svc.DeleteBranchData(root, branch, remaining)
+				continue
 			}
-			if removed > 0 {
-				f.log().Debug("vector index: purged index data of the deleted branch (indexing disabled)",
-					"project", p.ID, "branch", branch, "artifacts_removed", removed)
-			}
-			return
+			removed += vectorindex.DeleteBranchDataFS(f.log(), root, branch, remaining)
 		}
-		f.log().Debug("vector index: deleted-branch purge skipped: no vector manager available",
-			"project", p.ID, "branch", branch)
+		if removed > 0 {
+			f.log().Debug("vector index: purged index data of the deleted branch (no live manager)",
+				"project", p.ID, "branch", branch, "artifacts_removed", removed)
+		}
 		return
 	}
 	if disposable {

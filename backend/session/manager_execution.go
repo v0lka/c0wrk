@@ -107,13 +107,19 @@ func (m *Manager) requeueLiveMessages(session *Session, joined string) bool {
 // the drained leftovers; nil for any other action). Terminal events MUST be
 // emitted AFTER this call: consumers reacting to task_complete/session_paused
 // treat the session as free, so they must already observe active == false.
+//
+// It does NOT release the goroutine's join handle: the task goroutine is
+// still running its completion epilogue (agent metrics, prompt suggestions,
+// the completion-persistence check and the stale-task sweep — all store
+// lookups) when the session flips idle, and Shutdown joins that tail through
+// session.done before the stores may close. The handle dies with the
+// goroutine (releaseTaskGoroutine), not with the flip.
 func (m *Manager) deactivateSessionTask(session *Session, action liveAction) []string {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 
 	session.active = false
 	session.cancel = nil
-	session.done = nil
 	session.pausing = false
 	session.stopRequestedAt = time.Time{}
 	forceTerminated := session.forceTerminated
@@ -135,6 +141,23 @@ func (m *Manager) deactivateSessionTask(session *Session, action liveAction) []s
 		session.orchestrator.DiscardLiveUserMessages()
 	}
 	return nil
+}
+
+// releaseTaskGoroutine is the task goroutine's exit hook (its LAST defer): it
+// closes doneCh — the signal Shutdown, CancelTask, DeleteSession and
+// ArchiveSession join on — and clears session.done, but only while that field
+// still points at THIS goroutine's channel: a follow-up task the epilogue
+// launched (finishLiveLeftover) has already installed its own handle, which
+// must survive. Paired with deactivateSessionTask, which deliberately leaves
+// the handle in place: done means "a task goroutine is live", not "the
+// session is active".
+func releaseTaskGoroutine(session *Session, doneCh chan struct{}) {
+	session.mu.Lock()
+	if session.done == doneCh {
+		session.done = nil
+	}
+	session.mu.Unlock()
+	close(doneCh)
 }
 
 // loadWorkDirectories fetches project-scoped then session-scoped auxiliary work
@@ -264,6 +287,39 @@ func (m *Manager) injectWorkDirectories(ctx context.Context, dirs []core.WorkDir
 	return core.WithWorkDirectories(ctx, dirs)
 }
 
+// SetSkillResourceRoots records the skills.allow_resource_roots decision the
+// manager threads into every task context. nil keeps the documented
+// default-on posture — an unwired manager, tests; an explicit false restores
+// confirmation-gated reads of skill resource files (the opt-out the loaded
+// config carries once ApplyDefaults seeds the switch).
+func (m *Manager) SetSkillResourceRoots(allowed *bool) {
+	m.mu.Lock()
+	m.skillResourceRoots = allowed
+	m.mu.Unlock()
+}
+
+// injectSkillResourceRoots applies the skills.allow_resource_roots gate to
+// the task context, next to injectWorkDirectories at both task-context build
+// sites (sendMessage, ResumeTask): nil stays unwritten (context absence =
+// enabled, the default posture core's attachActiveSkills honors), an
+// explicit value — true or false — is recorded through
+// core.WithSkillResourceRoots so every context derived from the task context
+// (subagent tasks, E2S runs, the verifier) inherits the decision. JudgeContext
+// deliberately does NOT inject the gate: it is consumed only by the
+// host-side attachActiveSkills, never on the judge path — the manual judge
+// mirrors the gate's RESULT instead, replaying the escalation-time root set
+// captured with the pending confirmation (manager_judge.go). See
+// core/skills_roots.go and specs/architecture/security-model.md.
+func (m *Manager) injectSkillResourceRoots(ctx context.Context) context.Context {
+	m.mu.RLock()
+	allowed := m.skillResourceRoots
+	m.mu.RUnlock()
+	if allowed == nil {
+		return ctx
+	}
+	return core.WithSkillResourceRoots(ctx, *allowed)
+}
+
 // researchProjectInfo reports whether RESEARCH is active for the session's
 // project and returns its root, derived from the session's own execution
 // workspace. See specs/decisions/099-research-root-follows-active-session.md.
@@ -276,22 +332,13 @@ func (m *Manager) researchProjectInfo(sess *Session) (string, bool) {
 	return config.ProjectResearchPath(sess.WorkspacePath), true
 }
 
-// ignoreResolverEntry is one ignoreCache slot: a build in flight (done open)
-// or a finished one (done closed; r/err valid). r/err are written before
-// close(done), so joiners read them after <-done without synchronization.
-// Eviction deletes the slot; a builder whose slot was evicted mid-build does
-// not re-store — its walk may predate the ignore-file edit.
-type ignoreResolverEntry struct {
-	done chan struct{}
-	r    *ignore.Resolver
-	err  error
-}
-
-// ignoreCacheKey canonicalizes a root for ignoreCache: symlink-resolved, with
-// the raw path as fallback (a not-yet-created workspace). Every cache touch —
-// the agent path, the blocking IgnoreResolverFor, prewarm, eviction — derives
-// the key here, so all surfaces share one entry per physical root.
-func ignoreCacheKey(root string) (string, error) {
+// ignoreRootKey canonicalizes a root for the per-root resolver map:
+// symlink-resolved, with the raw path as fallback (a not-yet-created
+// workspace). Every consumer — the agent path (injectIgnoreChecker), the
+// file tree (IgnoreResolver) and watcher-driven invalidation
+// (InvalidateIgnoreDir) — derives the key here, so all surfaces share one
+// resolver per physical root.
+func ignoreRootKey(root string) (string, error) {
 	resolved, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return root, err
@@ -299,12 +346,13 @@ func ignoreCacheKey(root string) (string, error) {
 	return resolved, nil
 }
 
-// injectIgnoreChecker builds a multi-root ignore resolver (workspace + work
+// injectIgnoreChecker builds a multi-root ignore checker (workspace + work
 // directories) and attaches it via sdktools.WithIgnoreChecker; glob/ripgrep
-// consult it to honour each root's own .gitignore/.aiignore (read_file stays
-// unrestricted). dirs is caller-loaded (shared with injectWorkDirectories);
-// no roots → ctx unchanged. Resolvers are built PER ROOT with skip-and-log,
-// so one bad root only drops itself, and survivors combine via
+// consult it to honour each root's own .gitignore/.aiignore. dirs is
+// caller-loaded (shared with injectWorkDirectories); no roots → ctx
+// unchanged. Resolvers come from the manager's per-root map through
+// IgnoreResolver (lazy, O(1) construction) with skip-and-log, so one bad
+// root only drops itself, and survivors combine via
 // ignore.NewMultiFromResolvers.
 func (m *Manager) injectIgnoreChecker(ctx context.Context, session *Session, dirs []core.WorkDirectory) context.Context {
 	rawRoots := make([]string, 0, 1+len(dirs))
@@ -323,7 +371,7 @@ func (m *Manager) injectIgnoreChecker(ctx context.Context, session *Session, dir
 	roots := make([]string, 0, len(rawRoots))
 	seen := make(map[string]struct{}, len(rawRoots))
 	for _, r := range rawRoots {
-		resolved, err := ignoreCacheKey(r)
+		resolved, err := ignoreRootKey(r)
 		if err != nil {
 			m.log().Debug("ignore checker: root symlink resolution failed, using raw path", "path", r, "error", err)
 		}
@@ -334,29 +382,14 @@ func (m *Manager) injectIgnoreChecker(ctx context.Context, session *Session, dir
 		roots = append(roots, resolved)
 	}
 
-	// Uncached roots build asynchronously: the resolver walk is expensive, and
-	// blocking SendMessage on a huge directory (the Go module cache) causes
-	// multi-minute hangs. A root whose build is still in flight goes without
-	// ignore filtering for this message; later messages pick up the finished
-	// walk's resolver.
 	resolvers := make([]*ignore.Resolver, 0, len(roots))
 	for _, root := range roots {
-		if cached, loaded := m.ignoreCache.Load(root); loaded {
-			e, ok := cached.(*ignoreResolverEntry)
-			if !ok {
-				continue
-			}
-			select {
-			case <-e.done:
-				if e.r != nil {
-					resolvers = append(resolvers, e.r)
-				}
-			default:
-			}
+		r, err := m.IgnoreResolver(root)
+		if err != nil {
+			m.log().Debug("ignore checker: skipping root without a resolver", "root", root, "error", err)
 			continue
 		}
-		// Kick off the async build (deduplicated inside startIgnoreBuild).
-		m.startIgnoreBuild(root)
+		resolvers = append(resolvers, r)
 	}
 	if len(resolvers) == 0 {
 		return ctx
@@ -418,242 +451,101 @@ func (m *Manager) detectCaseInsensitive(path string) bool {
 	return probe.ci
 }
 
-// startIgnoreBuild launches the tracked background resolver walk for root,
-// deduplicated via a LoadOrStore in-flight entry (a concurrent or completed
-// build makes this a no-op). Goroutine mechanics live in spawnIgnoreBuild.
-// See specs/domains/workspace.md (per-root ignore resolver cache).
-func (m *Manager) startIgnoreBuild(root string) {
-	entry := &ignoreResolverEntry{done: make(chan struct{})}
-	if _, loaded := m.ignoreCache.LoadOrStore(root, entry); loaded {
-		return
-	}
-	m.spawnIgnoreBuild(root, entry)
-}
-
-// spawnIgnoreBuild runs the background walk for an already-stored entry. The
-// goroutine is manager-tracked (background.go) so Shutdown joins it, and
-// derives from the manager's shutdown context: on a huge root (module cache /
-// vendor tree) the walk runs for minutes with no other cancellation, so
-// shutdownCancel aborts it BEFORE stopBackground joins instead of burning
-// stopTimeout on the quiescing main thread. Read-only walk: a straggler
-// cannot add to a removed directory.
-func (m *Manager) spawnIgnoreBuild(root string, entry *ignoreResolverEntry) {
-	if !m.spawnBackgroundNamed("ignore-resolver-walk root="+root, func() {
-		r, err := m.ignoreResolverBuild(m.shutdownCtx, root)
-		if err != nil {
-			if errors.Is(err, context.Canceled) && m.shutdownCtx.Err() != nil {
-				m.log().Debug("ignore checker: background resolver build aborted by shutdown", "root", root)
-			} else {
-				m.log().Debug("ignore checker: background resolver build failed", "root", root, "error", err)
-			}
-			entry.err = err
-			close(entry.done)
-			// Remove the slot so a future call can retry — only our own: an
-			// eviction + re-store mid-build leaves a newer entry in place.
-			m.ignoreCache.CompareAndDelete(root, entry)
-			return
-		}
-		entry.r = r
-		close(entry.done)
-	}) {
-		// Shutting down: drop the slot so the cache is not left holding a
-		// permanently "building" root, and release any joiner.
-		entry.err = errIgnoreBuildNotStarted
-		close(entry.done)
-		m.ignoreCache.CompareAndDelete(root, entry)
-	}
-}
-
-// errIgnoreBuildNotStarted completes an in-flight entry whose background
-// build never started (manager already shutting down).
-var errIgnoreBuildNotStarted = errors.New("ignore resolver build not started: manager shutting down")
-
-// IgnoreResolverFor returns the ignore resolver for root, building it
-// synchronously on a miss and joining an in-flight build otherwise
-// (singleflight). Blocking by design: the background-delivery joins and any
-// direct consumer go through here; the file tree instead uses the bounded
-// IgnoreResolverWithin and the agent path stays non-blocking
-// (injectIgnoreChecker). Build errors are not cached — the next call
-// retries. A build whose slot was evicted mid-flight (an ignore-file edit
-// during the walk) is returned to its caller but not stored. ctx bounds only
-// the WAIT and a caller-owned build: on shutdown the app context cancels the
-// walk mid-way.
-func (m *Manager) IgnoreResolverFor(ctx context.Context, root string) (*ignore.Resolver, error) {
+// IgnoreResolver returns the lazy ignore resolver for root, building it on
+// first use and keeping it for the manager lifetime under the
+// symlink-resolved root, so every consumer — the agent path
+// (injectIgnoreChecker), the file tree's ListDirectory — shares one resolver
+// per physical root. The call is synchronous and returns promptly on any
+// tree: construction is O(1) in tree size (fl1nt ADR-022 — no root walk; the
+// resolver loads each directory's ignore files on demand and fails closed
+// for a query under an uninspectable directory). A construction failure (an
+// unresolvable root) is returned, not cached: the next call retries. Two
+// concurrent first calls may both construct; LoadOrStore keeps the first and
+// the loser's instance is dropped — construction is cheap, so no singleflight
+// is warranted. Ignore-file edits reach a cached resolver through
+// InvalidateIgnoreDir.
+func (m *Manager) IgnoreResolver(root string) (*ignore.Resolver, error) {
 	if root == "" {
 		return nil, errors.New("session: empty ignore resolver root")
 	}
-	key, err := ignoreCacheKey(root)
+	key, err := ignoreRootKey(root)
 	if err != nil {
 		m.log().Debug("ignore checker: root symlink resolution failed, using raw path", "path", root, "error", err)
 	}
-
-	entry := &ignoreResolverEntry{done: make(chan struct{})}
-	if actual, loaded := m.ignoreCache.LoadOrStore(key, entry); loaded {
-		e, ok := actual.(*ignoreResolverEntry)
-		if !ok {
-			return nil, fmt.Errorf("session: unexpected ignore cache entry %T", actual)
-		}
-		select {
-		case <-e.done:
-			return e.r, e.err
-		case <-ctx.Done():
-			return nil, ctx.Err()
+	if cached, loaded := m.ignoreResolvers.Load(key); loaded {
+		if r, ok := cached.(*ignore.Resolver); ok && r != nil {
+			return r, nil
 		}
 	}
-
-	// This call owns the build: run it synchronously under the caller's
-	// context.
-	r, buildErr := m.ignoreResolverBuild(ctx, key)
-	entry.r, entry.err = r, buildErr
-	close(entry.done)
+	r, buildErr := m.ignoreResolverBuild(key)
 	if buildErr != nil {
-		// Errors are not cached: the next caller starts a fresh build. Only
-		// our own slot — a newer entry stored after a mid-build eviction stays.
-		m.ignoreCache.CompareAndDelete(key, entry)
-		return nil, buildErr
+		return nil, fmt.Errorf("session: build ignore resolver for %q: %w", key, buildErr)
+	}
+	if r == nil {
+		return nil, fmt.Errorf("session: ignore resolver build for %q returned no resolver", key)
+	}
+	if actual, loaded := m.ignoreResolvers.LoadOrStore(key, r); loaded {
+		if existing, ok := actual.(*ignore.Resolver); ok && existing != nil {
+			return existing, nil
+		}
 	}
 	return r, nil
 }
 
-// IgnoreResolverWithin returns root's cached ignore resolver, waiting at most
-// wait for an in-flight build to land, and reports ok=false when the resolver
-// is not ready in that window. It never blocks on a walk: a miss starts the
-// tracked background build (the same one every other surface joins) and the
-// caller proceeds without resolver-derived data. This is the file tree's
-// entry point — a huge-root walk (minutes) must never hold a
-// ListDirectory RPC open; the ready resolver reaches the tree through the
-// backend's workspace:ignore_ready delivery instead. A finished-but-failed
-// build (slot already dropped) also yields ok=false; the next call retries.
-func (m *Manager) IgnoreResolverWithin(root string, wait time.Duration) (*ignore.Resolver, bool) {
-	if root == "" {
-		return nil, false
-	}
-	key, err := ignoreCacheKey(root)
-	if err != nil {
-		m.log().Debug("ignore checker: root symlink resolution failed, using raw path", "path", root, "error", err)
-	}
-
-	join := func(e *ignoreResolverEntry) (*ignore.Resolver, bool) {
-		timer := time.NewTimer(wait)
-		defer timer.Stop()
-		select {
-		case <-e.done:
-			return e.r, e.r != nil
-		case <-timer.C:
-			return nil, false
-		}
-	}
-
-	if v, loaded := m.ignoreCache.Load(key); loaded {
-		e, ok := v.(*ignoreResolverEntry)
-		if !ok {
-			return nil, false
-		}
-		return join(e)
-	}
-
-	entry := &ignoreResolverEntry{done: make(chan struct{})}
-	if actual, loaded := m.ignoreCache.LoadOrStore(key, entry); loaded {
-		e, ok := actual.(*ignoreResolverEntry)
-		if !ok {
-			return nil, false
-		}
-		return join(e)
-	}
-	// We own the slot: hand the walk to the tracked background goroutine and
-	// give the caller the same bounded wait.
-	m.spawnIgnoreBuild(key, entry)
-	return join(entry)
-}
-
-// PrewarmIgnoreResolver starts the tracked background resolver build for root
-// so a later blocking IgnoreResolverFor (a file-tree expand) joins an
-// in-flight or finished build instead of paying the walk synchronously.
-func (m *Manager) PrewarmIgnoreResolver(root string) {
-	if root == "" {
-		return
-	}
-	key, err := ignoreCacheKey(root)
-	if err != nil {
-		m.log().Debug("ignore checker: root symlink resolution failed, using raw path", "path", root, "error", err)
-	}
-	m.startIgnoreBuild(key)
-}
-
-// ignoreFileNames are the files whose change invalidates a cached resolver:
-// NewResolver walks the whole root, so a change to any one of them anywhere
-// under a root makes that root's resolver stale.
+// ignoreFileNames are the files whose change reaches the cached resolvers:
+// fl1nt's resolver honours .gitignore and .aiignore per directory, and
+// .ignore (honoured by ripgrep and some tools) stays in the set so a change
+// to it keeps routing here — forwarding it costs one no-op InvalidateDir.
 var ignoreFileNames = map[string]struct{}{
 	".gitignore": {},
 	".aiignore":  {},
-	".ignore":    {}, // .ignore is honoured by ripgrep and some tools
+	".ignore":    {},
 }
 
-// InvalidateIgnoreCache evicts cached resolvers whose root contains a changed
-// ignore-rule file (.gitignore/.aiignore/.ignore) — the invalidation half of
-// the async cache; without it ignore edits stay invisible until restart. It
-// only DELETEs entries: the next injectIgnoreChecker/IgnoreResolverFor
-// rebuilds lazily, so at
-// worst the first message after invalidation runs without ignore filtering.
-// changedPaths are absolute (watcher form); pathutil.IsWithinPath resolves
-// both sides against symlink-resolved roots, so the match holds behind a
-// symlink too.
-// See specs/domains/workspace.md (per-root ignore resolver cache).
-func (m *Manager) InvalidateIgnoreCache(changedPaths []string) {
-	affected := make(map[string]struct{})
+// InvalidateIgnoreDir forwards an ignore-rule file change
+// (.gitignore/.aiignore/.ignore) to every cached resolver whose root
+// contains the changed file's directory: the resolver drops that
+// directory's cached rule entry (InvalidateDir), so the next query reloads
+// the file immediately instead of after its TTL. Nothing is evicted and
+// nothing is rebuilt — a lazy resolver is never stale as a whole, only its
+// per-directory entries can be, and those are exactly what this
+// invalidates. changedPaths are absolute (watcher form); pathutil.IsWithinPath
+// resolves both sides against symlink-resolved roots, so the match holds
+// behind a symlink too. A root whose containment cannot be checked (vanished
+// root) is invalidated wholesale — always safe, and the resolver stays
+// usable.
+// See specs/domains/workspace.md (lazy per-root ignore resolvers).
+func (m *Manager) InvalidateIgnoreDir(changedPaths []string) {
+	affected := make([]string, 0, len(changedPaths))
 	for _, p := range changedPaths {
-		base := filepath.Base(p)
-		if _, isIgnoreFile := ignoreFileNames[base]; isIgnoreFile {
-			affected[p] = struct{}{}
+		if _, isIgnoreFile := ignoreFileNames[filepath.Base(p)]; isIgnoreFile {
+			affected = append(affected, filepath.Dir(p))
 		}
 	}
 	if len(affected) == 0 {
 		return
 	}
 
-	// Evict every cached root containing an affected file (a handful of
-	// roots — a full Range is cheap).
-	m.ignoreCache.Range(func(key, _ any) bool {
+	m.ignoreResolvers.Range(func(key, value any) bool {
 		root, ok := key.(string)
 		if !ok {
 			return true
 		}
-		for ignoreFile := range affected {
-			within, err := pathutil.IsWithinPath(root, ignoreFile)
+		r, ok := value.(*ignore.Resolver)
+		if !ok || r == nil {
+			return true
+		}
+		for _, dir := range affected {
+			within, err := pathutil.IsWithinPath(root, dir)
 			if err != nil {
-				// Vanished root — evict to be safe; the lazy rebuild re-adds
-				// (or skips) it on next use.
-				m.ignoreCache.Delete(root)
-				m.log().Debug("ignore checker: evicted root on resolve error", "root", root, "error", err)
+				r.Invalidate()
+				m.log().Debug("ignore checker: invalidated resolver on containment error", "root", root, "dir", dir, "error", err)
 				continue
 			}
 			if within {
-				m.ignoreCache.Delete(root)
-				m.log().Debug("ignore checker: invalidated root after ignore-file change", "root", root, "trigger", ignoreFile)
+				r.InvalidateDir(dir)
+				m.log().Debug("ignore checker: invalidated ignore rules after ignore-file change", "root", root, "dir", dir)
 			}
-		}
-		return true
-	})
-}
-
-// InvalidateIgnoreCacheOverlapping evicts every cached resolver whose root
-// contains root or lies within it. Called when the workspace watcher starts
-// covering root: ignore-file edits made while it was unwatched (another
-// project active) produced no watcher event, so a cached walk may be stale.
-func (m *Manager) InvalidateIgnoreCacheOverlapping(root string) {
-	if root == "" {
-		return
-	}
-	m.ignoreCache.Range(func(key, _ any) bool {
-		cached, ok := key.(string)
-		if !ok {
-			return true
-		}
-		contains, err1 := pathutil.IsWithinPath(cached, root)
-		inside, err2 := pathutil.IsWithinPath(root, cached)
-		if contains || inside || err1 != nil || err2 != nil {
-			m.ignoreCache.Delete(cached)
-			m.log().Debug("ignore checker: evicted root on watcher re-scope", "root", cached, "watch_root", root)
 		}
 		return true
 	})
@@ -864,6 +756,15 @@ func (m *Manager) sendMessage(ctx context.Context, id, text, echoText, clientSen
 			return SendFresh, err
 		}
 		session.orchestrator.QueueLiveUserMessage(text)
+		// An enqueued nudge breaks a wait the running request is parked in
+		// (wait / wait_for_one / wait_for_all): the wait tools end early with
+		// the nudge cause — their result tells the model a message follows —
+		// and the queued text lands as the next user message at the step
+		// boundary. Queue FIRST, interrupt SECOND, so the result's claim is
+		// true by the time the model reads it. Boundary delivery itself is
+		// unchanged (FIFO, one message per boundary). No parked wait (and no
+		// request in flight) makes the interrupt a false-returning no-op.
+		session.orchestrator.InterruptParkedWait(coretools.WaitInterruptNudgeReason)
 		session.mu.Unlock()
 		// For non-optimistic listeners (the frontend renders its own optimistic
 		// copy and ignores this event); IsNudge matches SendLive so other
@@ -984,6 +885,7 @@ func (m *Manager) sendMessage(ctx context.Context, id, text, echoText, clientSen
 	// temp roots are always in the allowed roots (also No Project).
 	dirs := m.loadWorkDirectories(session)
 	taskCtx = m.injectWorkDirectories(taskCtx, dirs)
+	taskCtx = m.injectSkillResourceRoots(taskCtx)
 	taskCtx = m.injectIgnoreChecker(taskCtx, session, dirs)
 
 	// Skipped for a presented relaunch (already emitted when queued into the
@@ -1011,7 +913,7 @@ func (m *Manager) sendMessage(ctx context.Context, id, text, echoText, clientSen
 		// resumable (the next resume delivers them).
 		action := liveActionNone
 		finished := false
-		defer close(doneCh)
+		defer func() { releaseTaskGoroutine(session, doneCh) }()
 		defer func() {
 			if finished {
 				return
@@ -1153,8 +1055,19 @@ func (m *Manager) sendMessage(ctx context.Context, id, text, echoText, clientSen
 				// On shutdown leave the task in_progress (resumable after
 				// restart); only user-initiated cancels persist as cancelled —
 				// goal/E2S runs are abandoned only on a user cancel.
+				if m.shuttingDown.Load() {
+					return
+				}
+				// Close the processing window BEFORE the terminal event (see
+				// deactivateSessionTask): the deferred epilogue would otherwise
+				// leave a window in which a send reacting to task_cancelled is
+				// queued into the run that just ended — and then discarded
+				// with it. Passing Discard here is safe for a forced
+				// termination too: the flag it set makes deactivateSessionTask
+				// keep a message queued after the cancel was reported.
+				m.deactivateSessionTask(session, liveActionDiscard)
+				finished = true
 				if m.emitTaskCancelledUnlessShuttingDown(id) {
-					action = liveActionDiscard
 					m.abandonGoalIfUnfinished(id)
 					m.abandonE2SIfUnfinished(id)
 					m.persistCancellationIfUnfinished(id)
@@ -1162,6 +1075,13 @@ func (m *Manager) sendMessage(ctx context.Context, id, text, echoText, clientSen
 				return
 			}
 
+			// Close the processing window BEFORE the terminal events: the
+			// frontend treats error/agent_metrics/task_failed_resumable as the
+			// session being free, and the queue stays (liveActionNone) for the
+			// resume to drain — a send landing here must start the resume, not
+			// become a live interjection of the run that just failed.
+			m.deactivateSessionTask(session, liveActionNone)
+			finished = true
 			m.emitFunc(Event{
 				SessionID: id,
 				Type:      "error",
@@ -1185,8 +1105,12 @@ func (m *Manager) sendMessage(ctx context.Context, id, text, echoText, clientSen
 		// Safety net: context cancelled but no error returned — still treat as
 		// cancellation; never emit partial results as final.
 		if ctx.Err() == context.Canceled {
+			if m.shuttingDown.Load() {
+				return
+			}
+			m.deactivateSessionTask(session, liveActionDiscard)
+			finished = true
 			if m.emitTaskCancelledUnlessShuttingDown(id) {
-				action = liveActionDiscard
 				m.abandonGoalIfUnfinished(id)
 				m.abandonE2SIfUnfinished(id)
 				m.persistCancellationIfUnfinished(id)
@@ -1391,16 +1315,24 @@ func (m *Manager) tryContinueInterruptedTask(
 
 	if err != nil {
 		if ctx.Err() == context.Canceled {
+			if m.shuttingDown.Load() {
+				m.deactivateSessionTask(session, liveActionNone)
+				return true
+			}
+			// Close the processing window BEFORE the terminal event (see the
+			// sendMessage epilogue): a forced termination's flag makes the
+			// Discard keep a message queued after the cancel was reported.
+			m.deactivateSessionTask(session, liveActionDiscard)
 			if m.emitTaskCancelledUnlessShuttingDown(id) {
 				m.abandonGoalIfUnfinished(id)
 				m.abandonE2SIfUnfinished(id)
 				bb.CancelTask()
-				m.deactivateSessionTask(session, liveActionDiscard)
-				return true
 			}
-			m.deactivateSessionTask(session, liveActionNone)
 			return true
 		}
+		// Close the processing window BEFORE the terminal events (see
+		// deactivateSessionTask); the queue stays for the next resume.
+		m.deactivateSessionTask(session, liveActionNone)
 		m.emitFunc(Event{
 			SessionID: id,
 			Type:      "error",
@@ -1411,7 +1343,6 @@ func (m *Manager) tryContinueInterruptedTask(
 		})
 		m.emitAgentMetrics(id, "failed")
 		m.emitResumableIfUnfinished(id, resumableReasonFromError(err), err)
-		m.deactivateSessionTask(session, liveActionNone)
 		return true
 	}
 
@@ -1668,6 +1599,7 @@ func (m *Manager) ResumeTask(ctx context.Context, id, modelOverride, reasoningEf
 	// Same contract as the sendMessage path (one DB-hitting load per task).
 	dirs := m.loadWorkDirectories(session)
 	taskCtx = m.injectWorkDirectories(taskCtx, dirs)
+	taskCtx = m.injectSkillResourceRoots(taskCtx)
 	taskCtx = m.injectIgnoreChecker(taskCtx, session, dirs)
 
 	// Resume event so the frontend knows a task is resuming.
@@ -1723,7 +1655,7 @@ func (m *Manager) ResumeTask(ctx context.Context, id, modelOverride, reasoningEf
 	go func() {
 		action := liveActionNone
 		finished := false
-		defer close(resumeDoneCh)
+		defer func() { releaseTaskGoroutine(session, resumeDoneCh) }()
 		defer func() {
 			if finished {
 				return
@@ -1747,8 +1679,16 @@ func (m *Manager) ResumeTask(ctx context.Context, id, modelOverride, reasoningEf
 				// be resumed after restart; only user-initiated cancels mark
 				// the task as cancelled (goal/E2S abandoned only on a user
 				// cancel).
+				if m.shuttingDown.Load() {
+					return
+				}
+				// Close the processing window BEFORE the terminal event (see
+				// the sendMessage epilogue): a forced termination's flag makes
+				// the Discard keep a message queued after the cancel was
+				// reported.
+				m.deactivateSessionTask(session, liveActionDiscard)
+				finished = true
 				if m.emitTaskCancelledUnlessShuttingDown(id) {
-					action = liveActionDiscard
 					m.abandonGoalIfUnfinished(id)
 					m.abandonE2SIfUnfinished(id)
 					bb.CancelTask()
@@ -1756,6 +1696,12 @@ func (m *Manager) ResumeTask(ctx context.Context, id, modelOverride, reasoningEf
 				return
 			}
 
+			// Close the processing window BEFORE the terminal events (see
+			// deactivateSessionTask): a Resume click reacting to the failure
+			// must not find the session still "processing". The queue stays
+			// (liveActionNone) for the next resume to drain.
+			m.deactivateSessionTask(session, liveActionNone)
+			finished = true
 			m.emitFunc(Event{
 				SessionID: id,
 				Type:      "error",
@@ -1772,8 +1718,12 @@ func (m *Manager) ResumeTask(ctx context.Context, id, modelOverride, reasoningEf
 		// Safety net: context cancelled but Resume returned no error (the
 		// goal-loop path returns nil on cancel) — still treat as cancellation.
 		if taskCtx.Err() == context.Canceled {
+			if m.shuttingDown.Load() {
+				return
+			}
+			m.deactivateSessionTask(session, liveActionDiscard)
+			finished = true
 			if m.emitTaskCancelledUnlessShuttingDown(id) {
-				action = liveActionDiscard
 				m.abandonGoalIfUnfinished(id)
 				m.abandonE2SIfUnfinished(id)
 				bb.CancelTask()
@@ -1881,6 +1831,35 @@ func (m *Manager) PauseSession(sessionID string) error {
 	session.mu.Unlock()
 	orch.PauseSession()
 	return nil
+}
+
+// InterruptWait ends a wait the running task is currently parked in early
+// (wait / wait_for_one / wait_for_all, ADR-136): the wait tools return a
+// non-error interrupted result and the run continues at its next step
+// boundary. The stop-wait button's entry — the live user-message path calls
+// the orchestrator directly with the nudge reason inside sendMessage. Under
+// the session lock, so the active-task check and the interrupt are atomic
+// against the request epilogue's active=false flip. Requires an active task:
+// idle and paused sessions (no request in flight) are a clean no-op that
+// returns false, mirroring PauseSession's no-request behavior. See
+// specs/domains/session-lifecycle.md and specs/domains/tool-system/builtins.md.
+func (m *Manager) InterruptWait(sessionID string) (bool, error) {
+	session, err := m.getOrRestoreSession(sessionID)
+	if err != nil {
+		return false, fmt.Errorf("failed to restore session: %w", err)
+	}
+	if session == nil {
+		return false, fmt.Errorf("session not found: %s", sessionID)
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if !session.active || session.orchestrator == nil {
+		return false, nil
+	}
+	// Empty reason: the button cause renders the wait tools' generic
+	// user-interrupt result ("the user sent a message" is the nudge reason,
+	// reserved for the live-send path). See core/tools/wait_interrupter.go.
+	return session.orchestrator.InterruptParkedWait(""), nil
 }
 
 // ResumeSession re-enters the execution loop for a paused (or still-active,
@@ -3106,9 +3085,7 @@ type BlackboardState struct {
 // tracked background goroutine derived from the manager's shutdown context
 // (it writes through the session dump file, so Shutdown must be able to abort
 // it and join before closing that handle). Only a session still carrying its
-// generated placeholder name is renamed, never a presented relaunch. The
-// readiness gate runs BEFORE the service timeout is armed. See
-// specs/domains/embedded-llm.md.
+// generated placeholder name is renamed, never a presented relaunch.
 func (m *Manager) maybeSpawnTitleGeneration(session *Session, id, text string, presented bool, activeSkills []string) {
 	session.mu.Lock()
 	sessionName := session.Name
@@ -3117,7 +3094,6 @@ func (m *Manager) maybeSpawnTitleGeneration(session *Session, id, text string, p
 	titleGen := m.titleGen
 	store := m.sessionStore
 	serviceLLMTimeout := m.serviceLLMTimeout
-	serviceLLMGate := m.serviceLLMGate
 	m.mu.RUnlock()
 	if presented || sessionName != "Session "+safeSessionPrefix(id) || titleGen == nil {
 		return
@@ -3128,19 +3104,6 @@ func (m *Manager) maybeSpawnTitleGeneration(session *Session, id, text string, p
 	// this goroutine before reaching it.
 	dumpFile := session.DumpWriter()
 	m.spawnBackgroundNamed("session-title-generation session="+id, func() {
-		// Readiness BEFORE the budget: the embedded model's cold load is longer
-		// than the service timeout, so arming the timeout first would spend it
-		// on the load and lose the title. BY DESIGN the gate sits outside the
-		// serviceLLMTimeout envelope (ADR-066 D13); nothing user-facing blocks —
-		// the only observable effect is a late (or skipped) auto-name. See
-		// specs/domains/embedded-llm.md.
-		if serviceLLMGate != nil {
-			if err := serviceLLMGate(m.shutdownCtx, string(core.ServiceKindTitle)); err != nil {
-				m.log().Warn("skipping session title generation: the model is not ready",
-					"session", id, "error", err)
-				return
-			}
-		}
 		ctx, cancel := context.WithTimeout(m.shutdownCtx, serviceLLMTimeout)
 		defer cancel()
 		if dumpFile != nil {

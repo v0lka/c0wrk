@@ -39,6 +39,14 @@ func TestDeclareVerification_NameAndSchema(t *testing.T) {
 			t.Errorf("schema missing %q", want)
 		}
 	}
+	// The reason mandate is stated for EVERY verdict kind (ADR-161), both in
+	// the schema and in the tool description the verifier reads.
+	if !strings.Contains(s, "REQUIRED for every verdict kind") {
+		t.Errorf("schema must state the every-kind reason mandate, got %s", s)
+	}
+	if !strings.Contains(tool.Description(), "REQUIRED for every verdict") || !strings.Contains(tool.Description(), "the pass cannot finish without a verdict") {
+		t.Errorf("description must state the every-kind reason mandate and the no-verdict finish guard, got %s", tool.Description())
+	}
 }
 
 // --- happy path ---
@@ -164,6 +172,56 @@ func TestDeclareVerification_BlockedWithoutReasonRejected(t *testing.T) {
 	}
 	if sink.Last() != nil {
 		t.Errorf("rejected verdict must not be recorded in the sink, got %+v", sink.Last())
+	}
+}
+
+// TestDeclareVerification_ReasonRequiredForEveryVerdictKind pins ADR-161's
+// reason mandate for the two kinds that could previously go unexplained — a
+// confirmed verdict and a plain rejection: an empty or whitespace reason is an
+// invalid_call for both (findings or evidence beside it change nothing), the
+// sink is never reached, and the pass may declare again — a complete verdict
+// afterwards is recorded. (Blocked keeps its own, more specific message,
+// pinned above.)
+func TestDeclareVerification_ReasonRequiredForEveryVerdictKind(t *testing.T) {
+	evidence := []goal.GoalEvidence{{Type: goal.EvidenceTypeTestOutput, Ref: "go test ./...", Summary: "ok"}}
+	findings := []goal.GoalFinding{{ID: "F1", Ref: "a.go", Summary: "wrong"}}
+	cases := []struct {
+		name  string
+		input declareVerificationInput
+	}{
+		{"confirmed with evidence but no reason", declareVerificationInput{Confirmed: true, Evidence: evidence}},
+		{"confirmed with evidence but a whitespace reason", declareVerificationInput{Confirmed: true, Evidence: evidence, Reason: " \n\t"}},
+		{"plain reject without a reason", declareVerificationInput{}},
+		{"plain reject with findings but no reason", declareVerificationInput{Findings: findings}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tool := NewDeclareVerificationTool()
+			sink := &verifSink{}
+			ctx := WithVerificationSink(context.Background(), sink)
+			input, _ := json.Marshal(tc.input)
+
+			res, err := tool.Execute(ctx, input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !res.IsError || res.ErrorKind != sdktools.ToolErrorInvalidCall || !strings.Contains(res.Content, "requires a non-empty reason for every verdict kind") {
+				t.Errorf("expected the every-kind reason rejection, got %q (IsError=%v, ErrorKind=%s)", res.Content, res.IsError, res.ErrorKind)
+			}
+			if sink.Last() != nil {
+				t.Errorf("rejected verdict must not be recorded in the sink, got %+v", sink.Last())
+			}
+
+			// The rejection is not the pass's end: a complete verdict is recorded.
+			complete, _ := json.Marshal(declareVerificationInput{Reason: "the test fails", Findings: findings})
+			res, err = tool.Execute(ctx, complete)
+			if err != nil {
+				t.Fatalf("unexpected error on the complete verdict: %v", err)
+			}
+			if res.IsError || sink.Last() == nil || sink.Last().Confirmed || sink.Last().Reason != "the test fails" {
+				t.Errorf("a complete verdict after the rejection must be recorded, got res=%+v sink=%+v", res, sink.Last())
+			}
+		})
 	}
 }
 

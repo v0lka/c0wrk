@@ -9,7 +9,13 @@ adoption/degradation/refusal dispatch below moved from the deleted
 atomic fresh-window guard — so the adoption's failure path rolls the *binding*
 back on the surviving session row instead of removing the row and the
 in-memory session; the sharing rule, the reference-counted release and the
-critical-section protocol stand unchanged).
+critical-section protocol stand unchanged). The owner count's "archived rows
+included" reading and the closing "archiving retains the tree" clause are
+amended by [ADR-169](./169-archive-delete-semantics.md): archived rows no
+longer count as owners, so a tree releases when its last live owner archives
+(dirty/locked trees block archive with the typed refusal; unarchive recreates
+the tree lazily from the pinned branch); the sharing rule, the release
+protocol and the critical section stand.
 
 ## Context
 

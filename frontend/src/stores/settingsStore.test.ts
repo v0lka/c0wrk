@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach } from 'vitest'
 
-import { useSettingsStore } from '@/stores/settingsStore'
+import { useSettingsStore, SETTINGS_TABS, isSettingsTab } from '@/stores/settingsStore'
 
 // settingsStore is a plain in-memory zustand store (no persistence, no RPC):
 // the only behavioral surface is the open flag plus the active tab identity —
@@ -33,5 +33,21 @@ describe('settingsStore', () => {
     expect(useSettingsStore.getState().open).toBe(false)
     // Closing keeps the last active tab so reopening restores the view.
     expect(useSettingsStore.getState().activeTab).toBe('security')
+  })
+})
+
+describe('isSettingsTab', () => {
+  it('accepts every tab id the nav order declares', () => {
+    // SETTINGS_TABS is the single runtime source: every id it lists must
+    // pass, so the open_settings boundary can never drop a valid tab.
+    for (const tab of SETTINGS_TABS) expect(isSettingsTab(tab)).toBe(true)
+  })
+
+  it('rejects unknown and mistyped values', () => {
+    expect(isSettingsTab('mcp')).toBe(false) // former tab id, no fallback view
+    expect(isSettingsTab('plugins')).toBe(false)
+    expect(isSettingsTab(42)).toBe(false)
+    expect(isSettingsTab(null)).toBe(false)
+    expect(isSettingsTab(undefined)).toBe(false)
   })
 })

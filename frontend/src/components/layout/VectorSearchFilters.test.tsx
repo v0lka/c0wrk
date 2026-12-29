@@ -1,8 +1,10 @@
 // Readiness gating for VectorSearchFilters: while the vector index is not
-// ready, searches would block on index readiness — the query/file-pattern
-// inputs and the search button are disabled at the widget level. Uses the
-// real useVectorIndexStore (its in-memory storage fallback is jsdom-safe) so
-// the selector wiring is exercised, not mocked.
+// usable — the shared `vectorSearchUsable` gate, i.e. every state except
+// `ready`, the unavailable+suspended pair, and the backend's generation-carrying
+// on-demand `idle` — searches would block on index readiness, so the
+// query/file-pattern inputs and the search button are disabled at the widget
+// level. Uses the real useVectorIndexStore (its in-memory storage fallback is
+// jsdom-safe) so the selector wiring is exercised, not mocked.
 
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -95,7 +97,9 @@ describe('VectorSearchFilters readiness gating', () => {
     expect(searchButton().disabled).toBe(true)
   })
 
-  it('disables the widgets for every non-ready state', () => {
+  it('disables the widgets for every non-ready state without a focus generation', () => {
+    // Generation-less statuses only: the backend's generation-carrying `idle`
+    // opens the widgets (its own test below).
     const nonReady = ['idle', 'reindexing', 'unavailable'] as const
     for (const state of nonReady) {
       act(() => {
@@ -106,6 +110,20 @@ describe('VectorSearchFilters readiness gating', () => {
       expect(inputAt(2).disabled, state).toBe(true)
       expect(searchButton().disabled, state).toBe(true)
     }
+  })
+
+  it('keeps the widgets enabled for the backend on-demand idle (ADR-164 follow-up)', () => {
+    // A focused root whose index is not built yet: the search is the routed
+    // request that builds it, so gating the widgets would remove the very
+    // action that produces the index. The store's pre-RPC default (no focus
+    // generation) stays gated — covered by the row above.
+    act(() => {
+      useVectorIndexStore.setState({ status: { ...statusWith('idle'), focus_generation: 2 } })
+    })
+    renderFilters()
+    expect(inputAt(0).disabled).toBe(false)
+    expect(inputAt(2).disabled).toBe(false)
+    expect(searchButton().disabled).toBe(false)
   })
 
   it('disables the widgets for an unavailable index unless the kind is the ADR-124 suspension', () => {

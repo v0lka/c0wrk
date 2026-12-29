@@ -20,6 +20,7 @@ import (
 	"github.com/v0lka/c0wrk/backend/session"
 	"github.com/v0lka/c0wrk/core"
 	"github.com/v0lka/c0wrk/core/workspace"
+	"github.com/v0lka/fl1nt/pathutil"
 )
 
 // ErrPinnedWorktreeBranch is returned when a branch-switching RPC targets a
@@ -167,9 +168,22 @@ func (f *FrontendAPI) SetGitPanelFocus(worktreePath string) error {
 	if entry == nil {
 		return fmt.Errorf("%w: %s is not a worktree of the active project", workspace.ErrWorktreeNotLinked, abs)
 	}
-	f.setGitFocusPath(entry.Path)
-	f.focusVectorRoots(entry.Path)
-	f.emitGitStatusChanged(entry.Path)
+	// The main checkout's focus IS the project: store the REGISTERED
+	// checkout path, not the listing entry's spelling of it. git reports the
+	// on-disk letter case ("…/flawgate") while the project row, its session
+	// bindings, and the frontend's event keying carry the user's ("…/Flawgate");
+	// storing git's spelling here made the next session-default re-apply
+	// (focusSessionWorkspace → the binding's spelling) miss by exact compare
+	// and the panel stick on a focus no active session owned. Linked trees
+	// keep the listing path — that is the only spelling git and the
+	// ownership metadata agree on for them.
+	focus := entry.Path
+	if entry.Kind == workspace.WorktreeMain {
+		focus = projectPath
+	}
+	f.setGitFocusPath(focus)
+	f.focusVectorRoots(focus)
+	f.emitGitStatusChanged(focus)
 	return nil
 }
 
@@ -195,11 +209,16 @@ func (f *FrontendAPI) GetGitPanelFocus() (GitPanelFocusInfo, error) {
 		return GitPanelFocusInfo{}, err
 	}
 	// Canonicalize the repo root (see canonicalWorktreeRoot): the listing's
-	// entries are canonical and the stored focus is matched against them by
-	// string equality, so a legacy symlinked registration must not lose the
-	// managed classification and focus flags of the reported payload.
+	// entries are canonical and the stored focus is matched against them as
+	// a LOCATION (FindWorktree → pathutil.SamePath), so a legacy symlinked or
+	// case-aliased registration must not lose the managed classification and
+	// focus flags of the reported payload. The main checkout's reported Path
+	// is the REGISTERED checkout path — the form SetGitPanelFocus stores and
+	// the session bindings re-apply — so the payload round-trips with the
+	// session-default instead of flip-flopping between git's spelling and
+	// the project's.
 	repoRoot := canonicalWorktreeRoot(projectPath)
-	focus := f.resolveGitFocusRoot(repoRoot)
+	focus := f.resolveGitFocusRoot(projectPath)
 	trees, err := f.listWorktreesBounded(repoRoot)
 	if err != nil {
 		return GitPanelFocusInfo{}, fmt.Errorf("listing worktrees of the active project: %w", err)
@@ -207,11 +226,16 @@ func (f *FrontendAPI) GetGitPanelFocus() (GitPanelFocusInfo, error) {
 	entry := workspace.FindWorktree(trees, focus)
 	if entry == nil {
 		// The focus root is the checkout but the listing's main entry does
-		// not match it verbatim (e.g. a symlink-resolved registration);
-		// report it as the main tree rather than failing the panel.
+		// not denote the same location (e.g. a registration whose canonical
+		// form could not be derived); report it as the main tree rather than
+		// failing the panel.
 		return GitPanelFocusInfo{Path: focus, Name: filepath.Base(focus), Kind: string(workspace.WorktreeMain)}, nil
 	}
-	return f.gitWorktreeFocusInfo(projectID, entry), nil
+	info := f.gitWorktreeFocusInfo(projectID, entry)
+	if entry.Kind == workspace.WorktreeMain {
+		info.Path = projectPath
+	}
+	return info, nil
 }
 
 // gitWorktreeFocusInfo classifies one worktree entry as a focus payload.
@@ -241,16 +265,22 @@ func (f *FrontendAPI) ListProjectWorktrees() ([]GitWorktree, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Canonicalize the repo root (see canonicalWorktreeRoot): the IsFocus
-	// flag compares the resolved focus against canonical listing entries by
-	// string equality, so a legacy symlinked registration must not flag no
-	// row at all.
+	// Canonicalize the repo root (see canonicalWorktreeRoot): git's listing
+	// carries the on-disk spelling, so the git-facing worktree primitives
+	// must be fed that same form. The IsFocus flag itself compares
+	// locations through pathutil.SamePath — see the comment at the
+	// comparison below.
 	repoRoot := canonicalWorktreeRoot(projectPath)
 	trees, err := f.listWorktreesBounded(repoRoot)
 	if err != nil {
 		return nil, fmt.Errorf("listing worktrees of the active project: %w", err)
 	}
-	focus := f.resolveGitFocusRoot(repoRoot)
+	focus := f.resolveGitFocusRoot(projectPath)
+	// The IsFocus flag compares locations, not spellings (pathutil.SamePath,
+	// read-only: no probe file): the listing carries git's canonical entries
+	// while the stored focus is the project's registered path for the main
+	// checkout (SetGitPanelFocus) — through a symlinked or case-aliased
+	// registration an exact compare flagged no row at all.
 	out := make([]GitWorktree, 0, len(trees))
 	for i := range trees {
 		t := trees[i]
@@ -264,7 +294,7 @@ func (f *FrontendAPI) ListProjectWorktrees() ([]GitWorktree, error) {
 			Bare:     t.Bare,
 			Locked:   t.Locked,
 			Prunable: t.Prunable,
-			IsFocus:  t.Path == focus,
+			IsFocus:  pathutil.SamePath(t.Path, focus),
 		}
 		if t.Kind == workspace.WorktreeManaged {
 			entry.Managed = true

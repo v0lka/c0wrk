@@ -126,7 +126,7 @@ func TestUnitLedger_DelegateLifecycleEndToEnd(t *testing.T) {
 
 	availableTools := createTestRegistryWithDelegate(t).ListFiltered(nil)
 	ctx := WithComplexity(WithDomain(context.Background(), "general"), 1)
-	if _, err := o.runConductor(ctx, "please delegate the thing", bb, availableTools, t.TempDir(), nil, nil, nil, "", "", false); err != nil {
+	if _, err := o.runConductor(ctx, "please delegate the thing", bb, availableTools, t.TempDir(), nil, nil, nil, nil, "", "", false); err != nil {
 		t.Fatalf("runConductor: %v", err)
 	}
 

@@ -61,7 +61,7 @@ The `HTML:` section is a BODY FRAGMENT, never a full document:
 - No `<iframe>`, `<frame>`, `<frameset>`, `<embed>`, `<object>` — the fragment never nests documents. No `@font-face`; system font stacks only.
 - NO navigation, ever: the frame never navigates itself or anything else. No `location` writes or calls (`location.href = …`, `location.assign/replace`, a bare `location =`), no `window.open`, no `document.write`, no `form.submit()`, no `<meta http-equiv="refresh">`. A navigation is the one outbound channel the sandbox's CSP cannot close, so these constructs are rejected outright — quote navigation code as escaped text (`&lt;script&gt;…`), never as live script.
 - Sizes in `px` or `%` only — viewport units (`vh`, `vw`, `vmin`, `vmax` and their variants) are forbidden: the host scales the frame, and viewport units break that scaling.
-- Keep it compact: the kit carries the base CSS, so a fragment typically stays well under 10 KB. The hard cap is 256 KiB — a fragment over it, an external or protocol-relative URL, a nested-document element, or a navigation construct is rejected outright, not styled around.
+- Keep it compact: the kit carries the base CSS, so a fragment typically stays well under 10 KB. An external or protocol-relative URL, a nested-document element, or a navigation construct is rejected outright, not styled around.
 - Reference the existing rich surfaces (a plan view, a review page) in words when the answer's shape calls for them — never rebuild their interactive content inside the fragment.
 
 The host document ships a themed utility kit. Reference its classes; your fragment needs CSS only for what is pattern-specific:

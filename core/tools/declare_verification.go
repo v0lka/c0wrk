@@ -12,8 +12,8 @@ import (
 )
 
 const toolDeclareVerificationDescription = `Purpose: record the verifier's verdict on the goal condition — the verification pass's structured outcome.
-Use when: executing the verification pass; declare once, after running the verify clause's checks. Confirming REQUIRES concrete evidence — a bare "done" is rejected.
-Inputs: confirmed (true: the condition holds; false: it could not be verified); blocked (true ONLY when the goal is unachievable as formulated — contradictory criteria, an external dependency, or a user-only action; mutually exclusive with confirmed); reason (what was verified, why it failed, or what makes it unachievable — REQUIRED for blocked); evidence (array of {type, ref, summary} artifacts — REQUIRED when confirmed=true); findings (array of {id, ref, summary, expected?} — the reject's unmet expectations, keyed by id).
+Use when: executing the verification pass; declare exactly once, after running the verify clause's checks — the pass cannot finish without a verdict.
+Inputs: confirmed (true: the condition holds; false: it could not be verified); blocked (true ONLY when the goal is unachievable as formulated — contradictory criteria, an external dependency, or a user-only action; mutually exclusive with confirmed); reason (REQUIRED for every verdict: what was verified, why it failed, or what makes it unachievable); evidence (array of {type, ref, summary} artifacts — REQUIRED when confirmed=true); findings (array of {id, ref, summary, expected?} — the reject's unmet expectations, keyed by id).
 Outputs: the verdict is stored for the goal loop to read.
 Example: confirmed false, findings F1 "search 500s on empty query", evidence the failing command.
 Anti-example: not for mid-task checks (run them directly); never confirm without evidence; never declare blocked because the executor ran out of time — that is confirmed=false; declaring is not a substitute for running them.`
@@ -21,8 +21,10 @@ Anti-example: not for mid-task checks (run them directly); never confirm without
 // VerificationOutcome mirrors goal.Verdict in shape but is a distinct type:
 // the verifier's external verdict must never be confused with the agent's
 // self-evaluation. Exactly one of Confirmed/Blocked is set on a recorded
-// verdict (a plain reject carries both false); the tool enforces the
-// mutual exclusion before an outcome ever reaches the sink.
+// verdict (a plain reject carries both false) and Reason is non-empty for
+// EVERY kind — the tool enforces both before an outcome ever reaches the
+// sink. An outcome is therefore always an explained judgment: a pass that
+// produced none is a typed error (ADR-161), never a verdict.
 type VerificationOutcome struct {
 	Confirmed  bool                `json:"confirmed"`
 	Blocked    bool                `json:"blocked"`
@@ -100,7 +102,7 @@ func NewDeclareVerificationTool() *DeclareVerificationTool {
 		},
 		"reason": {
 			"type": "string",
-			"description": "Narrative explanation of the verdict: what was verified, what failed, or what remains unconfirmed."
+			"description": "REQUIRED for every verdict kind — the verdict's only account. confirmed=true: what was verified and why the condition holds. confirmed=false: what failed or remains unconfirmed. blocked=true: what makes the goal unachievable and what would unblock it. An empty or whitespace reason is rejected."
 		}
 	},
 	"required": ["confirmed", "reason"]
@@ -134,14 +136,20 @@ func (t *DeclareVerificationTool) Execute(ctx context.Context, input json.RawMes
 		return sdktools.InvalidCallResult("validation error: confirmed and blocked are mutually exclusive — confirmed=true asserts the condition holds, blocked=true asserts the goal is unachievable as formulated. Pick exactly one verdict and call declare_verification again."), nil
 	}
 
-	// The blocked verdict's reason mandate (specs/domains/goal-mode.md): a
-	// blocked verdict is the goal's ONLY route to a blocked completion, so
-	// its reason must name the unachievability (contradictory criteria,
-	// external dependency, user-only action) — the verdict message the user
-	// and a resumed run see is built from it. A reasonless blocked verdict
-	// is rejected outright.
+	// Reason mandate (specs/domains/goal-mode.md, ADR-161): EVERY verdict kind
+	// requires a non-empty reason — a confirmed verdict names what was verified
+	// and why it holds, a plain rejection what failed or remains unconfirmed, a
+	// blocked verdict what makes the goal unachievable (and what would unblock
+	// it). The reason is the user's and a resumed run's only account of the
+	// verdict (goal_status.verification_reason, the verdict card, the verdict
+	// message); a verdict without one is an unexplained judgment, so it is
+	// rejected before any state changes. The blocked-specific message stays in
+	// front (it names the unachievability the blocked verdict must assert).
 	if params.Blocked && strings.TrimSpace(params.Reason) == "" {
 		return sdktools.InvalidCallResult("validation error: declaring blocked=true requires a non-empty reason naming what makes the goal unachievable as formulated (contradictory criteria, an external dependency, or a required user action) and what user action would unblock it. Call declare_verification again with a reason, or use confirmed=false if the condition was merely not verified."), nil
+	}
+	if strings.TrimSpace(params.Reason) == "" {
+		return sdktools.InvalidCallResult("validation error: declare_verification requires a non-empty reason for every verdict kind — confirmed: what was verified and why the condition holds; rejected (confirmed=false): what failed or remains unconfirmed; blocked: what makes the goal unachievable. The reason is the only account of the verdict the user and a resumed run see. Call declare_verification again with a reason."), nil
 	}
 
 	// Evidence mandate (specs/domains/goal-mode.md): a confirmed verdict needs

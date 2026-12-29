@@ -32,7 +32,7 @@ let root: Root
 let current: ChatGPTModelListState
 
 function Harness({ enabled }: { enabled: boolean }) {
-  current = useChatGPTModelPreset(enabled)
+  current = useChatGPTModelPreset(enabled, 'chatgpt')
   return null
 }
 

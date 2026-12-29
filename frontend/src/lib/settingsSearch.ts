@@ -12,8 +12,8 @@ export interface SettingsSearchFlags {
   autonomyModeSilent: boolean
   /** Config `vector_index.enabled` (resolved default on): the indexing-policy rows and the Vector Index block render only while indexing is on. */
   indexingEnabled: boolean
-  /** True on a Linux host: the Webview GPU acceleration block renders only there (its component returns null elsewhere). */
-  linuxHost: boolean
+  /** Effective webview GPU settings availability (the backend RPC's `available`: a Linux or Windows host carries the regulator, macOS none) — the Webview GPU acceleration block renders only while it holds. */
+  webviewGpuAvailable: boolean
   /** Config `model_profiles.enabled` (resolved default off): the Active profile picker renders only while the Model Profiles master switch is on. */
   modelProfilesEnabled: boolean
 }

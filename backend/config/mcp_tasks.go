@@ -11,7 +11,7 @@ import (
 // (specs/decisions/152-mcp-tasks.md). The numeric bounds come from
 // core/mcpinput — the SAME figures the builder layer forwards to the fl1nt
 // engine — so a bound at only one layer is not a bound an operator can walk
-// around by hand-editing config.yaml (the embeddedllm limits doctrine, same
+// around by hand-editing config.yaml (the shared-ceiling doctrine, same
 // as mcp.mrtr). Load fails soft (warn + reset to the default, never blocking
 // startup); Save fails closed (an in-memory mutation tried to persist an
 // unusable section).

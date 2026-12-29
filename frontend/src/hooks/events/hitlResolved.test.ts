@@ -4,9 +4,11 @@
 // the effective one, and never wipe a NEWER goal-store prompt.
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { act } from 'react'
 import { useChatStore, selectSessionMessages } from '@/stores/chatStore'
 import { useGoalStore } from '@/stores/goalStore'
 import { useActiveSessionsStore } from '@/stores/activeSessionsStore'
+import { usePlanNotesStore } from '@/stores/planNotesStore'
 import { getPendingActions, type PendingActionsResponse } from '@/api/chat'
 import { handleToolConfirmEvent, handleAskUserEvent, handleMCPInputEvent, handleStepLimitEvent, handlePlanReviewEvent, handleHitlResolvedEvent, resolveConfirmForToolResult } from './hitlHandlers'
 import { handleGoalProposalEvent, handleGoalSuggestionEvent } from './goalHandlers'
@@ -194,13 +196,34 @@ describe('handleHitlResolvedEvent — ask_user / step_limit / plan_review', () =
     expect(findMsg(sessionId, 'step-limit-sl-3')?.metadata?.decision).toBe('deny')
   })
 
-  it('settles a plan review card', () => {
+  it('settles a plan review card and clears its scoped notes', () => {
     const sessionId = `sess-resolved-${idc++}`
     handlePlanReviewEvent(sessionId, { request_id: 'pr-1', plan_path: '/p.md', plan_content: '# Plan' })
+    // Notes the editor scoped to this plan — the settlement (another surface
+    // resolved the review) must end their session too.
+    act(() => {
+      usePlanNotesStore.getState().addNote('/p.md', { stepId: 's1', field: 'what', text: 'note' })
+    })
 
     resolve(sessionId, { kind: 'plan_review', id: 'pr-1' })
 
     expect(findMsg(sessionId, 'plan-review-pr-1')?.metadata?.resolved).toBe(true)
+    expect(usePlanNotesStore.getState().reviews.has('/p.md')).toBe(false)
+  })
+
+  it('settles a plan review card WITHOUT touching notes scoped to another plan', () => {
+    const sessionId = `sess-resolved-${idc++}`
+    handlePlanReviewEvent(sessionId, { request_id: 'pr-2', plan_path: '/p2.md', plan_content: '# Plan' })
+    act(() => {
+      usePlanNotesStore.getState().addNote('/other-plan.md', { stepId: 's1', field: 'whole_step', text: 'other review' })
+    })
+
+    resolve(sessionId, { kind: 'plan_review', id: 'pr-2' })
+
+    expect(findMsg(sessionId, 'plan-review-pr-2')?.metadata?.resolved).toBe(true)
+    // The mismatched scoped wipe is a no-op: the notes belong to a different
+    // review and survive for their own card to settle them.
+    expect(usePlanNotesStore.getState().reviews.get('/other-plan.md')?.notes).toHaveLength(1)
   })
 })
 

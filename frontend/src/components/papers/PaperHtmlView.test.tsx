@@ -11,6 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 const { readFileAsDataURLMock, openExternalURLMock } = vi.hoisted(() => ({
   readFileAsDataURLMock: vi.fn(),
@@ -26,7 +27,7 @@ vi.mock('@/api/runtime', () => ({
 }))
 
 import { PaperHtmlView, type PaperHtmlViewProps } from './PaperHtmlView'
-import { PAPER_HTML_MAX_BYTES, resetPaperHtmlCache } from '@/lib/paperHtmlSanitize'
+import { resetPaperHtmlCache } from '@/lib/paperHtmlSanitize'
 
 // jsdom implements no scrollIntoView — polyfill with an observable mock.
 const scrollIntoViewMock = vi.fn()
@@ -62,8 +63,7 @@ let root: Root | null = null
 let container: HTMLDivElement | null = null
 
 async function settle(): Promise<void> {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0))
+  await withVirtualTimers(() => {
   })
 }
 
@@ -207,19 +207,3 @@ describe('PaperHtmlView: structure and safety', () => {
   })
 })
 
-describe('PaperHtmlView: oversize cap', () => {
-  it('renders an explicit message instead of the tree for oversized content', async () => {
-    const oversized = `<p>${'x'.repeat(PAPER_HTML_MAX_BYTES)}</p>`
-    await mount({ content: oversized })
-
-    expect(document.querySelector('[data-testid="paper-html-oversize"]')).not.toBeNull()
-    expect(document.querySelector('[data-testid="paper-html-view"]')).toBeNull()
-    expect(document.body.textContent).toContain('too large')
-  })
-
-  it('renders normally just under the cap boundary', async () => {
-    const justUnder = `<p>${'x'.repeat(PAPER_HTML_MAX_BYTES - 100)}</p>`
-    await mount({ content: justUnder })
-    expect(document.querySelector('[data-testid="paper-html-view"]')).not.toBeNull()
-  })
-})

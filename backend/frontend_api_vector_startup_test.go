@@ -151,8 +151,9 @@ func TestSwitchProjectSetupVector_NoProjectDropsDeferred(t *testing.T) {
 
 // TestSwitchProjectSetupVector_FactoryReadyClearsDeferred pins the supersede
 // path: once the factory is wired, a switch clears any stale deferred setup
-// (so it is applied exactly once) and runs the real setup — the focus root's
-// manager is created and initialized.
+// (so it is applied exactly once) and runs the real setup — the focus moves
+// to the root and its deferred build is armed; the first routed read
+// (FocusManager here) builds the manager.
 func TestSwitchProjectSetupVector_FactoryReadyClearsDeferred(t *testing.T) {
 	// Workspace root before newStartupVectorAPI: the helper registers
 	// registry shutdown on t.Cleanup, so LIFO ordering must let Shutdown

@@ -398,8 +398,7 @@ var (
 // Wails runtime (WindowShow, EventsEmit, Quit) — a runtime entry from that
 // thread double-releases ExecJS's script NSString on wails v2.16
 // (wails#6214), the launch-after-tray-exit crash class. The map lookup
-// stays on the main thread: its only writer, applyMenu, is main-thread too,
-// so the swap never races the read.
+// stays on the main thread, serialized with menu swaps and teardown.
 //
 //export c0wrkTrayMenuClicked
 func c0wrkTrayMenuClicked(tag C.long) {
@@ -565,6 +564,7 @@ func (c *darwinTrayController) Destroy() {
 // removed FIRST (the balance AppKit requires before the release; a late
 // delivery is a no-op, not a push onto a dead item).
 func (c *darwinTrayController) removeItem() {
+	trayMenuActions = nil // Invalidate tracked menu clicks before native teardown.
 	if c.item == nil {
 		return
 	}
@@ -591,6 +591,9 @@ func (c *darwinTrayController) Apply(model trayMenuModel, dot trayDotStatus, hoo
 // allocated from a monotonic range so stale clicks miss the registry; the
 // registry is swapped in the same main-thread step. Main thread only.
 func (c *darwinTrayController) applyMenu(spec []nativeMenuEntry) {
+	if c.item == nil {
+		return
+	}
 	menu := C.c0wrkTrayMenuNew()
 	base := trayMenuTagSeq
 	trayMenuTagSeq += len(spec) + 16

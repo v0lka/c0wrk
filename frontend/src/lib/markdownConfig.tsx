@@ -74,7 +74,7 @@ const MarkdownLink = ({ href, children, node: _node, workspaceRoot, baseFilePath
     // speculative probe spent). With both bases competing, the first
     // candidate IN ORDER that exists wins (document-relative first): only a
     // definitive "missing" advances the probe — an unreadable candidate
-    // (too large, a directory, permission) or an "unknown" outcome keeps
+    // (a directory, permission) or an "unknown" outcome keeps
     // the current one, so the viewer shows the real error and a same-named
     // workspace-root file never silently replaces the document-relative
     // one. When NO candidate exists, the first (markdown's semantics) opens.

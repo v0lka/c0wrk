@@ -3,6 +3,7 @@ package vectorindex
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -401,5 +402,74 @@ func TestContentlessMigration_EmptyCollectionWritesMarkerSynchronously(t *testin
 	}
 	if got.Content != doc.Content {
 		t.Errorf("post-marker commit was stripped by a migration that must not run: %q", got.Content)
+	}
+}
+
+// TestContentlessMigration_SkippedEntryIsNotProbed pins the skip-verdict half
+// of the sidecar v5 grammar: a SKIPPED entry ("S:<kind>=<detail>") carries no
+// chunk set, so fileHashEntryChunkSet rejects it — without an explicit guard
+// the migration would fall through to the legacy set-less probe and spend
+// probeCap (max_chunks_per_file, default 4000) GetByID misses per skipped
+// file, which has zero documents to find. The witness is a stray legacy
+// document parked under the skipped path: the legacy branch would hit it at
+// index 0 and strip it (probed=1, stripped=1), while the skip guard leaves
+// both counters at zero and the document untouched.
+func TestContentlessMigration_SkippedEntryIsNotProbed(t *testing.T) {
+	dir := t.TempDir()
+	var embedCalls atomic.Int32
+
+	legacyDB, err := chromem.NewPersistentDB(dir, false)
+	if err != nil {
+		t.Fatalf("NewPersistentDB: %v", err)
+	}
+	legacyCol, err := legacyDB.GetOrCreateCollection(collectionName("main"), nil, countingEmbed4(&embedCalls))
+	if err != nil {
+		t.Fatalf("GetOrCreateCollection: %v", err)
+	}
+
+	fileSkipped := filepath.Join(dir, "ws", "skipme.bin")
+	if err := legacyCol.AddDocuments(context.Background(),
+		[]chromem.Document{seedLegacyDoc(DocumentID(fileSkipped, 0), fileSkipped, "chunk")}, 1); err != nil {
+		t.Fatalf("seed legacy doc: %v", err)
+	}
+	writeSidecarFile(t, dir, "main", map[string]string{
+		fileSkipped: fileHashInfo{
+			filePath: fileSkipped, hash: "hash-skipme.bin", size: "1000", mtime: "1700000000000000000",
+		}.entry("fp-aaaaaaaaaaaa", sidecarSkip{kind: skipKindChunkCap, detail: "4000"}.field()),
+	})
+
+	// The migration's only visible counters are its completion log's probed /
+	// stripped attributes: they are the observable that separates the skip
+	// guard from the exhaustive legacy probe.
+	logs := &logCapture{}
+	svc, err := NewService(ServiceConfig{
+		Logger:             slog.New(logs),
+		EmbeddingFunc:      countingEmbed4(&embedCalls),
+		EmbeddingDimension: 4,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+	if err := svc.SetProject("proj", dir); err != nil {
+		t.Fatalf("SetProject: %v", err)
+	}
+	seedBranchGenerationManifest(t, svc, branchRootPath(dir, "main"))
+	if err := svc.SwitchBranch(context.Background(), "main"); err != nil {
+		t.Fatalf("SwitchBranch: %v", err)
+	}
+	if err := svc.WaitContentlessMigration(context.Background()); err != nil {
+		t.Fatalf("WaitContentlessMigration: %v", err)
+	}
+
+	if got := logs.count("content-less migration complete", "probed=0", "stripped=0"); got != 1 {
+		t.Errorf("completion record with probed=0 stripped=0 appeared %d times; want 1 — a skipped entry was probed or stripped", got)
+	}
+	doc, err := svc.GetCollection().GetByID(context.Background(), DocumentID(fileSkipped, 0))
+	if err != nil {
+		t.Fatalf("GetByID(%s): %v", DocumentID(fileSkipped, 0), err)
+	}
+	if doc.Content == "" {
+		t.Error("the stray document under the skipped path was stripped: the skipped entry fell through to the exhaustive legacy probe")
 	}
 }

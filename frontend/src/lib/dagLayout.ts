@@ -19,7 +19,9 @@ export interface DAGConnector {
   exitDy?: number
   /** px offset lowering the merge's horizontal run at toRow; +3 per earlier overlapping run in the same row, capped at FAN_DY_MAX_PX */
   entryDy?: number
-  /** Lane continuation whose endpoints have no dependency edge between them — a false continuation, drawn broken */
+  /** Lane continuation whose endpoints have no dependency path between them
+   *  (unreachable from the upper occupant over the drawn edges) — a false
+   *  continuation, drawn broken */
   broken?: boolean
   /** Absolute px y of the visible gap center of a broken continuation: the midpoint of the largest
    *  stretch of the lane no other segment's ink covers, so a merge tail or fork drop spanning the
@@ -72,12 +74,89 @@ export function drawnDeps(items: DAGItem[]): string[][] {
 }
 
 /**
+ * Display order of plan items: the scheduler-agreeing topological order —
+ * level-synchronized Kahn layering mirroring the backend's planExecutionWaves
+ * (core/tools/declare_plan.go). Each wave scans the not-yet-placed items in
+ * declaration order and admits those whose declared, resolvable dependencies
+ * are all placed in earlier waves; the concatenated waves are the display
+ * order (≡ the tool result's wave echo ≡ execution order), so every declared
+ * edge points down and the layout can draw it. Entries naming an undeclared
+ * id (or the item itself) are ignored — they cannot block placement — and a
+ * dependency cycle, impossible under the declare_plan contract, falls back to
+ * emitting the leftovers in declaration order rather than spinning: the sort
+ * is total over any input and always terminates. Pure: the input is not
+ * mutated, item references are preserved, and the same input always yields
+ * the same order.
+ */
+export function orderPlanItems<T extends { id: string; dependsOn: readonly string[] }>(
+  items: readonly T[],
+): T[] {
+  const index = new Map<string, number>()
+  for (let i = 0; i < items.length; i++) index.set(items[i]!.id, i)
+  const placed = new Array<boolean>(items.length).fill(false)
+  const order: T[] = []
+  for (let done = 0; done < items.length; ) {
+    const wave: number[] = []
+    for (let i = 0; i < items.length; i++) {
+      if (placed[i]) continue
+      let ready = true
+      for (const dep of items[i]!.dependsOn) {
+        const j = index.get(dep)
+        if (j === undefined || j === i || placed[j]) continue
+        ready = false
+        break
+      }
+      if (ready) wave.push(i)
+    }
+    if (wave.length === 0) {
+      // Unreachable for contract-valid input (acyclic, resolvable ids): emit
+      // the leftovers in declaration order instead of looping forever.
+      for (let i = 0; i < items.length; i++) {
+        if (!placed[i]) wave.push(i)
+      }
+    }
+    for (const i of wave) {
+      placed[i] = true
+      order.push(items[i]!)
+      done++
+    }
+  }
+  return order
+}
+
+/**
+ * Whether `target` is reachable from `start` over the drawn edges — the
+ * children adjacency (dependency → dependents) built from the normalized
+ * edge set. A walk over a DAG; the visited set guards the traversal. A direct
+ * edge is the one-hop case; the multi-hop case is the common shape of a
+ * transitively reduced plan (ADR-159), where the shortcut edge is deliberately
+ * absent while the path remains.
+ */
+function reachableOverDrawnEdges(childrenMap: Map<string, string[]>, start: string, target: string): boolean {
+  const visited = new Set<string>([start])
+  const stack = [start]
+  while (stack.length > 0) {
+    const current = stack.pop()!
+    for (const child of childrenMap.get(current) ?? []) {
+      if (child === target) return true
+      if (visited.has(child)) continue
+      visited.add(child)
+      stack.push(child)
+    }
+  }
+  return false
+}
+
+/**
  * Compute lane assignments and SVG connector segments from plan items.
  *
  * The declare_plan contract guarantees unique, resolvable, acyclic ids — but
  * NOT declaration order — so dependencies are normalized first (drawnDeps):
  * duplicate entries collapse, and references to later-declared or undeclared
  * ids are dropped (such an edge cannot render upward and does not draw).
+ * The panel feeds this function rows already in the scheduler-agreeing display
+ * order (orderPlanItems), so contract-valid input never contains a forward
+ * reference; the normalization remains the defensive path for direct calls.
  *
  * Lanes are owner-checked: a child parks on a parent's lane only while that
  * parent still owns it, and a freed lane is handed out only when its last
@@ -308,14 +387,17 @@ export function computeDAGLayout(items: DAGItem[]): DAGLayout {
       const to = unique[i + 1]!
       const key = `${lane}:${from}:${to}`
       if (!existingVerticals.has(key)) {
-        // False continuation guard (BUG4): consecutive occupants of a lane with
-        // no dependency edge between them must not render as an unbroken chain.
-        // Normalized edges always point down (depRow < row), so only the upper
-        // occupant's child list can contain the lower one — checking the reverse
-        // direction can never be true.
+        // False continuation guard (BUG4, amended by issue #338): consecutive
+        // occupants of a lane with no dependency PATH between them must not
+        // render as an unbroken chain. Edge-backed means the lower occupant is
+        // reachable from the upper one over the drawn edges — a direct edge or
+        // a path through intermediate nodes sitting on other lanes (common in
+        // transitively reduced plans, where the shortcut edge is absent).
+        // Normalized edges always point down (depRow < row), so only downward
+        // reachability from the upper occupant can connect the pair.
         const fromId = items[from]!.id
         const toId = items[to]!.id
-        const edgeBacked = childrenMap.get(fromId)?.includes(toId) ?? false
+        const edgeBacked = reachableOverDrawnEdges(childrenMap, fromId, toId)
         const connector: DAGConnector = { fromLane: lane, toLane: lane, fromRow: from, toRow: to, type: 'vertical' }
         if (!edgeBacked) connector.broken = true
         connectors.push(connector)

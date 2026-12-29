@@ -7,7 +7,8 @@ pass and its pre-gate are removed (manual-only Format), the presentation is keye
 per-answer id rather than the task id (continuations each own an artifact), the chat renders
 no formatted HTML (Format / Reformat + View controls only; the viewer tab is the sole
 surface), and the in-frame zoom bootstrap is removed (the app-level CSS zoom already crosses
-the iframe boundary).
+the iframe boundary). **Superseded in part by [ADR-157](157-viewer-limits-owned-by-renderers.md)**:
+the answer-fragment byte cap is removed (c0wrk no longer imposes viewer-side size caps).
 
 ## Context
 

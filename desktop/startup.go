@@ -39,6 +39,14 @@ type pendingConfirmData struct {
 	reasoning    string
 	toolCallID   string // tool_call_id of the triggering tool_call (for precise frontend correlation)
 	disableJudge bool   // true when strict judge already ran (Smart Approve) — hide advisory Ask Agent
+	// sessionRoots is the escalation-time containment scope of the live task
+	// (sdktools.SessionRoots of the task context at the moment this
+	// confirmation fired): work directories, implicit temp roots, and the
+	// directories of the skills active on that task. The on-demand judge
+	// evaluates against it (JudgeContext replaces its store-based
+	// reconstruction with this capture), so its verdict matches the scope
+	// the live task actually used.
+	sessionRoots []string
 }
 
 // pendingStepLimitEntry wraps the step-limit response channel with the
@@ -231,6 +239,18 @@ func (a *App) Startup(ctx context.Context) {
 
 	log.Info("startup phase complete", "phase", "logger", "elapsed_ms", time.Since(startTime).Milliseconds())
 
+	// ── Diagnostics on-demand channel → app-level diagnostics bundle ────
+	// Armed before Phase 2 on purpose (SIGUSR1 on darwin/linux, the named
+	// event on Windows; a no-op on the other platforms): a first-run tool
+	// install or a wedged startup phase is exactly when a user needs the
+	// goroutine dump, and the backend writer degrades its sections until the
+	// seed is published instead of blocking. Hand the Phase 0 agent
+	// directory to the writer first: Init has not published the seed yet, so
+	// the pre-seed dump path needs its own output directory. Released at the
+	// end of Shutdown. See specs/domains/diagnostics.md.
+	a.frontendAPI().Lifecycle().SetDiagnosticsAgentDir(agentDir)
+	a.installDiagnosticsSignalHandler()
+
 	// ── Phase 2: Config + Dependencies + Tools (parallel) ─────────────
 	resolved, toolsBinPath, toolsInstalled, toolsOK := a.initConfigAndDeps(ctx, log)
 	log.Info("startup phase complete", "phase", "config", "elapsed_ms", time.Since(startTime).Milliseconds(), "tools_installed", toolsInstalled)
@@ -270,6 +290,9 @@ func (a *App) Startup(ctx context.Context) {
 	// verdict feeds the tray's crash-loop self-heal (initTrayRuntime).
 	// See specs/domains/crash-logging.md.
 	a.prevRunCrashed.Store(crashlog.ReportUncleanShutdown(log, logDir))
+	if a.prevRunCrashed.Load() {
+		reportNativeCrash(log, logDir)
+	}
 
 	// ── GC memory soft limit (runtime.memory_soft_limit_mb) ──────────
 	// Set after config + logger re-init (the decision must land in the right
@@ -447,9 +470,6 @@ func (a *App) Startup(ctx context.Context) {
 	})
 	a.frontendAPI().Lifecycle().SetVectorIndexEnabledHook(vectorLauncher.ApplyEnabledChange)
 
-	// ── Embedded local model: restore only (see backend initEmbeddedLLM) ──
-	backend.InitEmbeddedLLM(a.frontendAPI(), log)
-
 	// ── Subscription auth: keychain restore only, no network I/O ──
 	backend.InitChatGPTAuth(a.frontendAPI(), log)
 	backend.InitKimiAuth(a.frontendAPI(), log)
@@ -518,6 +538,15 @@ func (a *App) Startup(ctx context.Context) {
 	// registry and skips the ONNX load entirely.
 	vectorLauncher.Launch()
 
+	// ── Background: dead-worktree vector GC (see backend StartVectorDeadWorktreeGCBackground) ──
+	// The startup counterpart of the switch-seam sweep: after the backend is
+	// ready, the vector state of managed worktrees removed outside the app
+	// (git CLI, older builds) is collected for EVERY project — the inactive
+	// ones a switch never visits. The sweep needs nothing from the vector
+	// factory (every removal is a filesystem operation), so it runs right
+	// after the launcher.
+	backend.StartVectorDeadWorktreeGCBackground(a.frontendAPI(), log)
+
 	// ── Background: Update check (see backend startUpdateCheckerBackground) ─
 	backend.StartUpdateCheckerBackground(a.frontendAPI(), log)
 
@@ -574,11 +603,6 @@ func (a *App) Shutdown(ctx context.Context) {
 	// Linux and clobber the correct persisted geometry.
 	a.persistWindowBoundsAtShutdown(a.log())
 	shutdownStep("saveWindowBounds")
-
-	// Release the model's RAM/VRAM early, while the rest of the teardown is
-	// still working (see stopEmbeddedLLM).
-	a.stopEmbeddedLLM(ctx)
-	shutdownStep("stopEmbeddedLLM")
 
 	// Close the sidecar before the judge drain/store close so connected tabs
 	// see their stream end cleanly (see stopWebAccess).
@@ -681,6 +705,11 @@ func (a *App) Shutdown(ctx context.Context) {
 	shutdownStep("dbClose")
 
 	a.log().Info("application shutdown: complete", "total_ms", time.Since(shutdownStart).Milliseconds())
+
+	// Release the diagnostics handler only now: a wedged teardown step is
+	// exactly what an on-demand dump should still be able to capture, so the
+	// handler outlives every step and goes once teardown completed.
+	a.stopDiagnosticsSignalHandler()
 
 	// The session log closes only after the last record is written, so the
 	// "complete" bracket is persisted rather than dropped into a closed file.

@@ -3,9 +3,8 @@
 // Tests for the StatusBar composition contract: the live process-memory
 // indicator is the last right-hand block, separated from the vector-index
 // block, and stays visible in No Project mode while the index block is
-// hidden — as does the embedded-model block, which sits between the two. When
-// the indicator has no sample it renders nothing at all — in particular no
-// stray separator is left after the last visible block.
+// hidden. When the indicator has no sample it renders nothing at all — in
+// particular no stray separator is left after the last visible block.
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { act } from 'react'
@@ -71,10 +70,22 @@ vi.mock('./IndexingStatus', () => ({ IndexingStatus: () => <span>IDX</span> }))
 vi.mock('./ContextFillStatus', () => ({ ContextFillStatus: () => <span>FILL</span> }))
 vi.mock('./CompactContextButton', () => ({ CompactContextButton: () => <span>COMPACT</span> }))
 vi.mock('./GoalStatusIndicator', () => ({ GoalStatusIndicator: () => null }))
-// The embedded-model block is mounted for real in its own test; here it is a
-// text marker (no separator of its own) so the composition order is observable
-// without an embedded-LLM status read.
-vi.mock('./EmbeddedModelStatus', () => ({ EmbeddedModelStatus: () => <span>EMB</span> }))
+
+// The legacy-cleanup badge double: a marker plus its own separator when a
+// failed run raised `attention`, nothing at all otherwise — the real
+// component's separator ownership and click behavior are covered by
+// LegacyArchiveCleanupBadge.test.tsx; here only the status-bar composition
+// is under test.
+const legacyAttention = vi.hoisted(() => ({ on: false }))
+vi.mock('./LegacyArchiveCleanupBadge', () => ({
+  LegacyArchiveCleanupBadge: () =>
+    legacyAttention.on ? (
+      <>
+        <span data-testid="sep" />
+        <span data-testid="legacy-badge">LEGACY</span>
+      </>
+    ) : null,
+}))
 
 // Indexing master switch double — driven directly per test; the real hook
 // (GetConfig hydration + retries) is covered by useIndexingSettings.test.ts.
@@ -95,6 +106,7 @@ const render = () =>
 
 beforeEach(() => {
   indexingGate.enabled = true
+  legacyAttention.on = false
   projectStoreState.projects = [{ id: 'p1', is_no_project: false }]
   projectStoreState.activeProjectId = 'p1'
   processMemoryState.rss = 1_234_567_896
@@ -109,19 +121,15 @@ describe('StatusBar process-memory placement', () => {
 
     const text = container.textContent ?? ''
     const idxPos = text.indexOf('IDX')
-    const embPos = text.indexOf('EMB')
     const memPos = text.indexOf('MiB')
     expect(idxPos).toBeGreaterThanOrEqual(0)
+    // The memory indicator follows the index block, i.e. sits on the
+    // right-hand side of the spacer.
     expect(memPos).toBeGreaterThan(idxPos)
-    // The embedded-model block sits between the index block and the memory
-    // indicator, i.e. on the right-hand side of the spacer.
-    expect(embPos).toBeGreaterThan(idxPos)
-    expect(memPos).toBeGreaterThan(embPos)
 
     // Token/context blocks are hidden (no session tokens) so exactly two
     // separators exist: the one before the index block and the one before
-    // the process-memory block. The embedded block's own separator is part of
-    // its mock-free implementation and is asserted in EmbeddedModelStatus.test.
+    // the process-memory block.
     expect(container.querySelectorAll('[data-testid="sep"]')).toHaveLength(2)
   })
 
@@ -134,9 +142,6 @@ describe('StatusBar process-memory placement', () => {
     const text = container.textContent ?? ''
     expect(text).not.toContain('IDX')
     expect(text).toContain('MiB')
-    // The embedded model is process-wide, not per-project: like the memory
-    // indicator it stays in No Project mode.
-    expect(text).toContain('EMB')
     // Only the process-memory indicator's separator remains.
     expect(container.querySelectorAll('[data-testid="sep"]')).toHaveLength(1)
   })
@@ -149,13 +154,11 @@ describe('StatusBar process-memory placement', () => {
     const text = container.textContent ?? ''
     expect(text).toContain('IDX')
     expect(text).not.toContain('MiB')
-    // Only the index block's separator remains, and nothing trails it except
-    // the blocks that own their (here: mocked-away) separator.
+    // Only the index block's separator remains, and nothing trails it.
     expect(container.querySelectorAll('[data-testid="sep"]')).toHaveLength(1)
     const bar = container.firstElementChild as HTMLElement
-    // With the memory indicator hidden, the embedded-model block is the last
-    // element — nothing trails it.
-    expect(bar.lastElementChild?.textContent).toBe('EMB')
+    // With the memory indicator hidden, the index block is the last element.
+    expect(bar.lastElementChild?.textContent).toBe('IDX')
   })
 
   it('hides the whole index block — separator included — while indexing is disabled', () => {
@@ -166,7 +169,6 @@ describe('StatusBar process-memory placement', () => {
     const text = container.textContent ?? ''
     expect(text).not.toContain('IDX')
     expect(text).toContain('MiB')
-    expect(text).toContain('EMB')
     // Only the process-memory indicator's separator remains: the index
     // block's leading separator hides WITH the indicator, leaving no stray
     // separator at the right edge.
@@ -183,5 +185,30 @@ describe('StatusBar process-memory placement', () => {
 
     expect(container.textContent ?? '').toContain('IDX')
     expect(container.querySelectorAll('[data-testid="sep"]')).toHaveLength(2)
+  })
+})
+
+describe('StatusBar legacy archive cleanup badge', () => {
+  it('renders nothing and leaves no separator while no attention stands', () => {
+    render()
+
+    expect(container.querySelector('[data-testid="legacy-badge"]')).toBeNull()
+    // Unchanged from the no-badge composition: index + memory separators.
+    expect(container.querySelectorAll('[data-testid="sep"]')).toHaveLength(2)
+  })
+
+  it('with attention set it renders on the left, before the index block, with its separator', () => {
+    legacyAttention.on = true
+
+    render()
+
+    const text = container.textContent ?? ''
+    const badgePos = text.indexOf('LEGACY')
+    const idxPos = text.indexOf('IDX')
+    expect(badgePos).toBeGreaterThanOrEqual(0)
+    // The badge sits before the spacer — left of every right-hand block.
+    expect(badgePos).toBeLessThan(idxPos)
+    // Its own separator joins the composition (index + memory + badge).
+    expect(container.querySelectorAll('[data-testid="sep"]')).toHaveLength(3)
   })
 })

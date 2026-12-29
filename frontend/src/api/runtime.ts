@@ -722,13 +722,12 @@ function handleWSFrame(raw: unknown): void {
   dispatchBatchedEvent(name, args)
 }
 
-/** Send a UI→backend event over the websocket as a `{name, args}` frame —
- *  the symmetric shape of the server→client envelope. */
-function webEmit(eventName: string, data?: unknown): void {
+/** Send a UI→backend event over the websocket as a `{name, args}` frame. */
+function webEmit(eventName: string, data?: unknown): boolean {
   const frame = JSON.stringify({ name: eventName, args: data !== undefined ? [data] : [] })
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(frame)
-    return
+    return true
   }
   // Not connected (bootstrapping or mid-reconnect): drop. The sidecar keeps
   // no inbound queue, so a buffered frame would arrive arbitrarily late;
@@ -737,6 +736,7 @@ function webEmit(eventName: string, data?: unknown): void {
     wsEmitDropWarned = true
     logger.warn(`[events] dropped "${eventName}" — websocket not connected`)
   }
+  return false
 }
 
 /** Subscribe to a backend event; returns an unsubscribe function. */
@@ -817,6 +817,18 @@ export function emit(eventName: string, data?: unknown): void {
     rt.EventsEmit(eventName, data)
   } else {
     rt.EventsEmit(eventName)
+  }
+}
+
+/** Report local transport acceptance for a plan review response. */
+export function emitChecked(eventName: 'plan_approval_response', data: unknown): boolean {
+  try {
+    if (transportMode === 'web') return webEmit(eventName, data)
+    if (typeof window === 'undefined' || !window.runtime) return false
+    emit(eventName, data)
+    return true
+  } catch {
+    return false
   }
 }
 

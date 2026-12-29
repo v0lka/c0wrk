@@ -12,7 +12,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -161,7 +160,7 @@ func TestWatchDirectory_FollowsSessionResearchRoot(t *testing.T) {
 		t.Fatalf("seed paper: %v", err)
 	}
 
-	var researchEvents, papersEvents atomic.Int32
+	var researchEvents, papersEvents emissionSignal
 	f := h.api
 	f.emitEvent = func(name string, _ ...any) {
 		switch name {

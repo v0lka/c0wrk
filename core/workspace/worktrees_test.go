@@ -182,6 +182,36 @@ func installScriptGit(t *testing.T, stdout string) {
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
+// installRecordingGit puts a shell-script git stand-in on PATH that answers
+// `worktree list --porcelain` with the fixed listing and appends every other
+// invocation's argv to logPath, one argument per line, each invocation
+// preceded by an empty line — so a test can pin the exact operand c0wrk
+// handed git (POSIX only).
+func installRecordingGit(t *testing.T, listing, logPath string) {
+	t.Helper()
+	gittest.RequirePOSIXShell(t)
+	binDir := filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("mkdir bin: %v", err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case " $* " in
+*" worktree list --porcelain"*)
+	cat <<'PORCELAIN_EOF'
+%s
+PORCELAIN_EOF
+	;;
+*)
+	{ printf '\n'; printf '%%s\n' "$@"; } >> '%s'
+	;;
+esac
+`, listing, logPath)
+	if err := os.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatalf("writing recording git: %v", err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 func TestListWorktrees_MalformedVariants(t *testing.T) {
 	cases := []struct {
 		name   string

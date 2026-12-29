@@ -16,6 +16,10 @@ export interface ProjectAPI {
   listProjects(): Promise<ProjectInfo[]>
   switchProject(id: string): Promise<void>
   pickDirectory(): Promise<string>
+  /** Archive/unarchive a project (ADR-169 D1) — a backend-side toggle: the
+   *  flag's new value is read from a fresh row, so a retry after a failure
+   * re-applies the same idempotent flip. */
+  archiveProject(id: string): Promise<void>
 }
 
 /** Flat, camelCase deletion decisions the UI collects from the user. The API
@@ -38,6 +42,12 @@ export interface SessionAPI {
   listSessions(): Promise<SessionInfo[]>
   renameSession(id: string, name: string): Promise<void>
   archiveSession(id: string): Promise<void>
+  /** Archive a session carrying the user's explicit worktree decisions —
+   *  the typed counterpart of `ArchiveSessionWithOptions` (ADR-169 D2). Like
+   *  `deleteSessionWithOptions`, a missing decision refuses with a
+   *  `session deletion blocked: <reason> (confirm via <option>)` error that
+   *  must reach the caller intact. */
+  archiveSessionWithOptions(id: string, options?: SessionDeleteOptionsUI): Promise<void>
 }
 
 export interface ChatAPI {

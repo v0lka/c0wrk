@@ -171,7 +171,7 @@ function BookmarkRow({
           className="max-w-md w-auto max-h-[min(calc(var(--ui-vh)*0.7),calc(var(--radix-tooltip-content-available-height)-32px))] overflow-y-auto custom-scrollbar p-3"
         >
           {item
-            ? <ChatMessageRenderer items={[item]} bookmarkable={false} />
+            ? <ChatMessageRenderer items={[item]} bookmarkable={false} mainFlow={false} />
             : <span className="text-muted-foreground">Event not available</span>}
         </TooltipContent>
       </Tooltip>

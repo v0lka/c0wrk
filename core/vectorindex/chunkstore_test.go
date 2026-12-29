@@ -382,7 +382,7 @@ func TestV2VectorCandidates_TopFanoutExact(t *testing.T) {
 	svc.mu.Unlock()
 
 	svc.mu.RLock()
-	got, err := svc.v2VectorCandidates(context.Background(), v, "query", 3, "", nil, nil)
+	got, err := svc.v2VectorCandidates(context.Background(), v, "query", 3, "", nil, nil, nil)
 	svc.mu.RUnlock()
 	if err != nil {
 		t.Fatalf("v2VectorCandidates: %v", err)

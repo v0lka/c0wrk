@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/v0lka/c0wrk/core/router"
 	"strings"
@@ -29,40 +30,88 @@ var (
 // production defaultGoalVerifier against a mock LLM + a recording tool executor
 // so they assert on the ACTUAL Conductor run (fresh blackboard, seeded work
 // product, directive selection) rather than a mocked seam.
+//
+// Verdict harness (ADR-161): a verification pass cannot end without a verdict
+// anymore — its finish guard bounces a verdict-less finish, and a pass that
+// still ends without one is a typed failure (ErrVerificationNoVerdict), never
+// a reject. So the scripted passes here CLOSE with a declaration:
+// verifierScriptLLM plays the scripted calls, then declares a confirmed
+// verdict once, then finishes; verifierDeclaringExec routes that declaration
+// to the REAL declare_verification tool so it reaches the pass's sink.
 
-// newVerifierTestOrchestrator builds an orchestrator whose LLM drives exactly
-// the requested tool-call sequence then finishes. It captures the tools the
-// verifier actually called so tests can assert on the work-product path.
-func newVerifierTestOrchestrator(t *testing.T, toolCalls []llm.ToolCall, exec agent.ToolExecutor) *Orchestrator {
-	t.Helper()
+// verifierDeclaringExec routes declare_verification to the real tool (the
+// mock executor cannot record a verdict into the pass's sink) and forwards
+// every other call to the inner executor.
+type verifierDeclaringExec struct {
+	agent.ToolExecutor
+}
+
+func (v verifierDeclaringExec) Execute(ctx context.Context, name string, input json.RawMessage) (sdktools.ToolResult, error) {
+	if name == "declare_verification" {
+		return ctools.NewDeclareVerificationTool().Execute(ctx, input)
+	}
+	return v.ToolExecutor.Execute(ctx, name, input)
+}
+
+// verifierConfirmDeclaration is the pass-closing verdict the scripted passes
+// declare once their scripted calls are exhausted.
+func verifierConfirmDeclaration(id string) *llm.ChatResponse {
+	return &llm.ChatResponse{
+		Message: llm.Message{
+			Role:      "assistant",
+			ToolCalls: []llm.ToolCall{{ID: id, Name: "declare_verification", Input: json.RawMessage(`{"confirmed":true,"reason":"the scripted pass confirmed the claim","evidence":[{"type":"qualitative","ref":"scripted check","summary":"the scripted pass confirmed the claim"}]}`)}},
+		},
+		StopReason: "tool_use",
+	}
+}
+
+// verifierToolCallResponse wraps a single tool call as the model's response.
+func verifierToolCallResponse(tc llm.ToolCall) *llm.ChatResponse {
+	return &llm.ChatResponse{
+		Message:    llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{tc}},
+		StopReason: "tool_use",
+	}
+}
+
+func verifierFinishResponse() *llm.ChatResponse {
+	return verifierToolCallResponse(llm.ToolCall{ID: "fin", Name: "finish", Input: json.RawMessage(`{}`)})
+}
+
+// newVerifierScriptLLM plays the scripted tool calls in order, then declares
+// a confirmed verdict once, then finishes for every further call.
+func newVerifierScriptLLM(toolCalls []llm.ToolCall) *mockLLMCaller {
 	step := 0
-	mockLLM := &mockLLMCaller{
+	return &mockLLMCaller{
 		callFn: func(_ context.Context, _ llm.ChatRequest) (*llm.ChatResponse, error) {
-			if step >= len(toolCalls) {
-				// Finish once the scripted calls are exhausted.
-				return &llm.ChatResponse{
-					Message: llm.Message{
-						Role:      "assistant",
-						ToolCalls: []llm.ToolCall{{ID: "fin", Name: "finish", Input: json.RawMessage(`{}`)}},
-					},
-					StopReason: "tool_use",
-				}, nil
+			if step < len(toolCalls) {
+				tc := toolCalls[step]
+				step++
+				return verifierToolCallResponse(tc), nil
 			}
-			tc := toolCalls[step]
-			step++
-			return &llm.ChatResponse{
-				Message:    llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{tc}},
-				StopReason: "tool_use",
-			}, nil
+			if step == len(toolCalls) {
+				step++
+				return verifierConfirmDeclaration("verdict"), nil
+			}
+			return verifierFinishResponse(), nil
 		},
 	}
+}
+
+// newVerifierTestOrchestrator builds an orchestrator whose LLM drives exactly
+// the requested tool-call sequence, then declares a confirmed verdict and
+// finishes. It captures the tools the verifier actually called so tests can
+// assert on the work-product path; declare_verification is routed to the real
+// tool so the scripted declaration reaches the pass's sink.
+func newVerifierTestOrchestrator(t *testing.T, toolCalls []llm.ToolCall, exec agent.ToolExecutor) *Orchestrator {
+	t.Helper()
+	mockLLM := newVerifierScriptLLM(toolCalls)
 	cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) ContextManager {
 		return &mockContextManager{systemPrompt: systemPrompt}
 	}
 	return NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
 		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
-		ToolExec:       exec,
+		ToolExec:       verifierDeclaringExec{ToolExecutor: exec},
 		ToolRegistry:   createTestRegistry(),
 		TokenCounter:   llm.NewSimpleTokenCounter(),
 		ContextFactory: cf,
@@ -114,8 +163,8 @@ func TestDefaultGoalVerifier_ExecutableMode_SeedsWorkProductOnFreshBlackboard(t 
 			return sdktools.ToolResult{Content: "ok"}, nil
 		},
 	}
-	// Script the LLM: read_final_result then finish (no verdict — the mock can't
-	// declare into a real sink; we assert on the seeding, not the verdict).
+	// Script the LLM: read_final_result, then the harness's closing confirmed
+	// declaration (the real tool records it) and finish.
 	calls := []llm.ToolCall{
 		{ID: "c1", Name: "read_final_result", Input: json.RawMessage(`{}`)},
 	}
@@ -151,11 +200,10 @@ func TestDefaultGoalVerifier_ExecutableMode_SeedsWorkProductOnFreshBlackboard(t 
 	if got := goalLoopBB.GetFinalResult(); got != "" {
 		t.Errorf("goal loop blackboard was mutated: GetFinalResult()=%q, want empty (the verifier must run on a SEPARATE blackboard)", got)
 	}
-	// No verdict was declared (the mock LLM finished without declaring), so the
-	// pass ends in the reject fallback — the seeding assertion above is what we
-	// care about here.
-	if outcome == nil || outcome.Confirmed {
-		t.Fatalf("expected the no-verdict reject fallback, got %+v", outcome)
+	// The closing declaration reached the sink through the real tool: the pass
+	// ended in a CONFIRMED verdict, not a verdict-less exit.
+	if outcome == nil || !outcome.Confirmed || outcome.Reason == "" {
+		t.Fatalf("expected the declared CONFIRMED verdict with a reason, got %+v", outcome)
 	}
 }
 
@@ -175,27 +223,144 @@ type finalResultStoreProbe interface {
 	GetFinalResult() (string, bool)
 }
 
-// TestDefaultGoalVerifier_RejectsWhenNoVerdictDeclared verifies the
-// no-verdict→reject fallback still holds on the fresh blackboard: a verifier
-// that finishes without declaring (e.g. hits the step budget) yields a REJECT,
-// never a confirm.
-func TestDefaultGoalVerifier_RejectsWhenNoVerdictDeclared(t *testing.T) {
-	// The verifier just finishes without declaring a verdict.
-	calls := []llm.ToolCall{}
-	exec := &mockToolExecutor{results: map[string]sdktools.ToolResult{}}
-	o := newVerifierTestOrchestrator(t, calls, exec)
+// TestDefaultGoalVerifier_NoVerdictFinish_ReturnsTypedError pins ADR-161's
+// guarantee on the production pass: a verifier that only ever calls finish
+// never gets its finish accepted — the no-verdict guard bounces each attempt
+// with a nudge naming declare_verification — and the pass ends at its step
+// budget as the typed ErrVerificationNoVerdict with a NIL outcome: never a
+// synthesized rejection, so the gate retries/halts instead of journaling a
+// verdict nobody issued.
+func TestDefaultGoalVerifier_NoVerdictFinish_ReturnsTypedError(t *testing.T) {
+	// The verifier calls finish on every turn; nothing ever declares.
+	mockLLM := &mockLLMCaller{
+		callFn: func(_ context.Context, _ llm.ChatRequest) (*llm.ChatResponse, error) {
+			return verifierFinishResponse(), nil
+		},
+	}
+	var cms []*mockContextManager
+	cf := func(systemPrompt string, _ llm.ModelMetadata, _ string, _ ...conductor.PruningOverride) ContextManager {
+		cm := &mockContextManager{systemPrompt: systemPrompt}
+		cms = append(cms, cm)
+		return cm
+	}
+	o := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
+		LLM:            mockLLM,
+		ToolExec:       &mockToolExecutor{results: map[string]sdktools.ToolResult{}},
+		ToolRegistry:   createTestRegistry(),
+		TokenCounter:   llm.NewSimpleTokenCounter(),
+		ContextFactory: cf,
+		Emitter:        &mockEmitter{},
+		CircuitBreaker: defaultCircuitBreakerConfig,
+	})
+	// Complexity 1 bounds the nudged loop to one complexity budget (30 steps)
+	// — the default zero would run the full 80-step fallback budget.
+	ctx := WithComplexity(context.Background(), 1)
 
 	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "x", VerifyClause: "y"}
 	deps := o.buildConductorDeps(nil, nil)
-	outcome, err := o.defaultGoalVerifier(context.Background(), gs, &goal.Verdict{Status: "met"}, "msg", "", conductor.NewMapBlackboard(), nil, deps)
+	outcome, err := o.defaultGoalVerifier(ctx, gs, &goal.Verdict{Status: "met"}, "msg", "", conductor.NewMapBlackboard(), []sdktools.ToolDescriptor{{Name: "finish"}, {Name: "declare_verification"}}, deps)
+	if !errors.Is(err, ErrVerificationNoVerdict) {
+		t.Fatalf("err = %v, want ErrVerificationNoVerdict (a verdict-less pass is a typed failure, never a reject)", err)
+	}
+	if outcome != nil {
+		t.Fatalf("outcome = %+v, want nil (no verdict was declared — none may be synthesized)", outcome)
+	}
+	// Every finish was bounced by the guard: the nudge names the way out, and
+	// the pass's trajectory never accepted a finish (it ended on the budget).
+	var nudges int
+	for _, cm := range cms {
+		for _, s := range cm.steps {
+			if strings.Contains(s.UserNudge, "call declare_verification") {
+				nudges++
+			}
+		}
+	}
+	if nudges == 0 {
+		t.Fatal("expected the no-verdict finish guard's nudge in the pass's trajectory")
+	}
+	if len(mockLLM.calls) < 2 {
+		t.Fatalf("expected the guard-bounced finish to be retried (the loop continues), got %d LLM calls", len(mockLLM.calls))
+	}
+}
+
+// TestDefaultGoalVerifier_FinishWithoutVerdict_NudgedThenDeclares drives the
+// acceptance end to end: a verifier that tries to finish FIRST is bounced by
+// the no-verdict guard (the nudge names declare_verification), declares on
+// its next turn, and its subsequent finish is accepted — the pass ends in
+// the declared verdict.
+func TestDefaultGoalVerifier_FinishWithoutVerdict_NudgedThenDeclares(t *testing.T) {
+	// Turn 1: finish (bounced). Turn 2: declare confirmed. Turn 3+: finish
+	// (accepted — the sink holds the verdict).
+	step := 0
+	mockLLM := &mockLLMCaller{
+		callFn: func(_ context.Context, _ llm.ChatRequest) (*llm.ChatResponse, error) {
+			step++
+			switch step {
+			case 1:
+				return verifierFinishResponse(), nil
+			case 2:
+				return verifierConfirmDeclaration("v1"), nil
+			default:
+				return verifierFinishResponse(), nil
+			}
+		},
+	}
+	o := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
+		LLM:            mockLLM,
+		ToolExec:       verifierDeclaringExec{ToolExecutor: &mockToolExecutor{results: map[string]sdktools.ToolResult{}}},
+		ToolRegistry:   createTestRegistry(),
+		TokenCounter:   llm.NewSimpleTokenCounter(),
+		ContextFactory: testContextFactory,
+		Emitter:        &mockEmitter{},
+		CircuitBreaker: defaultCircuitBreakerConfig,
+	})
+	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "x", VerifyClause: "y"}
+	deps := o.buildConductorDeps(nil, nil)
+	outcome, err := o.defaultGoalVerifier(context.Background(), gs, &goal.Verdict{Status: "met"}, "msg", "", conductor.NewMapBlackboard(), []sdktools.ToolDescriptor{{Name: "finish"}, {Name: "declare_verification"}}, deps)
 	if err != nil {
 		t.Fatalf("defaultGoalVerifier returned error: %v", err)
 	}
-	if outcome == nil || outcome.Confirmed {
-		t.Fatalf("expected reject (no verdict declared), got %+v", outcome)
+	if outcome == nil || !outcome.Confirmed {
+		t.Fatalf("outcome = %+v, want the declared CONFIRMED verdict", outcome)
 	}
-	if !strings.Contains(strings.ToLower(outcome.Reason), "without a verdict") {
-		t.Errorf("expected the no-verdict reject reason, got %q", outcome.Reason)
+	// The pass ended on the ACCEPTED finish right after the declaration —
+	// exactly three LLM turns, not a run to the step budget.
+	if got := len(mockLLM.calls); got != 3 {
+		t.Fatalf("LLM calls = %d, want 3 (finish bounced, declare, finish accepted)", got)
+	}
+}
+
+// TestDefaultGoalVerifier_PassError_ReturnsWrappedError pins the errored-pass
+// branch: the verifier's own LLM call fails, so the pass returns its error
+// wrapped in verificationPassError — errors.Is reaches the cause (the
+// manager's auto-retry classifier sees the provider chain) — with a NIL
+// outcome: an errored pass judged nothing and is never a rejection.
+func TestDefaultGoalVerifier_PassError_ReturnsWrappedError(t *testing.T) {
+	cause := errors.New("adaptive request budget expired")
+	mockLLM := &mockLLMCaller{err: cause}
+	o := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
+		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
+		LLM:            mockLLM,
+		ToolExec:       &mockToolExecutor{results: map[string]sdktools.ToolResult{}},
+		ToolRegistry:   createTestRegistry(),
+		TokenCounter:   llm.NewSimpleTokenCounter(),
+		ContextFactory: testContextFactory,
+		Emitter:        &mockEmitter{},
+		CircuitBreaker: defaultCircuitBreakerConfig,
+	})
+	gs := &goal.GoalState{Status: goal.StatusActive, Condition: "x", VerifyClause: "y"}
+	deps := o.buildConductorDeps(nil, nil)
+	outcome, err := o.defaultGoalVerifier(context.Background(), gs, &goal.Verdict{Status: "met"}, "msg", "", conductor.NewMapBlackboard(), nil, deps)
+	if !errors.Is(err, cause) {
+		t.Fatalf("err = %v, want the pass error wrapping %v", err, cause)
+	}
+	if !isVerificationFailure(err) || isVerificationFailure(cause) {
+		t.Fatalf("isVerificationFailure(err) = %v, want true for the wrapped pass error and false for a bare cause", isVerificationFailure(err))
+	}
+	if outcome != nil {
+		t.Fatalf("outcome = %+v, want nil (an errored pass is not a verdict)", outcome)
 	}
 }
 
@@ -230,7 +395,7 @@ func TestDefaultGoalVerifier_ReDerivationMode_SelectsReDerivationDirectiveAndToo
 	o := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
 		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
-		ToolExec:       &mockToolExecutor{results: map[string]sdktools.ToolResult{}},
+		ToolExec:       verifierDeclaringExec{ToolExecutor: &mockToolExecutor{results: map[string]sdktools.ToolResult{}}},
 		ToolRegistry:   createTestRegistry(),
 		TokenCounter:   llm.NewSimpleTokenCounter(),
 		ContextFactory: cf,
@@ -252,11 +417,10 @@ func TestDefaultGoalVerifier_ReDerivationMode_SelectsReDerivationDirectiveAndToo
 		t.Fatalf("defaultGoalVerifier returned error: %v", err)
 	}
 	// The directive selection is what we assert here (the verdict round-trip is
-	// covered by the runGoalTurns gating tests). The mock LLM cannot declare a
-	// verdict into the real sink, so the pass ends in the no-verdict reject
-	// fallback — that is expected and irrelevant to the directive branch.
-	if outcome == nil {
-		t.Fatal("expected a non-nil outcome")
+	// covered by the runGoalTurns gating tests); the scripted declaration
+	// reached the real sink, so the pass ended in the declared verdict.
+	if outcome == nil || !outcome.Confirmed {
+		t.Fatalf("expected the declared CONFIRMED verdict, got %+v", outcome)
 	}
 	// The directive selected was the re-derivation one (its title carries the
 	// mode signature), proving the branch picked GoalReDerivation over
@@ -294,7 +458,7 @@ func TestDefaultGoalVerifier_ExecutableMode_SelectsExecutableDirective(t *testin
 	o := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
 		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
-		ToolExec:       &mockToolExecutor{results: map[string]sdktools.ToolResult{}},
+		ToolExec:       verifierDeclaringExec{ToolExecutor: &mockToolExecutor{results: map[string]sdktools.ToolResult{}}},
 		ToolRegistry:   createTestRegistry(),
 		TokenCounter:   llm.NewSimpleTokenCounter(),
 		ContextFactory: cf,
@@ -314,11 +478,10 @@ func TestDefaultGoalVerifier_ExecutableMode_SelectsExecutableDirective(t *testin
 	if err != nil {
 		t.Fatalf("defaultGoalVerifier returned error: %v", err)
 	}
-	// Directive selection is what we assert (the mock LLM cannot declare a
-	// verdict into the real sink, so a no-verdict reject is expected and
-	// irrelevant to the directive branch).
-	if outcome == nil {
-		t.Fatal("expected a non-nil outcome")
+	// Directive selection is what we assert; the scripted declaration reached
+	// the real sink, so the pass ended in the declared verdict.
+	if outcome == nil || !outcome.Confirmed {
+		t.Fatalf("expected the declared CONFIRMED verdict, got %+v", outcome)
 	}
 	if strings.Contains(gotSystemPrompt, "Re-derivation Mode") {
 		t.Errorf("executable mode must NOT select the re-derivation directive")
@@ -434,19 +597,9 @@ func TestDefaultGoalVerifier_DirectiveCarriesFullReportAndPriorRejections(t *tes
 		gotSystemPrompt = systemPrompt
 		return &mockContextManager{systemPrompt: systemPrompt}
 	}
-	step := 0
-	mockLLM := &mockLLMCaller{
-		callFn: func(_ context.Context, _ llm.ChatRequest) (*llm.ChatResponse, error) {
-			if step >= 1 {
-				return &llm.ChatResponse{Message: llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: "fin", Name: "finish", Input: json.RawMessage(`{}`)}}}, StopReason: "tool_use"}, nil
-			}
-			step++
-			return &llm.ChatResponse{
-				Message:    llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: "c1", Name: "read_final_result", Input: json.RawMessage(`{}`)}}},
-				StopReason: "tool_use",
-			}, nil
-		},
-	}
+	// read_final_result, then the harness's closing confirmed declaration
+	// (recorded by the real tool through the declaring executor), then finish.
+	mockLLM := newVerifierScriptLLM([]llm.ToolCall{{ID: "c1", Name: "read_final_result", Input: json.RawMessage(`{}`)}})
 
 	// The read_final_result observation proves the seed: it reads the value
 	// bound to the verifier's fresh (seeded) blackboard.
@@ -469,7 +622,7 @@ func TestDefaultGoalVerifier_DirectiveCarriesFullReportAndPriorRejections(t *tes
 	o := NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
 		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
-		ToolExec:       exec,
+		ToolExec:       verifierDeclaringExec{ToolExecutor: exec},
 		ToolRegistry:   createTestRegistry(),
 		TokenCounter:   llm.NewSimpleTokenCounter(),
 		ContextFactory: cf,
@@ -621,9 +774,10 @@ func TestDefaultGoalVerifier_DispatchSurfaceMatchesAdvertisedSet(t *testing.T) {
 
 // newPromptCapturingVerifierOrchestrator builds an orchestrator whose Context
 // Factory captures the system prompt RunConductor hands the verifier pass,
-// and whose mock LLM finishes immediately (no tool calls, no verdict — the
-// no-verdict reject fallback is expected and irrelevant to the directive
-// branch). The returned pointer reads the captured prompt after the pass.
+// and whose mock LLM declares a confirmed verdict immediately and then
+// finishes (no scripted tool calls; the verdict itself is irrelevant to the
+// directive branch). The returned pointer reads the captured prompt after the
+// pass.
 func newPromptCapturingVerifierOrchestrator(t *testing.T) (o *Orchestrator, prompt *string) {
 	t.Helper()
 	var gotSystemPrompt string
@@ -631,18 +785,11 @@ func newPromptCapturingVerifierOrchestrator(t *testing.T) (o *Orchestrator, prom
 		gotSystemPrompt = systemPrompt
 		return &mockContextManager{systemPrompt: systemPrompt}
 	}
-	mockLLM := &mockLLMCaller{
-		callFn: func(_ context.Context, _ llm.ChatRequest) (*llm.ChatResponse, error) {
-			return &llm.ChatResponse{
-				Message:    llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{{ID: "fin", Name: "finish", Input: json.RawMessage(`{}`)}}},
-				StopReason: "tool_use",
-			}, nil
-		},
-	}
+	mockLLM := newVerifierScriptLLM(nil)
 	o = NewOrchestrator(OrchestratorConfig{}, OrchestratorDeps{
 		Router:         router.NewCore(mockLLM, 5, formatRouterContextSections),
 		LLM:            mockLLM,
-		ToolExec:       &mockToolExecutor{results: map[string]sdktools.ToolResult{}},
+		ToolExec:       verifierDeclaringExec{ToolExecutor: &mockToolExecutor{results: map[string]sdktools.ToolResult{}}},
 		ToolRegistry:   createTestRegistry(),
 		TokenCounter:   llm.NewSimpleTokenCounter(),
 		ContextFactory: cf,

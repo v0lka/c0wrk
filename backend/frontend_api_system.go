@@ -32,11 +32,15 @@ type SystemFontsResponse struct {
 }
 
 // GetSystemFonts reports the desktop environment's configured UI and
-// monospace families (Linux: GNOME gsettings). Every undetectable outcome is
-// the zero response plus a Debug log — a normal answer, never an error — and
-// each Pango description is parsed independently: an unparsable value empties
-// only its own family. Families only: c0wrk owns its type scale and applies
-// weight/slant through CSS. See specs/domains/frontend/fonts.md.
+// monospace families through the per-OS readers (GNOME gsettings on Linux,
+// CoreText on macOS, user32 metrics + the console registry on Windows).
+// Every undetectable outcome is the zero response plus a Debug log — a
+// normal answer, never an error. The reader pair already carries FINAL
+// family names (the Linux reader parses each Pango description itself,
+// independently: an unparsable value empties only its own family), so the
+// pair is copied onto the wire verbatim — the wire families equal the
+// reader output by construction. Families only: c0wrk owns its type scale
+// and applies weight/slant through CSS. See specs/domains/frontend/fonts.md.
 func (f *FrontendAPI) GetSystemFonts() SystemFontsResponse {
 	f.seedAcquire()
 	readFonts := f.readSystemFontsFn
@@ -50,14 +54,7 @@ func (f *FrontendAPI) GetSystemFonts() SystemFontsResponse {
 		}
 		return SystemFontsResponse{}
 	}
-	var resp SystemFontsResponse
-	if family, ok := parseGnomeFontName(pair.UI); ok {
-		resp.UIFamily = family
-	}
-	if family, ok := parseGnomeFontName(pair.Mono); ok {
-		resp.MonoFamily = family
-	}
-	return resp
+	return SystemFontsResponse{UIFamily: pair.UI, MonoFamily: pair.Mono}
 }
 
 // FontFamiliesResponse is the ListFontFamilies wire shape; Available=false
@@ -69,8 +66,9 @@ type FontFamiliesResponse struct {
 }
 
 // ListFontFamilies enumerates installed font families for the frontend pickers
-// (Linux: fontconfig's `fc-list`, optionally narrowed to the fontconfig-mono
-// families). Available describes the MECHANISM, not the result — a successful
+// through the per-OS readers (fontconfig's `fc-list` on Linux, CoreText on
+// macOS, GDI on Windows), optionally narrowed to the platform's fixed-pitch
+// families. Available describes the MECHANISM, not the result — a successful
 // run on a fontless system is Available=true with an empty list; every reader
 // error is {Available: false} plus a Debug log, never a renderer error.
 // See specs/domains/fonts.md.

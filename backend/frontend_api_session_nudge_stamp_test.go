@@ -131,42 +131,42 @@ func routingTestFactory(caller agent.LLMCaller) session.OrchestratorFactory {
 	}
 }
 
-// nudgeSweepDiagCapture swallows the manager's warn/error records into a
-// buffer (printing nothing) so the test output stays clean, and its assert
-// pins exactly what may appear: the harness's db close races the completion
-// epilogue's BEST-EFFORT stale-task sweep (logged-only by design), which can
-// observe "sql: database is closed" when cleanup wins. Any other warning, or
-// more than one record, fails the test.
-type nudgeSweepDiagCapture struct {
+// managerDiagCapture swallows the manager's warn/error records into a buffer
+// (printing nothing) so the test output stays clean, and its assert pins the
+// Shutdown join contract: the harness closes the SQLite handle right after
+// manager.Shutdown returns, and Shutdown joins every task goroutine —
+// INCLUDING a deactivated session's completion epilogue (the persistence
+// check and stale-task sweep are store lookups) — so no manager record may
+// appear at all. Any warning means a goroutine outlived Shutdown and raced
+// the store close (the former "sql: database is closed" race); the invariant
+// is pinned deterministically in backend/session
+// (TestDeactivateSessionTask_KeepsDoneUntilGoroutineExits,
+// TestManager_Shutdown_JoinsDeactivatedTaskGoroutine).
+type managerDiagCapture struct {
 	mu  sync.Mutex
 	rec []string
 }
 
-func (c *nudgeSweepDiagCapture) Enabled(_ context.Context, level slog.Level) bool {
+func (c *managerDiagCapture) Enabled(_ context.Context, level slog.Level) bool {
 	return level >= slog.LevelWarn
 }
 
-func (c *nudgeSweepDiagCapture) Handle(_ context.Context, r slog.Record) error {
+func (c *managerDiagCapture) Handle(_ context.Context, r slog.Record) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.rec = append(c.rec, r.Message)
 	return nil
 }
 
-func (c *nudgeSweepDiagCapture) WithAttrs(attrs []slog.Attr) slog.Handler { return c }
-func (c *nudgeSweepDiagCapture) WithGroup(name string) slog.Handler       { return c }
+func (c *managerDiagCapture) WithAttrs(attrs []slog.Attr) slog.Handler { return c }
+func (c *managerDiagCapture) WithGroup(name string) slog.Handler       { return c }
 
-func (c *nudgeSweepDiagCapture) assertOnlyKnownSweepRace(t *testing.T) {
+func (c *managerDiagCapture) assertNoDiagnostics(t *testing.T) {
 	t.Helper()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, msg := range c.rec {
-		if msg != "stale-task sweep: unfinished lookup failed" {
-			t.Errorf("unexpected manager diagnostic: %q", msg)
-		}
-	}
-	if len(c.rec) > 1 {
-		t.Errorf("stale-task sweep race diagnostic fired %d times, want at most 1", len(c.rec))
+		t.Errorf("unexpected manager diagnostic after Shutdown joined every goroutine: %q", msg)
 	}
 }
 
@@ -237,7 +237,7 @@ func newNudgeStampHarnessWithFactory(t *testing.T, gateFirstCall bool, wrapFacto
 		caller.gate = make(chan struct{})
 	}
 	events := make(chan session.Event, 200)
-	diag := &nudgeSweepDiagCapture{}
+	diag := &managerDiagCapture{}
 	factory := routingTestFactory(caller)
 	if wrapFactory != nil {
 		factory = wrapFactory(factory, caller)
@@ -274,7 +274,7 @@ func newNudgeStampHarnessWithFactory(t *testing.T, gateFirstCall bool, wrapFacto
 		if err := h.dbClose(); err != nil {
 			t.Errorf("close db: %v", err)
 		}
-		diag.assertOnlyKnownSweepRace(t)
+		diag.assertNoDiagnostics(t)
 	})
 	return h
 }

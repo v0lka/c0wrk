@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Superseded by [163](./163-embedded-llm-removed.md)
 
 > **Historical scope (2026-12-06):** The catalog and provider-entry ownership, original fix assignment and upstream resolution in Decision are historical locations. The catalog and provider primitives live in `fl1nt/llm`; neither the provider wire selection nor the runtime metadata behavior is retired by this note. See [Embedded LLM](../domains/embedded-llm.md).
 

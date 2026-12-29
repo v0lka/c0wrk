@@ -31,17 +31,16 @@ type scriptedCaller struct {
 	responses []*llm.ChatResponse
 	errs      []error
 	requests  []llm.ChatRequest
-	// delay, when positive, is slept before every Call. It exists so a
-	// TrackingCaller wrapping this caller measures a strictly positive
-	// wall-clock duration: an instant scripted call can read as exactly 0 on
-	// Windows, whose system clock granularity is coarser than the call takes.
-	// Zero (the default) adds no delay.
-	delay time.Duration
+	// beforeCall, when set, runs before every Call answers. The tracking test
+	// spends the synctest bubble's VIRTUAL clock there (a bubble-local
+	// time.Sleep), so a TrackingCaller wrapping this caller measures a strictly
+	// positive duration with no real latency and no host-clock rounding.
+	beforeCall func()
 }
 
 func (c *scriptedCaller) Call(_ context.Context, req llm.ChatRequest) (*llm.ChatResponse, error) {
-	if c.delay > 0 {
-		time.Sleep(c.delay)
+	if c.beforeCall != nil {
+		c.beforeCall()
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

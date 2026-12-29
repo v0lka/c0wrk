@@ -10,8 +10,10 @@
       Reads the zustand-persist key written by stores/themeStore.ts (shape:
       {"state":{"themeId","themeCss","themeType"},"version":3}). The script is
       external (public/prepaint-theme.js) because the production CSP allows
-      script-src 'self' only — it is still a blocking classic script, so it
-      executes during HTML parse, before the app CSS applies. main.tsx
+      only same-origin classic scripts (`script-src 'self' 'wasm-unsafe-eval'`
+      — the extra keyword admits WASM compilation, never inline or remote
+      script) — it is still a blocking classic script, so it executes during
+      HTML parse, before the app CSS applies. main.tsx
       re-applies the theme from the rehydrated store; both passes are
       idempotent.
     -->

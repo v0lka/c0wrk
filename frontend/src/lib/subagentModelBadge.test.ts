@@ -26,11 +26,11 @@ describe('subagentModelDiffers', () => {
 
   it('reports a difference for identical bare names only when they are not equal', () => {
     expect(subagentModelDiffers('qwen3-27b', 'qwen3-27b')).toBe(false)
-    expect(subagentModelDiffers('qwen3-27b', 'bonsai-2-27b')).toBe(true)
+    expect(subagentModelDiffers('qwen3-27b', 'gemma-4-31b-it')).toBe(true)
   })
 
   it('reports a difference when the bare names differ despite matching prefixes', () => {
-    expect(subagentModelDiffers('openrouter/qwen3-27b', 'openrouter/bonsai-2-27b')).toBe(true)
+    expect(subagentModelDiffers('openrouter/qwen3-27b', 'openrouter/gemma-4-31b-it')).toBe(true)
   })
 
   it('treats an empty session model as different (badge visible)', () => {

@@ -703,7 +703,7 @@ func TestProcessFile_SkipsOversized(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	vecDocs, lexDocs, err := indexer.processFile(bigPath, "", nil)
+	vecDocs, lexDocs, _, err := indexer.processFile(bigPath, "", nil)
 	if err != nil {
 		t.Fatalf("processFile oversized model: unexpected error: %v", err)
 	}
@@ -752,7 +752,7 @@ func TestProcessFile_SanitizesInvalidUTF8(t *testing.T) {
 		t.Fatal("test premise invalid: NUL-free legacy text must pass the binary header check")
 	}
 
-	vecDocs, lexDocs, err := indexer.processFile(path, "", nil)
+	vecDocs, lexDocs, _, err := indexer.processFile(path, "", nil)
 	if err != nil {
 		t.Fatalf("processFile legacy-encoded file: unexpected error: %v", err)
 	}
@@ -844,7 +844,7 @@ func TestProcessFile_SkipsExcessChunks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	vecDocs, lexDocs, err := indexer.processFile(path, "", nil)
+	vecDocs, lexDocs, _, err := indexer.processFile(path, "", nil)
 	if err != nil {
 		t.Fatalf("processFile excess-chunks: unexpected error: %v", err)
 	}
@@ -945,15 +945,6 @@ func linesChunker(_ string, content []byte, _, _ int) ([]ChunkResult, error) {
 		})
 	}
 	return chunks, nil
-}
-
-// slowChunker wraps a ChunkFunc with a per-file delay, giving an in-flight
-// indexing pass a window during which cancellation must take effect.
-func slowChunker(d time.Duration, inner ChunkFunc) ChunkFunc {
-	return func(fp string, content []byte, maxChunkSize, overlap int) ([]ChunkResult, error) {
-		time.Sleep(d)
-		return inner(fp, content, maxChunkSize, overlap)
-	}
 }
 
 // createPrepWorkspace creates a workspace with numFiles files of 13 numbered
@@ -1261,9 +1252,9 @@ func TestIndexIncremental_PrepWorkers_ProduceIdenticalDocumentSet(t *testing.T) 
 }
 
 // TestIndexFull_CancelMidPassReturnsPromptly verifies the acceptance
-// criterion for cancellation: cancelling mid-pass (after the first progress
-// event) must abort promptly with the historical "indexing cancelled" error,
-// and readiness must be restored so WaitReady callers do not hang.
+// criterion for cancellation: cancelling mid-pass must abort promptly with
+// the historical "indexing cancelled" error, and readiness must be restored so
+// WaitReady callers do not hang.
 func TestIndexFull_CancelMidPassReturnsPromptly(t *testing.T) {
 	svc := newPrepTestService(t, "prep-cancel")
 	ws := createPrepWorkspace(t, 10)
@@ -1271,20 +1262,46 @@ func TestIndexFull_CancelMidPassReturnsPromptly(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	// The chunker parks every file it sees until the test has cancelled, so
+	// the pass is provably in flight when the cancellation lands — no
+	// wall-clock delay opens that window.
+	chunkEntered := make(chan struct{}, 1)
+	releaseChunk := make(chan struct{})
+	chunker := func(fp string, content []byte, maxChunkSize, overlap int) ([]ChunkResult, error) {
+		select {
+		case chunkEntered <- struct{}{}:
+		default:
+		}
+		<-releaseChunk
+		return linesChunker(fp, content, maxChunkSize, overlap)
+	}
+
 	indexer := NewIndexer(IndexerConfig{
 		Service:     svc,
-		ChunkFn:     slowChunker(15*time.Millisecond, linesChunker),
+		ChunkFn:     chunker,
 		HashFn:      fakeHashFunc,
 		PrepWorkers: DefaultPrepWorkers,
-		OnProgress: func(_ IndexPhase, state IndexState, filesIndexed, _ int, _ string) {
-			if state == IndexStateIndexing && filesIndexed >= 1 {
-				cancel()
-			}
-		},
 	})
 
 	start := time.Now()
-	err := indexer.IndexFull(ctx, ws)
+	done := make(chan error, 1)
+	go func() { done <- indexer.IndexFull(ctx, ws) }()
+
+	select {
+	case <-chunkEntered:
+	case <-time.After(15 * time.Second):
+		close(releaseChunk)
+		t.Fatal("the indexing pass never reached the chunker")
+	}
+	cancel()
+	close(releaseChunk)
+
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("IndexFull did not return after a mid-pass cancellation")
+	}
 	elapsed := time.Since(start)
 
 	if err == nil {
@@ -1296,8 +1313,9 @@ func TestIndexFull_CancelMidPassReturnsPromptly(t *testing.T) {
 	if !strings.Contains(err.Error(), "indexing cancelled") {
 		t.Errorf("error should keep the historical 'indexing cancelled' wording, got: %v", err)
 	}
-	// "Promptly": bounded well below the full pass duration (10 files ×
-	// 15 ms chunk delay ≈ 150 ms serial, ≈ 75 ms with two workers).
+	// "Promptly": the pass was parked mid-chunk when it was cancelled, so it
+	// must unwind instead of walking the remaining files. The bound is a hang
+	// detector, not a latency measurement.
 	if elapsed > 3*time.Second {
 		t.Errorf("cancellation returned after %v; expected a prompt abort", elapsed)
 	}
@@ -1383,9 +1401,12 @@ func TestIndexFull_PrepWorkersOverlap(t *testing.T) {
 			select {
 			case <-release:
 			case <-time.After(5 * time.Second):
-				// Watchdog: serial execution can never satisfy the barrier.
-				// Unblock so the pass can finish and the test can fail
-				// cleanly instead of hanging.
+				// Watchdog: serial execution can never satisfy the barrier and
+				// would deadlock the pass. Report the hang (t.Error, not
+				// Fatal — this runs on a prep worker) and unblock so the test
+				// fails with a diagnosis instead of hitting the package
+				// timeout.
+				t.Error("chunking did not overlap: both files must be prepared concurrently by 2 prep workers")
 			}
 			return linesChunker(fp, content, maxChunkSize, overlap)
 		},

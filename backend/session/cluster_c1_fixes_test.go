@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -774,50 +775,45 @@ func TestRunSessionCompactionSkipsAutoResumeWhenDeleting(t *testing.T) {
 // one flip to archived.
 // -----------------------------------------------------------------------------
 
-// archiveBarrierStore deterministically interleaves two concurrent
-// ArchiveSession calls: GetUnfinishedTask (called inside the heavy stop block,
-// after the first critical section captured the toggle target) waits until
-// BOTH callers have entered, so both read the same initial Archived value —
-// exactly the interleave the two-section-toggle bug needs.
-type archiveBarrierStore struct {
-	mockTaskStoreForResumable
-	mu      sync.Mutex
-	entered int
-	release chan struct{}
-}
-
-func newArchiveBarrierStore() *archiveBarrierStore {
-	return &archiveBarrierStore{release: make(chan struct{})}
-}
-
-func (s *archiveBarrierStore) GetUnfinishedTask(_ context.Context, _ string) (*TaskRecord, error) {
-	s.mu.Lock()
-	s.entered++
-	if s.entered == 2 {
-		close(s.release)
-	}
-	s.mu.Unlock()
-	select {
-	case <-s.release:
-	case <-time.After(5 * time.Second):
-		// Watchdog (guard-exempt shape): the timeout is a test-premise
-		// failure, not expected behavior — abort loudly instead of
-		// degrading into a confusing late assertion.
-		panic("archive barrier was not reached by the second caller — the interleaving this test pins never happened")
-	}
-	return nil, nil
-}
-
 func TestArchiveSessionConcurrentDuplicatesStayArchived(t *testing.T) {
-	m, _, _ := testManager(t)
+	m, eventChan, store := restoreTestManager(t)
 	info, err := m.CreateSession(testProjectID, testWorkspacePath(t))
 	if err != nil {
 		t.Fatalf("create session: %v", err)
 	}
-	m.mu.RLock()
-	sess := m.sessions[info.ID]
-	m.mu.RUnlock()
-	m.SetTaskStore(newArchiveBarrierStore())
+	drainEvents(eventChan) // session_created
+	// The manager does not persist created rows (the RPC layer does) — seed
+	// the row so the sequential unarchive below can lazily restore the
+	// evicted session from it.
+	seedSession(t, store, info.ID, testProjectID, "Concurrent", false)
+
+	sess, ok := m.GetSession(info.ID)
+	if !ok {
+		t.Fatal("fixture broken: session not in memory")
+	}
+	// Simulate the running task the duplicates interleave on: the archive
+	// teardown cancels it and joins its done channel, and the goroutine
+	// settles only once BOTH duplicate archives have cancelled — so the
+	// second caller is inside the heavy settle block (past the target
+	// capture, before any flip) exactly when the first finishes it: the
+	// interleave the fixed-once target must survive. The goroutine never
+	// resets active/cancel/done; the epilogue cleanup below does.
+	cancelled := make(chan struct{})
+	done := make(chan struct{})
+	var cancels atomic.Int32
+	sess.mu.Lock()
+	sess.active = true
+	sess.cancel = func() {
+		if cancels.Add(1) == 2 {
+			close(cancelled)
+		}
+	}
+	sess.done = done
+	sess.mu.Unlock()
+	go func() {
+		<-cancelled
+		close(done)
+	}()
 
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -831,21 +827,39 @@ func TestArchiveSessionConcurrentDuplicatesStayArchived(t *testing.T) {
 	}
 	wg.Wait()
 
+	// Simulate the task goroutine's epilogue (deactivateSessionTask): reset
+	// active/cancel/done so the manager.Shutdown cleanup does not re-cancel
+	// the already-finished task (which would panic on the closed channel).
 	sess.mu.Lock()
 	archived := sess.Archived
+	sess.active = false
+	sess.cancel = nil
+	sess.done = nil
 	sess.mu.Unlock()
+
 	if !archived {
 		t.Fatal("two concurrent archive calls flipped Archived back to false — manager desynced from the store")
 	}
+	// Archiving is a teardown: the session leaves manager memory.
+	if m.HasSession(info.ID) {
+		t.Fatal("archiving must evict the session from manager memory")
+	}
+	// The surviving state nets exactly ONE flip: the store row is archived.
+	row, err := store.LoadSession(context.Background(), info.ID)
+	if err != nil || row == nil || !row.Archived {
+		t.Fatalf("two concurrent archive calls must net exactly one flip to archived (err=%v row=%+v)", err, row)
+	}
 
-	// Sequential toggles keep their normal toggle semantics.
+	// Sequential toggles keep their normal toggle semantics: unarchive is the
+	// flag flip, lazily restoring the evicted session from the row.
 	if err := m.ArchiveSession(info.ID); err != nil {
 		t.Fatalf("unarchive: %v", err)
 	}
-	sess.mu.Lock()
-	archived = sess.Archived
-	sess.mu.Unlock()
-	if archived {
+	restored, ok := m.GetSession(info.ID)
+	if !ok {
+		t.Fatal("unarchive must lazily restore the session")
+	}
+	if restored.Archived {
 		t.Fatal("sequential archive did not toggle")
 	}
 }
@@ -1070,7 +1084,6 @@ var (
 	_ SessionStore = (*deadlineCaptureSessionStore)(nil)
 	_ TaskStore    = (*deadlineCaptureTaskStore)(nil)
 	_ TaskStore    = (*countingCancelStore)(nil)
-	_ TaskStore    = (*archiveBarrierStore)(nil)
 )
 
 // signalWithin reports whether the channel fires within d (bounded negative

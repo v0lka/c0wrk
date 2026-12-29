@@ -423,7 +423,7 @@ func TestGenerateAnswerPresentation_ManualTrigger(t *testing.T) {
 
 // TestGenerateAnswerPresentation_DisabledRefuses pins the fail-fast gate:
 // with the effective gate off (either switch), the RPC refuses BEFORE any
-// embedded warm-up or answer lookup; with no manager wired the RPC reports
+// answer lookup or generation call; with no manager wired the RPC reports
 // the missing wiring.
 func TestGenerateAnswerPresentation_DisabledRefuses(t *testing.T) {
 	h := newAnswerPresentAPIHarness(t)

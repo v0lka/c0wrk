@@ -29,6 +29,12 @@ const tool = (id: string, name = 'bash'): DisplayItem =>
   ({ kind: 'tool', id, toolName: name, args: 'ls', status: 'success' })
 const thought = (id: string, content: string): DisplayItem =>
   ({ kind: 'thought', id, stepNum: 1, content })
+const goalPhase = (id: string, phase: string, turn: number, attempt?: number): DisplayItem =>
+  ({
+    kind: 'goal_phase',
+    message: { ...message(id, 'goal_phase', ''), metadata: { kind: 'goal_phase', phase, turn, attempt } },
+    phase: phase as Extract<DisplayItem, { kind: 'goal_phase' }>['phase'], turn, attempt,
+  })
 
 // Turn 1 is a settled conversation turn; turn 2 carries work between the
 // user message and its answer.
@@ -254,6 +260,82 @@ describe('ChatMessageRenderer sticky user turns', () => {
     panel = turn.querySelector('[data-bookmark-id="goal-suggestion-1"]')
     expect(panel).not.toBeNull()
     expect(block.contains(panel!)).toBe(false)
+  })
+
+  it('pins the goal timeline outside the work blocks — the met verdict card survives the collapsed block (ADR-161 D5/D6)', () => {
+    // A complete met run: derivation marker → generator work → claim /
+    // verification markers → the verifier's own block → the met verdict card
+    // → the answer. The turn is settled, so both work blocks are collapsed:
+    // the card and every marker must still be visible, in stream order,
+    // as siblings of the collapsibles — never unmounted with their content.
+    const shape = (): DisplayItem[] => [
+      { kind: 'user', message: message('user-1', 'user', 'Ship it') },
+      goalPhase('goal-phase-1-derivation_started-0', 'derivation_started', 0),
+      thought('th-1', 'secret in-block thinking'),
+      goalPhase('goal-phase-1-turn_started-1', 'turn_started', 1),
+      tool('tool-1'),
+      goalPhase('goal-phase-1-claim_submitted-1-1', 'claim_submitted', 1, 1),
+      goalPhase('goal-phase-1-verification_started-1-1', 'verification_started', 1, 1),
+      {
+        kind: 'subagent', id: 'subagent-goal_verification', stepId: 'goal_verification',
+        title: 'Goal verification — independent verifier', status: 'completed', children: [],
+      },
+      {
+        kind: 'goal_verdict',
+        message: message('goal-verdict-1-1', 'goal_verdict', 'The independent verifier confirmed attempt 1: all green.'),
+        verdict: 'met', attempt: 1, reason: 'all green',
+      },
+      assistant('assistant-1', 'Done.'),
+    ]
+    const container = renderRenderer({ items: shape() })
+    const turn = turnRoots(container)[0]!
+    const blocks = turn.querySelectorAll('[data-chevron-reveal-id^="turn-work:"]')
+    // Work before turn_started, then work before the claim → two blocks,
+    // both collapsed (committed history).
+    expect(blocks).toHaveLength(2)
+    for (const block of blocks) {
+      expect(block.querySelector('[data-slot="collapsible-content"]')?.getAttribute('data-state')).toBe('closed')
+    }
+    // Collapsed: the thought's body is unmounted with the block content — only
+    // the block header's one-line work preview ("Work steps (1) — …") names it.
+    for (const block of blocks) {
+      expect(block.querySelector('[data-slot="collapsible-content"]')?.textContent ?? '').not.toContain('secret in-block thinking')
+    }
+    // …while the whole timeline reads OUTSIDE the blocks, in stream order.
+    // (The verifier block keeps the standard SubAgentBlock header —
+    // "Delegated: goal_verification", its launch description as the tooltip —
+    // the ADR-161 contract is the pinned block SHAPE, not a custom header.)
+    const text = turn.textContent ?? ''
+    let cursor = -1
+    for (const needle of [
+      'Deriving the goal',
+      'Turn 1 started',
+      'Claim submitted — attempt 1',
+      'Verification started — attempt 1',
+      'Delegated: goal_verification',
+      'Verifier verdict',
+      'Met',
+      'attempt 1',
+      'all green',
+      'Done.',
+    ]) {
+      // Search AFTER the previous needle ("attempt 1" also names the claim
+      // marker's ordinal — the verdict's own must come after its header).
+      const idx = text.indexOf(needle, cursor + 1)
+      expect(idx, `expected "${needle}" in stream order`).toBeGreaterThan(cursor)
+      cursor = idx
+    }
+    // The card and every marker are siblings of the collapsibles, never children.
+    const card = turn.querySelector('[data-bookmark-id="goal-verdict-1-1"]')
+    expect(card).not.toBeNull()
+    const markers = turn.querySelectorAll('[data-goal-phase]')
+    expect(Array.from(markers, (m) => m.getAttribute('data-goal-phase'))).toEqual([
+      'derivation_started', 'turn_started', 'claim_submitted', 'verification_started',
+    ])
+    for (const block of blocks) {
+      expect(block.contains(card!)).toBe(false)
+      for (const marker of markers) expect(block.contains(marker)).toBe(false)
+    }
   })
 
   it('commits the live turn in place: stream swaps from slot to outside rows when the task ends', () => {

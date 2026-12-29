@@ -74,17 +74,21 @@ func (s *SQLiteSessionStore) migrateSharedManagedWorktrees() error {
 	return nil
 }
 
-// Counts the session rows bound to the managed tree, excluding
+// Counts the LIVE session rows bound to the managed tree, excluding
 // excludeSessionID — the release protocol's last-owner check. Deliberately
-// NOT project-scoped (tree names are globally unique); archived rows count.
-// See specs/domains/session-worktrees.md (§ Release). The non-empty guard
-// skips CHAT rows: json_extract on the empty default raises "malformed
-// JSON" and would wedge every deletion.
+// NOT project-scoped (tree names are globally unique); archived rows do NOT
+// count: an archived row holds no tree claim (ADR-169 D2 — archiving drops
+// the claim, so the last live owner's archive or deletion releases the tree;
+// the archived row unarchives through the pinned-branch restore). The
+// non-empty guard skips CHAT rows: json_extract on the empty default raises
+// "malformed JSON" and would wedge every deletion.
+// See specs/domains/session-worktrees.md (§ Release).
 func (s *SQLiteSessionStore) CountManagedWorktreeSessions(ctx context.Context, worktreeName, excludeSessionID string) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM sessions
 		WHERE id <> ?
+		  AND archived = 0
 		  AND workspace_binding <> ''
 		  AND json_extract(workspace_binding, '$.kind') = 'managed_worktree'
 		  AND json_extract(workspace_binding, '$.worktree_name') = ?`,

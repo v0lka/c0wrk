@@ -136,6 +136,16 @@ func (a *TaskStoreAdapter) PersistMCPMentions(ctx context.Context, taskID string
 	return a.store.SaveMCPMentions(ctx, taskID, names)
 }
 
+// PersistAgentMentions replaces the task's requested subagents.
+func (a *TaskStoreAdapter) PersistAgentMentions(ctx context.Context, taskID string, names []string) error {
+	return a.store.SaveAgentMentions(ctx, taskID, names)
+}
+
+// LoadAgentMentions restores the task's requested subagents.
+func (a *TaskStoreAdapter) LoadAgentMentions(ctx context.Context, taskID string) ([]string, error) {
+	return a.store.LoadAgentMentions(ctx, taskID)
+}
+
 // LoadMCPMentions restores durable task intent without a cache fallback.
 func (a *TaskStoreAdapter) LoadMCPMentions(ctx context.Context, taskID string) ([]string, error) {
 	return a.store.LoadMCPMentions(ctx, taskID)

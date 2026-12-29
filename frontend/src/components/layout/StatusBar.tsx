@@ -12,7 +12,7 @@ import { ContextFillStatus } from "./ContextFillStatus";
 import { CompactContextButton } from "./CompactContextButton";
 import { GoalStatusIndicator } from "./GoalStatusIndicator";
 import { ProcessMemoryStatus } from "./ProcessMemoryStatus";
-import { EmbeddedModelStatus } from "./EmbeddedModelStatus";
+import { LegacyArchiveCleanupBadge } from "./LegacyArchiveCleanupBadge";
 import { useIndexingSettings } from "@/hooks/useIndexingSettings";
 
 function Sep() {
@@ -69,6 +69,12 @@ export function StatusBar() {
       {/* Goal status badge with Pause/Resume/Clear (only when goal active/paused) */}
       <GoalStatusIndicator />
 
+      {/* Legacy archive cleanup attention (only after a failed cleanup run):
+          the status bar is width-independent, so the cue is never hidden by
+          a narrow sidebar. The badge owns its leading separator and renders
+          nothing at all while no attention stands. */}
+      <LegacyArchiveCleanupBadge />
+
       {/* Spacer */}
       <div className="flex-1" />
 
@@ -90,12 +96,6 @@ export function StatusBar() {
           <IndexingStatus />
         </>
       )}
-
-      {/* Embedded local model (download progress / weight load / residency).
-          Process-wide like the memory indicator, so it is NOT gated on
-          isNoProject. The component owns its leading separator and renders
-          nothing at all — separator included — unless it has something to say. */}
-      <EmbeddedModelStatus />
 
       {/* Live process memory (RSS) — always visible including
           No Project mode (memory usage is process-wide, not per-project).

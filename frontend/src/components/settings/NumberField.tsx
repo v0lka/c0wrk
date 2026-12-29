@@ -2,9 +2,8 @@
 //
 // Extracted from ModelProfilesControls because it outgrew that module's
 // concern: it is now a cross-feature primitive (Model Profiles' loop-hardening
-// and context knobs, and every embedded-LLM tuning knob) with a commit contract
-// of its own, and the two embedded tuning suites treat its blur semantics as
-// the executable specification of "an interaction a real user produces".
+// and context knobs, and the per-model config dialog's context and output
+// fields) with a commit contract of its own.
 
 import { useRef, useState } from 'react'
 import { Input } from '@/components/ui/input'
@@ -17,13 +16,12 @@ import { Input } from '@/components/ui/input'
  *
  * A commit runs on an EDIT, never on a bare focus loss: the field tracks
  * whether its text changed since it gained focus and calls `onChange` only
- * then. That is load-bearing wherever `value` is a rendered FALLBACK rather
- * than a stored one — the embedded-LLM tuning knobs, whose unset state means
- * "the planner decides" — because committing on a plain blur would pin the
- * fallback as an override nobody chose (`cache_ram_mib: 0` DISABLES the prompt
- * cache, `-ngl 0` is an all-CPU launch shape). An edit-dirty flag, not a
- * `parsed !== value` comparison, keeps both properties true: a value the user
- * deliberately typed still commits when it happens to equal the fallback.
+ * then. That spares a click-through from producing a save, and it is
+ * load-bearing wherever `value` is a rendered FALLBACK rather than a stored
+ * one — committing on a plain blur would pin the fallback as an override
+ * nobody chose. An edit-dirty flag, not a `parsed !== value` comparison,
+ * keeps both properties true: a value the user deliberately typed still
+ * commits when it happens to equal the fallback.
  *
  * An EMPTIED field is "no value", never zero: `ToNumber('')` is +0, so an empty
  * draft would otherwise pass `Number.isFinite` and a `min` of 0 and commit a 0

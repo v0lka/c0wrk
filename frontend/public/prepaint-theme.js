@@ -1,7 +1,9 @@
 /*
  * Pre-paint theme apply — the v3 replacement for the old inline script.
- * External (not inline) because the production CSP allows script-src 'self'
- * only; it is still a blocking classic script loaded before the app bundle,
+ * External (not inline) because the production CSP allows only same-origin
+ * classic scripts (`script-src 'self' 'wasm-unsafe-eval'` — the extra
+ * keyword admits WASM compilation, never inline or remote script); it is
+ * still a blocking classic script loaded before the app bundle,
  * so it runs during HTML parse, before first paint.
  *
  * Reads the zustand-persist key written by stores/themeStore.ts. Supported

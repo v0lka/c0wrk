@@ -276,7 +276,13 @@ type CorpusManifest struct {
 	IgnoreFP    string            `json:"ignore_fp"`
 	Collection  string            `json:"collection"`
 	Files       map[string]string `json:"files"`
-	CreatedAt   string            `json:"created_at"`
+	// DeltaFrom names the base snapshot a DELTA build carried rows from
+	// (ADR-166); absent for a full build. A delta's chromem collection is
+	// deliberately incomplete (changed files only) and is stripped after
+	// publication, so a manifest carrying delta_from records provenance,
+	// never a servable v1 leg.
+	DeltaFrom string `json:"delta_from,omitempty"`
+	CreatedAt string `json:"created_at"`
 }
 
 // compatible reports whether the manifest may be read under the given
@@ -1127,10 +1133,15 @@ func legacySidecarHashMap(storageRoot, branch string) (map[string]string, bool) 
 }
 
 // hashColumn maps sidecar entries to their hash field, keeping only
-// well-formed values.
+// well-formed values of INDEXED files — a skipped entry (see skipMarkerPrefix)
+// records examined bytes, never a corpus occurrence, so it never enters the
+// published manifest's file set.
 func hashColumn(entries map[string]string) (map[string]string, bool) {
 	out := make(map[string]string, len(entries))
 	for k, v := range entries {
+		if entrySkipped(v) {
+			continue
+		}
 		if h := fileHashEntryHash(v); h != "" {
 			out[k] = h
 		}
@@ -1151,20 +1162,24 @@ func hashColumn(entries map[string]string) (map[string]string, bool) {
 // corpus is never touched — other roots (other worktrees, the checkout)
 // may still view it; the next sweep reclaims it only when no live marker
 // reaches it. Best-effort by design (the caller usually runs it after the
-// tree itself is gone); returns the first removal error encountered.
-func DeleteRootOverlay(storageRoot, workspaceRoot string) error {
+// tree itself is gone); returns the regular-file bytes it removed and the
+// first removal error encountered — bytes whose removal succeeded before
+// the error are still reported, a failed removal counts nothing (the
+// caller logs what it freed).
+func DeleteRootOverlay(storageRoot, workspaceRoot string) (freed int64, firstErr error) {
 	key := overlayRootKey(workspaceRoot)
 	publications := lockOverlayPublications(storageRoot)
 	defer publications.unlockAndUnpin()
 	delete(publications.live, key)
-	var firstErr error
 	for _, victim := range []string{
 		branchRootPath(storageRoot, key),
 		lexicalIndexPath(storageRoot, key),
 		fileHashesPathFor(storageRoot, key),
 		contentlessMarkerPathFor(storageRoot, key),
 	} {
-		if err := os.RemoveAll(victim); err != nil && firstErr == nil {
+		removed, err := removeTreeAccounting(victim)
+		freed += removed
+		if err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
@@ -1172,17 +1187,45 @@ func DeleteRootOverlay(storageRoot, workspaceRoot string) error {
 	// their whole generation (removeSupersededGenerations); only the
 	// CURRENT generation's per-root state dir is this call's to remove.
 	if genDir, _, ok := readCurrentGeneration(storageRoot); ok {
-		if err := os.RemoveAll(rootStateDir(genDir, key)); err != nil && firstErr == nil {
+		removed, err := removeTreeAccounting(rootStateDir(genDir, key))
+		freed += removed
+		if err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
 	if firstErr == nil {
 		delete(publications.pending, key)
 	}
-	if err := removeRootRef(storageRoot, key); err != nil && firstErr == nil {
-		firstErr = err
+	// The ownership marker is one file: measure it before the detach.
+	refBytes := fileBytes(rootRefPath(storageRoot, key))
+	if err := removeRootRef(storageRoot, key); err != nil {
+		if firstErr == nil {
+			firstErr = err
+		}
+	} else {
+		freed += refBytes
 	}
-	return firstErr
+	return freed, firstErr
+}
+
+// removeTreeAccounting measures a victim tree's regular-file bytes and
+// removes it, returning the bytes only when the removal succeeded.
+func removeTreeAccounting(victim string) (int64, error) {
+	bytes, _ := treeSize(victim)
+	if err := os.RemoveAll(victim); err != nil {
+		return 0, err
+	}
+	return bytes, nil
+}
+
+// fileBytes reports a regular file's size; anything else (a directory, a
+// missing path, an unreadable one) is zero bytes.
+func fileBytes(path string) int64 {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return 0
+	}
+	return info.Size()
 }
 
 // quarantineVictimsInGeneration lists the artifacts ONE scope owns. chunks/ and
@@ -1304,6 +1347,22 @@ type CorpusRegistry struct {
 	// (store_gc.go §5); 0 disables snapshot eviction under pressure.
 	diskBudget atomic.Int64
 
+	// buildSlot is the process-wide corpus-build slot (ADR-164): a
+	// buffered channel of capacity one that every EnsureCorpus build
+	// callback holds while it runs, so two roots (or two projects) that
+	// both need a cold corpus build run their full passes strictly one
+	// after the other instead of competing for the single ONNX inference
+	// thread, the prep workers and the disk. The slot is acquired ONLY from
+	// the EnsureCorpus build callback, which runs with no registry lock
+	// held; registry locks re-taken under it (cs.mu in the damaged-store
+	// removal and the publication check, the ADR-166 delta path's
+	// non-blocking base-lease attempt) are leaf re-acquisitions, and
+	// nothing waits on the slot while holding any of them, so the lock
+	// order (VectorRoots.mu → Manager.mu → Service.mu → lease mutex) is
+	// unchanged (ADR-164 D1). Waiting is ctx-bounded — a cancelled attach leaves the
+	// queue without touching the store. Built by NewCorpusRegistry.
+	buildSlot chan struct{}
+
 	// freeOSMemory is the instance-local memory-free seam resolved at
 	// construction (mirrors Service.freeOSMemory); residency evictions
 	// schedule it asynchronously so the freed RAM is returned to the OS
@@ -1324,6 +1383,7 @@ func NewCorpusRegistry(logger *slog.Logger) *CorpusRegistry {
 		stores:       make(map[string]*corpusStore),
 		logger:       logger,
 		freeOSMemory: debug.FreeOSMemory,
+		buildSlot:    make(chan struct{}, 1),
 	}
 }
 
@@ -1424,13 +1484,63 @@ func (r *CorpusRegistry) QuarantineStoreView(ctx context.Context, storageRoot, s
 	}
 }
 
+// acquireBuildSlot takes the process-wide corpus-build slot (ADR-164),
+// waiting for the in-flight build to finish or for ctx to end. A cancelled
+// wait touches nothing: the store stays exactly as the caller found it and
+// the lease EnsureCorpus holds is settled by its ordinary error path.
+func (r *CorpusRegistry) acquireBuildSlot(ctx context.Context) error {
+	select {
+	case r.buildSlot <- struct{}{}:
+		return nil
+	default:
+	}
+	// The contended path alone logs: a free slot is the common case and
+	// says nothing, while a queued build explains a slow attach.
+	r.logger.Debug("vector corpus: waiting for the process corpus-build slot (another corpus build is in flight)")
+	select {
+	case r.buildSlot <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("waiting for the corpus build slot: %w", ctx.Err())
+	}
+}
+
+// releaseBuildSlot returns the process-wide corpus-build slot. Paired with
+// acquireBuildSlot on EVERY exit of the build callback — success, failure
+// and cancellation alike — so a settled build never wedges the next one
+// behind it.
+func (r *CorpusRegistry) releaseBuildSlot() {
+	<-r.buildSlot
+}
+
+// BuildSlotBusy reports whether the process-wide corpus-build slot is held
+// right now. An advisory, NON-binding probe for BACKGROUND work admission:
+// the registry's deferred focus build (backend/vector_roots.go) declines to
+// start while another root's cold corpus build is in flight and re-arms
+// instead of queueing a build nobody asked for behind it. The slot may
+// change hands right after the read, and a builder that does proceed still
+// takes acquireBuildSlot exactly like any other — the probe only decides
+// whether to begin, never whether the build runs.
+func (r *CorpusRegistry) BuildSlotBusy() bool {
+	if r == nil {
+		return false
+	}
+	return len(r.buildSlot) > 0
+}
+
 // EnsureCorpus drives one snapshot's corpus to a published state under
 // single-flight (ADR-104 §4: root managers SUBMIT work; at most one writer
 // ever touches the store): the first attacher runs build (the caller's
 // full-pass callback) under the lease; concurrent attachers wait bounded for
-// its outcome, then open the published corpus or fail closed. The migration
-// step promotes a compatible legacy branch store by rename before falling
-// back to a build. Returns the error of the ensuring caller only.
+// its outcome, then open the published corpus or fail closed. The build
+// callback additionally runs under the process-wide corpus-build slot
+// (ADR-164): one build per process at a time, so concurrent cold builds of
+// DIFFERENT snapshots (two worktrees at two commits, two projects) queue
+// instead of competing for the embedder — the queue is ctx-bounded and the
+// per-key lease is already held, so this key's own attachers keep waiting on
+// it exactly as before. The migration step promotes a compatible legacy
+// branch store by rename before falling back to a build. Returns the error
+// of the ensuring caller only.
 func (r *CorpusRegistry) EnsureCorpus(ctx context.Context, storageRoot, key, legacyBranch, embeddingFP string, dims int, build func() error, onMigrate func()) error {
 	if r == nil || key == "" {
 		return errors.New("corpus registry not wired")
@@ -1463,6 +1573,16 @@ func (r *CorpusRegistry) EnsureCorpus(ctx context.Context, storageRoot, key, leg
 		}
 	}
 	buildErr := func() error {
+		// One corpus build per process (ADR-164): the slot is taken first
+		// and released on every exit below, so the promote-or-build work
+		// never overlaps another snapshot's build and a failed or
+		// cancelled build leaves the slot free for the next attacher. The
+		// slot is acquired with no registry lock held; any lock re-taken
+		// below it must stay a leaf re-acquisition (ADR-164 D1).
+		if err := r.acquireBuildSlot(ctx); err != nil {
+			return err
+		}
+		defer r.releaseBuildSlot()
 		if err := cs.finishDamagedRemoval(key); err != nil {
 			return err
 		}

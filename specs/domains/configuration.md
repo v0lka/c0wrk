@@ -6,12 +6,13 @@ Owns the application's single operator-authored YAML document — `~/.c0wrk/conf
 
 ## Key Files
 
-- `backend/config/config.go` — the `Config` tree (all top-level sections), `Load`/`LoadWithResult`/`Save`, `ExpandEnvVars`, the fail-closed `validate` funnel plus the section validators the save path and the load path share (`ValidateVectorIndexExcludePatterns`, `ValidateProviderTimeoutClass`, `ValidateSilentMode`, `ValidateSearchBaseURL`, …), provider/default-model resolution (`ResolveDefaultModelProvider`), and the embedded-provider reconciliation `SyncEmbeddedLLMProvider`
+- `backend/config/config.go` — the `Config` tree (all top-level sections), `Load`/`LoadWithResult`/`Save`, `ExpandEnvVars`, the fail-closed `validate` funnel plus the section validators the save path and the load path share (`ValidateVectorIndexExcludePatterns`, `ValidateProviderTimeoutClass`, `ValidateSilentMode`, `ValidateSearchBaseURL`, `ValidateProviderInstanceNames`, …), provider/default-model resolution (`ResolveDefaultModelProvider`)
 - `backend/config/resolve.go` — `ResolveAndLoad`, the startup entry: agent-directory creation, missing-file bootstrap (`CreateDefault`), parse/validation failure policy, and model-profile catalog warnings
 - `backend/config/defaults.go` — `ApplyDefaults`, the zero-value seeder for every section
 - `backend/config/paths.go` — the single source of truth for every fixed `~/.c0wrk` path (`AgentDir`, `ConfigPath`, `DatabasePath`, `LogsDir`, `ProjectsDir`, `ToolsDir`, `UpdateStagingDir`, `UpdateStatePath`, `SingleInstanceLockPath`, `WindowStatePath`, `WebviewStatePath`, `DialogStatePath`, `ModelProfilesPath`, …) and the managed-worktree path family
 - `backend/config/shell_env.go` — `LoadShellEnvironment`, the macOS login-shell environment recovery that runs before any other startup init
 - `backend/config/blacklist_migration.go` — the one-time `security.groups.<group>.blacklist` → `blocklist` migration (legacy default list recognized and dropped, a customized list carried over)
+- `backend/config/providers_migration.go` — the legacy-provider-singleton migration ([ADR-171](../decisions/171-typed-named-provider-instances.md), [llm-providers.md](llm-providers.md)): `LLMConfig.UnmarshalYAML` detects the retired flat `{api_key, models, auth, output_token_reserve, auto_retry_seconds}` record at the raw YAML level and wraps it into the map shape under the section's own name; `migrateLegacyProviders` decides each rewritten record — a configured one (an `api_key`, a non-empty `models`, or `auth.mode: oauth`) keeps its same-named typed instance with the ordinary migration warning, while a never-configured one materializes no instance and is dropped (silent when pristine; one warning naming its non-default knobs — `output_token_reserve`, `auto_retry_seconds`, kimi `region` ≠ `global` — otherwise) — and the drop precedes the reconciliation so a compatible entry named like the dropped family is not shadowed; then it reconciles the names a kept instance now owns — a same-named compatible record is shadowed (kept in YAML, out of every enumeration), a dangling `default_model` re-points fail-soft, a `default_model` / `service_models` pin naming a shadowed provider that still resolves is kept with an attention-needed advisory; `ProviderShadowingWarnings` is the shared live-conflict reporter
 - `backend/config/mcp_mode.go` — the shared capability-mode enum (`ValidMCPServerMode`/`NormalizeMCPServerMode`), the legacy `mcp.servers.<name>.mode` fold into `capabilities.mcp`, and the strict `ValidateCapabilities` save gate
 - `backend/config/mcp_timeout.go`, `session_artifacts.go`, `service_models.go`, `shell_exec.go`, `web_access.go`, `web_access_cert.go`, `model_profiles.go`, `model_profiles_store.go`, `sdd_store.go` (`SDDPath`/`ProjectSDDPath`), `search.go`, `deref.go`, `modelid.go` — per-section structs, load normalization, and save gates (each domain spec owns the semantics; this file group owns the config-layer enforcement)
 - `backend/configadapter.go` — the single `config.Config → core.BuilderConfig` conversion (including the `ExpandEnvVars` seam)
@@ -26,7 +27,6 @@ Owns the application's single operator-authored YAML document — `~/.c0wrk/conf
 type Config struct {
     LogLevel          string                    `yaml:"log_level"`
     LLM               LLMConfig                 `yaml:"llm"`
-    EmbeddedLLM       EmbeddedLLMConfig         `yaml:"embedded_llm"`
     MCP               MCPConfig                 `yaml:"mcp"`
     Capabilities      CapabilitiesConfig        `yaml:"capabilities,omitempty"`
     Router            RouterConfig              `yaml:"router"`
@@ -56,6 +56,7 @@ type Config struct {
     E2S               E2SConfig                 `yaml:"e2s"`
     Experimental      ExperimentalConfig        `yaml:"experimental"`
     Updates           UpdatesConfig             `yaml:"updates"`
+    Desktop           DesktopConfig             `yaml:"desktop,omitempty"`
     WebAccess         WebAccessConfig           `yaml:"web_access"`
     SessionArtifacts  SessionArtifactsConfig    `yaml:"session_artifacts"`
 }
@@ -109,6 +110,8 @@ mutation (a settings RPC)
     → emit config:updated  → frontend re-reads GetConfig
 ```
 
+The generic sketch above is the common shape; the LLM save family (`UpdateLLMConfig`) legitimately deviates: its per-instance subscription cascades and Kimi region rebinds run between the commit and the persist in windows with `configMu` dropped (`saveMu` stays held), both atomic snapshots publish under `configMu` BEFORE the persist (restored state republished on rollback), `config:updated` emits before the post-save warning-channel/judge/router rebuilds, and a cascade/rebind failure restores memory AND re-persists the restored config under `configMu` (a window writer can have flushed the candidate — the on-disk guarantee is that a failed save leaves the previous state in `config.yaml`). See `specs/domains/llm-providers.md` §Config Save Discipline.
+
 ## Load Pipeline
 
 `LoadWithResult` runs a fixed, order-sensitive sequence. Stages before `validate` are **fail-soft**: a malformed value is replaced with the documented safe value and reported in `LoadErrors`. `validate` is **fail-closed**.
@@ -119,15 +122,16 @@ mutation (a settings RPC)
 | 2 | `migrateLegacyGroupBlacklists` | migration | a still-default legacy list is dropped; a customized one becomes `blocklist` |
 | 3 | `migrateLegacyAutonomyMode` | migration (warn) | the pre-enum `smart_approve` / `silent_mode.enabled` booleans fold into `security.autonomy_mode` (silent wins); an unknown enum value falls back to `standard` |
 | 4 | `ApplyDefaults` | fail-soft | zero-value fields are seeded; pointer knobs and nil slices keep their documented meaning |
-| 5 | `SyncEmbeddedLLMProvider` | derived state | `llm.openai_compatible.embedded` is regenerated from `embedded_llm.installed` (generated, never operator-edited) |
-| 6 | `normalizeShellExec` | fail-soft (warn + reset) | an invalid launch-shape override resets to the built-in shape |
-| 7 | `normalizeWebAccess` | fail-soft (warn + reset) | an invalid enabled section is disabled; a valid non-loopback bind stays enabled with an exposure warning |
-| 8 | `normalizeMCPTimeouts` | fail-soft (warn, value left) | an unparseable per-server duration is warned here and resolved at build time |
-| 9 | `migrateLegacyMCPServerModes` | migration (fail-soft) | `mcp.servers.<name>.mode` folds into `capabilities.mcp.<name>` for both contexts and is erased |
-| 10 | `normalizeCapabilities` | fail-soft (warn + reset) | an unrecognized `chat_mode`/`code_mode` becomes `auto`; stale `capabilities.mcp` names and both-empty entries are dropped |
-| 11 | `normalizeSessionArtifacts` | fail-soft (warn + reset) | an unknown codec or out-of-range zstd window resets to the default |
-| 12 | `normalizeServiceModels` | fail-soft (warn + drop) | an unknown service key or non-composite value is dropped in place |
-| 13 | `validate` | **fail-closed** | the load returns the parsed config plus an error; `ResolveAndLoad` keeps that config so operator settings are never reset |
+| 5 | `migrateLegacyProviders` | migration (warn + rewrite + drop) | the retired singleton provider records (`api_key`/`models` directly under `anthropic`/`chatgpt`/`kimi`) have already been wrapped into the map shape under the section's own name at decode ([ADR-171](../decisions/171-typed-named-provider-instances.md)); a configured record (an `api_key`, a non-empty `models`, or `auth.mode: oauth` — read post-`ApplyDefaults`, so the seeded auth defaults keep a pristine record distinct from a signed-in one) keeps its same-named typed instance with the ordinary migration warning, while a never-configured one materializes no instance and is dropped — silent when pristine, one warning naming its non-default knobs (`output_token_reserve`, `auto_retry_seconds`, kimi `region` ≠ `global`) otherwise — and the drop precedes the reconciliation, so a compatible record named like the dropped family is not shadowed; for kept instances, canonical order anthropic → chatgpt → kimi, a compatible record whose name a typed instance claims is shadowed — kept in the YAML, out of every provider enumeration — with one warning per shadowed record; a `default_model` left dangling by the shadowing re-points fail-soft to the first enabled composite model, and a `default_model` / `service_models` pin naming a shadowed name that still resolves is kept with an attention-needed advisory (recomputed into the post-save banner); one-shot — the rewrite happens at decode, so the first save persists the map form (without dropped records) and a reload never warns |
+| 6 | `migrateLegacyEmbeddedLLM` | migration (warn + drop) | the retired local-model subsystem's residues are removed in place, behind the legacy section (decoded through the yaml-only `LegacyEmbeddedLLM` mirror) as the sole provenance signal: the section, the generated `openai_compatible.embedded` record (whatever its model list — the generator could never write a record without the section) and its bare `llm.models."Bonsai 2 27B"` override are dropped; without the section a provider under that key is the operator's own and stays, override and pins included. A `default_model` / `service_models` pin naming the provider is cleared only when no `embedded` record remains — the default falls back to the first provider with an enabled model, or stays empty when none is left (named by the warning, refused by `validate`) |
+| 7 | `normalizeShellExec` | fail-soft (warn + reset) | an invalid launch-shape override resets to the built-in shape |
+| 8 | `normalizeWebAccess` | fail-soft (warn + reset) | an invalid enabled section is disabled; a valid non-loopback bind stays enabled with an exposure warning |
+| 9 | `normalizeMCPTimeouts` | fail-soft (warn, value left) | an unparseable per-server duration is warned here and resolved at build time |
+| 10 | `migrateLegacyMCPServerModes` | migration (fail-soft) | `mcp.servers.<name>.mode` folds into `capabilities.mcp.<name>` for both contexts and is erased |
+| 11 | `normalizeCapabilities` | fail-soft (warn + reset) | an unrecognized `chat_mode`/`code_mode` becomes `auto`; stale `capabilities.mcp` names and both-empty entries are dropped |
+| 12 | `normalizeSessionArtifacts` | fail-soft (warn + reset) | an unknown codec or out-of-range zstd window resets to the default |
+| 13 | `normalizeServiceModels` | fail-soft (warn + drop) | an unknown service key or non-composite value is dropped in place |
+| 14 | `validate` | **fail-closed** | the load returns the parsed config plus an error; `ResolveAndLoad` keeps that config so operator settings are never reset |
 
 Warnings are appended in stage order, so `config_errors` is deterministic.
 
@@ -162,7 +166,6 @@ The document's own surface, by top-level section. Each section's parameters and 
 | `log_level` | process log level (`INFO` default) |
 | `llm`, `timeouts` | [llm-providers.md](llm-providers.md) |
 | `search` | [tool-system/builtins.md](tool-system/builtins.md) (web search providers) |
-| `embedded_llm` | [embedded-llm.md](embedded-llm.md) (app-written install state; only `engine`, `auto_unload`, `tuning` are operator-owned) |
 | `mcp`, `capabilities`, `skills`, `agents`, `commands` | [capabilities.md](capabilities.md), [tool-system/mcp-gateway.md](tool-system/mcp-gateway.md), [commands.md](commands.md) |
 | `router`, `executor`, `orchestration`, `goal_loop`, `prompt_suggestions` | [orchestration/](orchestration/README.md), [memory/compaction.md](memory/compaction.md), [goal-mode.md](goal-mode.md), [prompt-suggestions.md](prompt-suggestions.md) |
 | `answer_presentation` | [answer-presentation.md](answer-presentation.md) (manual-only Format presenter: own gate, default off, resolved behind `experimental.enabled`) |

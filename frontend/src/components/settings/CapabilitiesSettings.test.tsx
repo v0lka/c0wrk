@@ -241,7 +241,7 @@ describe('CapabilitiesSettings', () => {
 describe('CapabilitiesSettings settings search', () => {
   // The modal's provider flags: no capabilities unit is gated, so the plain
   // values keep the corpus fully available.
-  const FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: false }
+  const FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, webviewGpuAvailable: false, modelProfilesEnabled: false }
 
   /** Render the tab inside the settings search provider, as the modal does. */
   async function renderInSearch(query: string) {
@@ -256,6 +256,19 @@ describe('CapabilitiesSettings settings search', () => {
 
   it('"mcp" leaves only the MCP Servers section', async () => {
     await renderInSearch('mcp')
+
+    expect(sectionTitles()).toEqual(['MCP Servers'])
+  })
+
+  it('a query reaching only the Executable PATH unit still mounts the MCP Servers section that hosts it', async () => {
+    // "executable" matches capabilities:mcp-path (title) and nothing else —
+    // notably not capabilities:mcp-servers ("MCP Servers", empty description).
+    // The section must survive on the PATH unit alone, or the search would
+    // surface a tab that hides the very block the query found.
+    expect(SETTINGS_SEARCH_UNITS.filter((u) => u.id.startsWith('capabilities:') && (u.title.toLowerCase().includes('executable') || u.description.toLowerCase().includes('executable'))).map((u) => u.id))
+      .toEqual(['capabilities:mcp-path'])
+
+    await renderInSearch('executable')
 
     expect(sectionTitles()).toEqual(['MCP Servers'])
   })

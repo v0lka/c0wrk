@@ -1384,10 +1384,8 @@ func (f *FrontendAPI) DeleteRemoteTag(name, remote string) (string, error) {
 // GenerateCommitMessage asks the configured LLM for a Conventional
 // Commits-formatted message from the staged changes, obtained in one
 // `git diff --staged` call. The LLM request is bounded by the service
-// timeout (serviceLLMTimeout); the embedded-model readiness gate that
-// precedes it is described by specs/domains/embedded-llm.md and
-// specs/decisions/066-embedded-llm-runtime.md (D13). See
-// resolveGitRepoRoot for the shared error contract.
+// timeout (serviceLLMTimeout). See resolveGitRepoRoot for the shared error
+// contract.
 func (f *FrontendAPI) GenerateCommitMessage() (string, error) {
 	b := f.builder()
 	if b == nil {
@@ -1422,21 +1420,6 @@ func (f *FrontendAPI) GenerateCommitMessage() (string, error) {
 
 	f.log().Debug("GenerateCommitMessage: sending staged diff to LLM",
 		"diff_bytes", len(trimmed), "repo", repoPath)
-
-	// The embedded model must be resident BEFORE this request's budget
-	// starts (ADR-066 D13): a cold load is never charged to the request.
-	// The gate sits after the staged-diff check (a nothing-to-generate
-	// call must not load gigabytes) and is a no-op for other providers;
-	// while an agent task runs it DEFERS first (a different prompt would
-	// evict the task's prompt cache). The whole wait is outside the
-	// service timeout by design; each bound is derived once, on its
-	// constant. The gate is advised by the commit_message service key: a
-	// pin routing the message to another provider keeps the gate inert.
-	// See specs/domains/embedded-llm.md.
-	if err := f.serviceEmbeddedGateInteractive(f.ctx(), config.ServiceModelCommitMessage); err != nil {
-		f.log().Warn("GenerateCommitMessage: the embedded service gate refused the request", "err", err)
-		return "", err
-	}
 
 	ctx, cancel := context.WithTimeout(f.ctx(), f.serviceLLMTimeout())
 	defer cancel()

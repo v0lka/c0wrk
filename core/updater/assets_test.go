@@ -20,13 +20,17 @@ func TestAssetNameFor(t *testing.T) {
 		{name: "linux/amd64 cuda13", goos: "linux", goarch: "amd64", flavor: FlavorCUDA13, want: "c0wrk-desktop-linux-amd64-cuda13.tar.gz"},
 		{name: "linux/amd64 openvino", goos: "linux", goarch: "amd64", flavor: FlavorOpenVINO, want: "c0wrk-desktop-linux-amd64-openvino.tar.gz"},
 		{name: "windows/amd64", goos: "windows", goarch: "amd64", flavor: FlavorCPU, want: "c0wrk-desktop-windows-amd64.zip"},
+		{name: "windows/amd64 directml", goos: "windows", goarch: "amd64", flavor: FlavorDirectML, want: "c0wrk-desktop-windows-amd64-directml.zip"},
 		{name: "linux/arm64", goos: "linux", goarch: "arm64", flavor: FlavorCPU, want: "c0wrk-desktop-linux-arm64.tar.gz"},
 		{name: "linux/arm64 cuda13 unsupported", goos: "linux", goarch: "arm64", flavor: FlavorCUDA13, wantErr: ErrNoAssetForPlatform},
 		{name: "linux/arm64 openvino unsupported", goos: "linux", goarch: "arm64", flavor: FlavorOpenVINO, wantErr: ErrNoAssetForPlatform},
+		{name: "linux/arm64 directml unsupported", goos: "linux", goarch: "arm64", flavor: FlavorDirectML, wantErr: ErrNoAssetForPlatform},
 		{name: "darwin/arm64 cuda13 unsupported", goos: "darwin", goarch: "arm64", flavor: FlavorCUDA13, wantErr: ErrNoAssetForPlatform},
 		{name: "darwin/arm64 openvino unsupported", goos: "darwin", goarch: "arm64", flavor: FlavorOpenVINO, wantErr: ErrNoAssetForPlatform},
+		{name: "darwin/arm64 directml unsupported", goos: "darwin", goarch: "arm64", flavor: FlavorDirectML, wantErr: ErrNoAssetForPlatform},
 		{name: "windows/amd64 cuda13 unsupported", goos: "windows", goarch: "amd64", flavor: FlavorCUDA13, wantErr: ErrNoAssetForPlatform},
 		{name: "windows/amd64 openvino unsupported", goos: "windows", goarch: "amd64", flavor: FlavorOpenVINO, wantErr: ErrNoAssetForPlatform},
+		{name: "linux/amd64 directml unsupported", goos: "linux", goarch: "amd64", flavor: FlavorDirectML, wantErr: ErrNoAssetForPlatform},
 		{name: "unsupported linux/riscv64", goos: "linux", goarch: "riscv64", flavor: FlavorCPU, wantErr: ErrNoAssetForPlatform},
 		{name: "unsupported darwin/amd64", goos: "darwin", goarch: "amd64", flavor: FlavorCPU, wantErr: ErrNoAssetForPlatform},
 		{name: "empty platform", goos: "", goarch: "", flavor: FlavorCPU, wantErr: ErrNoAssetForPlatform},
@@ -169,6 +173,16 @@ func linuxAssetsAllFlavors() []ReleaseAsset {
 		{Name: "c0wrk-desktop-linux-amd64.tar.gz", BrowserDownloadURL: "https://x/c0wrk-desktop-linux-amd64.tar.gz"},
 		{Name: "c0wrk-desktop-linux-amd64-cuda13.tar.gz", BrowserDownloadURL: "https://x/c0wrk-desktop-linux-amd64-cuda13.tar.gz"},
 		{Name: "c0wrk-desktop-linux-amd64-openvino.tar.gz", BrowserDownloadURL: "https://x/c0wrk-desktop-linux-amd64-openvino.tar.gz"},
+	}
+}
+
+// windowsAssetsAllFlavors is the release asset list for windows/amd64
+// carrying BOTH flavors under their canonical names. All names are
+// canonical, so either flavor's lookup must win via the exact-name pass.
+func windowsAssetsAllFlavors() []ReleaseAsset {
+	return []ReleaseAsset{
+		{Name: "c0wrk-desktop-windows-amd64.zip", BrowserDownloadURL: "https://x/c0wrk-desktop-windows-amd64.zip"},
+		{Name: "c0wrk-desktop-windows-amd64-directml.zip", BrowserDownloadURL: "https://x/c0wrk-desktop-windows-amd64-directml.zip"},
 	}
 }
 
@@ -364,6 +378,74 @@ func TestSelectAsset_OpenVINOFlavor(t *testing.T) {
 	})
 }
 
+// TestSelectAsset_DirectMLFlavor verifies the Windows side of flavor
+// selection: the canonical exact name and the token-based fallback both
+// resolve to the directml archive, a release without one fails closed with
+// ErrNoAssetForPlatform (never a silent CPU downgrade), and neither the CPU
+// nor the directml archive can satisfy the other flavor's lookup — the
+// "windows-amd64" token is a substring of "windows-amd64-directml", so the
+// anchored suffix match is load-bearing in BOTH directions here.
+func TestSelectAsset_DirectMLFlavor(t *testing.T) {
+	t.Parallel()
+
+	t.Run("canonical exact name", func(t *testing.T) {
+		t.Parallel()
+		got, err := SelectAsset(windowsAssetsAllFlavors(), "windows", "amd64", FlavorDirectML)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got.Name != "c0wrk-desktop-windows-amd64-directml.zip" {
+			t.Fatalf("got %q, want the directml archive", got.Name)
+		}
+	})
+
+	t.Run("token fallback with versioned names", func(t *testing.T) {
+		t.Parallel()
+		versioned := []ReleaseAsset{
+			{Name: "c0wrk-desktop-v2.0.0-windows-amd64.zip", BrowserDownloadURL: "https://x/c0wrk-desktop-v2.0.0-windows-amd64.zip"},
+			{Name: "c0wrk-desktop-v2.0.0-windows-amd64-directml.zip", BrowserDownloadURL: "https://x/c0wrk-desktop-v2.0.0-windows-amd64-directml.zip"},
+		}
+		got, err := SelectAsset(versioned, "windows", "amd64", FlavorDirectML)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got.Name != "c0wrk-desktop-v2.0.0-windows-amd64-directml.zip" {
+			t.Fatalf("got %q, want the versioned directml archive", got.Name)
+		}
+	})
+
+	t.Run("no directml asset → ErrNoAssetForPlatform, never downgrades to CPU", func(t *testing.T) {
+		t.Parallel()
+		cpuOnly := []ReleaseAsset{
+			{Name: "c0wrk-desktop-windows-amd64.zip", BrowserDownloadURL: "https://x/c0wrk-desktop-windows-amd64.zip"},
+		}
+		if _, err := SelectAsset(cpuOnly, "windows", "amd64", FlavorDirectML); !errors.Is(err, ErrNoAssetForPlatform) {
+			t.Fatalf("expected ErrNoAssetForPlatform for directml flavor with only a CPU asset, got %v", err)
+		}
+	})
+
+	// The reversed substring trap: with NO canonical CPU name in the release,
+	// the CPU token "windows-amd64" must not accept the *-directml.zip asset
+	// (it does not end with "windows-amd64.zip" — the anchored suffix match
+	// rejects it).
+	t.Run("fallback: only a directml archive present → CPU flavor errors, never cross-picks", func(t *testing.T) {
+		t.Parallel()
+		dmlOnly := []ReleaseAsset{
+			{Name: "c0wrk-desktop-windows-amd64-directml.zip", BrowserDownloadURL: "https://x/c0wrk-desktop-windows-amd64-directml.zip"},
+		}
+		if _, err := SelectAsset(dmlOnly, "windows", "amd64", FlavorCPU); !errors.Is(err, ErrNoAssetForPlatform) {
+			t.Fatalf("expected ErrNoAssetForPlatform for CPU flavor with only a directml asset, got %v", err)
+		}
+	})
+
+	t.Run("empty asset list → ErrNoAssetForPlatform", func(t *testing.T) {
+		t.Parallel()
+		if _, err := SelectAsset(nil, "windows", "amd64", FlavorDirectML); !errors.Is(err, ErrNoAssetForPlatform) {
+			t.Fatalf("expected ErrNoAssetForPlatform, got %v", err)
+		}
+	})
+}
+
 // TestMatchesTokenExt pins the anchored-suffix semantics of the fallback
 // matcher itself: the token must sit flush against the archive extension.
 func TestMatchesTokenExt(t *testing.T) {
@@ -383,7 +465,9 @@ func TestMatchesTokenExt(t *testing.T) {
 		{"c0wrk-desktop-macos-arm64.zip.sig", "macos-arm64", false},
 		{"c0wrk-desktop-linux-arm64.tar.gz", "linux-arm64", true},
 		{"c0wrk-desktop-windows-amd64.zip", "windows-amd64", true},
-		{"c0wrk-desktop-linux-amd64.tar.gz", "linux-arm64", false}, // wrong arch token
+		{"c0wrk-desktop-windows-amd64-directml.zip", "windows-amd64-directml", true},
+		{"c0wrk-desktop-windows-amd64-directml.zip", "windows-amd64", false}, // the windows substring trap
+		{"c0wrk-desktop-linux-amd64.tar.gz", "linux-arm64", false},           // wrong arch token
 	}
 	for _, tc := range cases {
 		t.Run(tc.name+"/"+tc.token, func(t *testing.T) {

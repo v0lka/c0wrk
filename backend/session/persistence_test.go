@@ -555,6 +555,91 @@ func TestSaveAndLoadMessages(t *testing.T) {
 	}
 }
 
+func TestNormalizeMessageTimesPlan(t *testing.T) {
+	db := openTestDB(t)
+	defer func() { _ = db.Close() }()
+	createProjectsTable(t, db)
+	if _, err := NewSQLiteSessionStore(db); err != nil {
+		t.Fatal(err)
+	}
+	explain := func(query string) string {
+		t.Helper()
+		rows, err := db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = rows.Close() }()
+		var plan strings.Builder
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan.WriteString(detail + "\n")
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return plan.String()
+	}
+	const lookup = "SEARCH session_messages USING INTEGER PRIMARY KEY"
+	if plan := explain(normalizeMessageTimesSQL); !strings.Contains(plan, "USING COVERING INDEX") || !strings.Contains(plan, lookup) {
+		t.Errorf("upgrade plan =\n%s want covering scan and primary key lookups", plan)
+	}
+	if plan := explain(normalizePendingTimesSQL); strings.Contains(plan, "SCAN session_messages") || !strings.Contains(plan, lookup) {
+		t.Errorf("reopen plan =\n%s want primary key lookups only", plan)
+	}
+}
+
+func TestNormalizeMessageTimesTracking(t *testing.T) {
+	db := openTestDB(t)
+	defer func() { _ = db.Close() }()
+	createProjectsTable(t, db)
+	insertTestProject(t, db, testProjectID)
+	open := func() {
+		t.Helper()
+		if _, err := NewSQLiteSessionStore(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open()
+	ctx := t.Context()
+	if _, err := db.ExecContext(ctx, `INSERT INTO sessions(id,project_id,name,created_at) VALUES('s',?,'s',CURRENT_TIMESTAMP)`, testProjectID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO session_messages(session_id,role,content,created_at) VALUES
+		('s','user','a','2026-01-01T00:00:00Z'),('s','user','b','broken');
+		UPDATE session_messages SET created_at='2026-01-01T04:30:00+03:00' WHERE id=1;
+		UPDATE session_messages SET created_at='2026-01-01T05:30:00+03:00' WHERE id=1;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want int, stamp string) {
+		t.Helper()
+		var n int
+		var a, b string
+		if err := db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM pending_message_times),
+			CAST(a.created_at AS TEXT), CAST(b.created_at AS TEXT) FROM session_messages a, session_messages b
+			WHERE a.id=1 AND b.id=2`).Scan(&n, &a, &b); err != nil {
+			t.Fatal(err)
+		}
+		if n != want || a != stamp || b != "broken" {
+			t.Fatalf("pending=%d times=%q,%q want %d,%q,broken", n, a, b, want, stamp)
+		}
+	}
+	check(1, "2026-01-01T05:30:00+03:00")
+	open()
+	check(0, "2026-01-01T02:30:00Z")
+	if _, err := db.ExecContext(ctx, `DROP TRIGGER message_time_update;
+		UPDATE session_messages SET created_at='2026-01-01 01:00:00' WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	open()
+	check(0, "2026-01-01T01:00:00Z")
+}
+
 // TestLoadMessagesNormalizesLegacyLocalTimestamps reproduces the "all user
 // messages at the end of the chat" bug: SendMessage persisted user messages
 // with a LOCAL-time RFC3339 string (offset suffix like +03:00) while every

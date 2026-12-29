@@ -35,7 +35,7 @@ describe('DelegateModelBadge', () => {
   const badge = () => container.querySelector('[data-slot="badge"]')
 
   it('renders the outline badge with the bare text and the full composite as the tooltip', () => {
-    render(<DelegateModelBadge model="provider/qwen3-27b" sessionModel="bonsai-2-27b" />)
+    render(<DelegateModelBadge model="provider/qwen3-27b" sessionModel="claude-sonnet" />)
     const el = badge()
     expect(el).not.toBeNull()
     // Status-bar styling: outline variant (the shared status-bar pill).
@@ -73,7 +73,7 @@ describe('DelegateModelBadge', () => {
   })
 
   it('renders nothing for a pin that strips to an empty bare name', () => {
-    render(<DelegateModelBadge model="provider/" sessionModel="bonsai-2-27b" />)
+    render(<DelegateModelBadge model="provider/" sessionModel="claude-sonnet" />)
     // Mis-shaped value the fail-closed launch funnel never emits — no pill.
     expect(badge()).toBeNull()
   })
@@ -92,7 +92,7 @@ describe('DelegateModelBadge', () => {
   it('shows when the session tokens carry a different model (prop omitted)', () => {
     useChatStore.setState({
       sessionTokens: {
-        'sess-1': { total_input_tokens: 1, total_output_tokens: 1, model: 'bonsai-2-27b', family: 'bonsai' },
+        'sess-1': { total_input_tokens: 1, total_output_tokens: 1, model: 'claude-sonnet', family: 'anthropic' },
       },
     })
     render(<DelegateModelBadge model="qwen3-27b" />)

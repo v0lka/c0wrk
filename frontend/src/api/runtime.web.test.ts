@@ -1005,17 +1005,17 @@ describe('web capability helpers', () => {
 
   it('emit sends a {name, args} frame once the socket is open and warns-once while not', () => {
     const sock = webSocket()
-    runtime.emit('tool_judge_request', { confirm_id: 'c1' })
+    expect(runtime.emitChecked('plan_approval_response', { confirm_id: 'c1' })).toBe(false)
     expect(sock.sent).toHaveLength(0)
     expect(loggerWarn).toHaveBeenCalledTimes(1) // warn-once per outage
     runtime.emit('tool_judge_request', { confirm_id: 'c2' })
     expect(loggerWarn).toHaveBeenCalledTimes(1)
 
     sock.serverOpen()
-    runtime.emit('tool_judge_request', { confirm_id: 'c3' })
+    expect(runtime.emitChecked('plan_approval_response', { confirm_id: 'c3' })).toBe(true)
     runtime.emit('session:ping')
     expect(sock.sent).toEqual([
-      JSON.stringify({ name: 'tool_judge_request', args: [{ confirm_id: 'c3' }] }),
+      JSON.stringify({ name: 'plan_approval_response', args: [{ confirm_id: 'c3' }] }),
       JSON.stringify({ name: 'session:ping', args: [] }),
     ])
 

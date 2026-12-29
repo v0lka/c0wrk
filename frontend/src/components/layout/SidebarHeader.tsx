@@ -4,6 +4,7 @@ import { useSettingsStore } from '@/stores/settingsStore'
 import { useProjectStore } from '@/stores/projectStore'
 import { useKeyboardHelpStore } from '@/stores/keyboardHelpStore'
 import { useProjectSwitchState } from '@/hooks/useProjectSwitchState'
+import { pickMostRecentRealProject } from '@/hooks/useProjectLoader'
 import { cn } from '@/lib/utils'
 import { PanelLeftClose, PanelLeftOpen, Settings, MessageCircle, Code2, CircleHelp } from 'lucide-react'
 import { ActiveSessionsIndicator } from './ActiveSessionsIndicator'
@@ -24,7 +25,13 @@ export function SidebarHeader({ onToggleCollapse, collapsed }: SidebarHeaderProp
 
   const noProject = projects?.find((p) => p.is_no_project)
   const isChatMode = noProject ? activeProjectId === noProject.id : false
-  const hasRealProject = projects?.some((p) => !p.is_no_project)
+  // A LIVE (non-archived) real project is the only usable CODE target: the
+  // backend refuses a switch into an archived project (ADR-169 D5), so this
+  // existence check and the toggle's target resolution below both skip
+  // them. With no live real project left, the CODE toggle opens the
+  // create-project dialog (the startup picker's null case) instead of
+  // dead-ending on a refused switch.
+  const hasRealProject = projects?.some((p) => !p.is_no_project && !p.archived)
 
   const handleToggleMode = useCallback(async (mode: 'chat' | 'code') => {
     try {
@@ -35,11 +42,14 @@ export function SidebarHeader({ onToggleCollapse, collapsed }: SidebarHeaderProp
           setCreateProjectDialogOpen(true)
           return
         }
-        // Resolve target: lastRealProjectId if it still exists, otherwise first real project.
+        // Resolve target: the last real project when it is still LIVE
+        // (archived targets are refused by the backend, ADR-169 D5),
+        // otherwise the most recently active live real project — the
+        // startup picker's shared resolver, so both CODE pickers agree.
         const real = lastRealProjectId
-          ? projects?.find((p) => p.id === lastRealProjectId && !p.is_no_project)
+          ? projects?.find((p) => p.id === lastRealProjectId && !p.is_no_project && !p.archived) ?? null
           : null
-        const target = real ?? projects?.find((p) => !p.is_no_project)
+        const target = real ?? pickMostRecentRealProject(projects ?? [])
         if (target && activeProjectId !== target.id) {
           await switchProjectWithState(target.id)
         }

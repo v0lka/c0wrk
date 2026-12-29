@@ -10,7 +10,7 @@ import type { SettingsSearchFlags, SettingsSearchUnit } from '@/lib/settingsSear
 // The highlight reads only the query; the unit index is irrelevant here, so
 // the provider wraps with an empty one.
 const NO_UNITS: readonly SettingsSearchUnit[] = []
-const FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: false }
+const FLAGS: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, webviewGpuAvailable: false, modelProfilesEnabled: false }
 
 describe('HighlightedText', () => {
   let container: HTMLElement

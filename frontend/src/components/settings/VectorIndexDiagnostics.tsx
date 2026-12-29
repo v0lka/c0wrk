@@ -3,14 +3,17 @@ import type { VectorIndexStatus } from '@/types/models'
 
 /**
  * Short display labels for provider wire values. "auto" can appear only as
- * the requested value — the effective provider is always resolved ("cpu",
- * "cuda" or "openvino") by the time the embedder exists.
+ * the requested value — the effective provider is always resolved to a
+ * concrete provider ("cpu", "cuda", "openvino", "coreml" or "directml") by
+ * the time the embedder exists.
  */
 const PROVIDER_LABELS: Record<string, string> = {
   auto: 'Auto',
   cpu: 'CPU',
   cuda: 'CUDA',
   openvino: 'OpenVINO',
+  coreml: 'CoreML',
+  directml: 'DirectML',
 }
 
 function providerLabel(value: string | undefined): string {
@@ -25,12 +28,11 @@ const BADGE_UNVERIFIED = 'border-warning/40 bg-warning/10 text-warning'
  * ALWAYS diverges from the effective provider (it is resolved once, at
  * embedder creation), so raw inequality cannot mean "fallback":
  *
- * - 'cuda-fallback' — an explicit "cuda" request degraded to "cpu": the one
- *   true CUDA fallback. The backend guarantees a non-empty
- *   provider_fallback_reason on this path (WARN + runtime_error toast).
- * - 'openvino-fallback' — an explicit "openvino" request degraded to
- *   "cpu": the OpenVINO twin of the CUDA fallback (plugin missing or init
- *   failure); same non-empty-reason guarantee.
+ * - 'provider-fallback' — an explicit hardware-provider request ("cuda",
+ *   "openvino", "coreml", or any future hardware provider) degraded to
+ *   "cpu". One shared outcome, so a new provider needs no extra branch.
+ *   The backend guarantees a non-empty provider_fallback_reason on this
+ *   path (WARN + runtime_error toast).
  * - 'auto-cpu' — "auto" resolved to "cpu": at INIT time this is the
  *   expected degradation path of Auto (no hardware provider usable;
  *   legitimate, not an error; the concrete cause is WARN-logged at startup
@@ -38,27 +40,34 @@ const BADGE_UNVERIFIED = 'border-warning/40 bg-warning/10 text-warning'
  *   The same pair WITH a non-empty provider_fallback_reason is a runtime
  *   slide: the c0wrk embedder's hardware winner failed under load and the
  *   embedder switched to CPU. The warning note includes the runtime cause.
- * - 'honored' — everything else, including "auto" resolving to "cuda" or
- *   "openvino" (Auto's best outcomes — a success, never a fallback).
+ * - 'honored' — everything else: "auto" resolving to "cuda", "openvino"
+ *   or "coreml" (Auto's best outcomes — a success, never a fallback), an
+ *   explicit first-class cpu→cpu request, and an embedder that carries no
+ *   requested value at all (nothing to warn about).
  */
-type ProviderOutcome = 'honored' | 'auto-cpu' | 'cuda-fallback' | 'openvino-fallback'
+type ProviderOutcome = 'honored' | 'auto-cpu' | 'provider-fallback'
 
 function classifyOutcome(
   requested: string | undefined,
   effective: string | undefined,
 ): ProviderOutcome {
   if (effective !== 'cpu') return 'honored'
-  if (requested === 'cuda') return 'cuda-fallback'
-  if (requested === 'openvino') return 'openvino-fallback'
   if (requested === 'auto') return 'auto-cpu'
+  // Any explicit non-CPU request that degraded to CPU is a provider
+  // fallback — "cuda", "openvino", "coreml" and future hardware providers
+  // ride the same outcome. An explicit "cpu" request is first-class: the
+  // backend carries "execution_provider: cpu" verbatim, so the cpu→cpu pair
+  // is honored exactly like any non-CPU effective provider. An absent
+  // requested value stays "honored" too: without an explicit request there
+  // is nothing to warn about.
+  if (requested && requested !== 'cpu') return 'provider-fallback'
   return 'honored'
 }
 
 const EFFECTIVE_COLOR: Record<ProviderOutcome, string> = {
   honored: 'text-success',
   'auto-cpu': 'text-info',
-  'cuda-fallback': 'text-warning',
-  'openvino-fallback': 'text-warning',
+  'provider-fallback': 'text-warning',
 }
 
 /**
@@ -66,12 +75,12 @@ const EFFECTIVE_COLOR: Record<ProviderOutcome, string> = {
  * `useVectorIndexStore.status` (populated by `vector_index:status` events):
  *
  * - requested → effective provider, colored by outcome (see
- *   classifyOutcome): success when honored (incl. "auto" winning with CUDA
- *   or OpenVINO), info for the expected init-time Auto→CPU degradation,
- *   warning for a real explicit-"cuda"/"openvino"→CPU fallback AND for a
- *   runtime auto→CPU slide (a non-empty provider_fallback_reason on the
- *   auto→cpu pair);
- * - the fallback reason callout (explicit "cuda"/"openvino" fallbacks only —
+ *   classifyOutcome): success when honored (incl. "auto" winning with CUDA,
+ *   OpenVINO or CoreML), info for the expected init-time Auto→CPU
+ *   degradation, warning for a real explicit hardware-provider ("cuda",
+ *   "openvino", "coreml", …)→CPU fallback AND for a runtime auto→CPU slide
+ *   (a non-empty provider_fallback_reason on the auto→cpu pair);
+ * - the fallback reason callout (explicit hardware-provider fallbacks only —
  *   a runtime auto→CPU slide renders its cause in the dedicated
  *   runtime-slide note instead, and the init-time ladder loss carries no
  *   reason at all);
@@ -138,7 +147,7 @@ export function VectorIndexDiagnostics({ status }: { status: VectorIndexStatus }
             Device: {status.device_id ?? 0}
           </div>
 
-          {(outcome === 'cuda-fallback' || outcome === 'openvino-fallback') && (
+          {outcome === 'provider-fallback' && (
             <div
               data-testid="vector-fallback-reason"
               className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/10 p-2 text-xs text-warning"
@@ -172,10 +181,11 @@ export function VectorIndexDiagnostics({ status }: { status: VectorIndexStatus }
             >
               <Info className="mt-0.5 size-3.5 shrink-0" />
               <span>
-                Auto resolved to the CPU provider — no hardware provider (CUDA, OpenVINO) is
-                usable, so embeddings run on CPU. This is the expected Auto behavior, not an
-                error; the concrete cause is WARN-logged at startup (see the app logs in
-                ~/.c0wrk/logs/).
+                Auto resolved to the CPU provider — no hardware rung this OS offers (CoreML on
+                macOS; DirectML on Windows; CUDA, then OpenVINO, on Linux) is usable, so embeddings
+                run on CPU. This is
+                the expected Auto behavior, not an error; the concrete cause is WARN-logged at
+                startup (see the app logs in ~/.c0wrk/logs/).
               </span>
             </div>
           )}

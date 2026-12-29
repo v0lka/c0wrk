@@ -64,8 +64,8 @@ specs/
 │   ├── commands.md
 │   ├── configuration.md
 │   ├── crash-logging.md
+│   ├── diagnostics.md
 │   ├── e2s.md
-│   ├── embedded-llm.md
 │   ├── fonts.md
 │   ├── git-auto-fetch.md
 │   ├── goal-mode.md

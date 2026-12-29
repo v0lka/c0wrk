@@ -2,9 +2,19 @@
 
 ## Status
 
-Accepted (amends [ADR-034](./034-git-trust-opt-out.md); the raw snapshot and
+Accepted — amended on 2026-12-20 (path-free semantic identity: the Amendment
+below). Amends [ADR-034](./034-git-trust-opt-out.md); the raw snapshot and
 fingerprint remain the byte-level identity of a trust decision, while the
-trust *lifecycle* rebinds to the semantic fingerprint defined here)
+trust *lifecycle* rebinds to the semantic fingerprint defined here
+
+> **Historical scope (2026-12-20):** Decision §1's definition of
+> `SemanticFingerprint()` as "the SHA-256 hex digest of `SemanticSnapshot()`"
+> is provenance: the fingerprint is now the digest of a PATH-FREE projection of
+> the same content, and `SemanticSnapshot()` keeps its `===== kind (path) =====`
+> headers for diff attribution only. §4's `SemanticFingerprintFromSnapshot`
+> still reconstructs the path-bearing semantic snapshot, and now returns that
+> path-free fingerprint beside it. The inert allowlist, the three-path recheck
+> and the fail-closed migration posture are unchanged (the Amendment below).
 
 ## Context
 
@@ -266,3 +276,109 @@ error, never an identity.
   `evictTrustedGitRepo`, `gitConfigTrustUnverifiableReason`),
   `backend/config/config.go` (`TrustedGitRepo.SemanticFingerprint`,
   `validateGitSemanticFingerprint`).
+
+## Amendment (path-free semantic identity — 2026-12-20)
+
+2026-12-20. §1 hashed `SemanticSnapshot()` as the identity, and that
+snapshot carries every source's ABSOLUTE PATH in its `===== kind (path) =====`
+header — so the identity the trust lifecycle keyed on was a function of WHERE
+the scanned files lived, not only of what the configuration means. The path is
+location, not meaning: the same DANGEROUS content under another spelling of
+the same repository must be the same trust decision. The concrete defect sat
+on case-insensitive filesystems (macOS APFS, Windows NTFS): a repository
+trusted under the user's casing (`…/Repositories/Flawgate`) and reached in
+git's on-disk casing (`…/flawgate` — the spelling `git worktree list`,
+`rev-parse --show-toplevel` and a linked worktree's `.git` pointer report)
+scanned to a semantic snapshot whose only difference was the header paths.
+[ADR-158](./158-canonical-path-identity-on-disk-case.md) had made the trust
+list and the registry key spelling-independent, so the entry was found — and
+then evicted by its own recheck: the first raw-eligible spawn from the other
+spelling ran hardened, and the recheck revoked the record with
+`gitConfigDriftReason` ("its command-bearing git configuration changed since
+you trusted it") for a configuration whose meaning had not changed at all.
+
+From this date the semantic identity is a **path-free projection** of the same
+content (`core/workspace/gitconfig.go`):
+
+- `SemanticSnapshot()` is unchanged byte-for-byte — `===== kind (path) =====`
+  headers, canonical DANGEROUS record lines, attribute-routing and include
+  sources verbatim. It remains the diff-able, human-readable serialization:
+  the drift diff attributes every change to the file it came from, and the
+  path lives ONLY here.
+- `semanticProjection()` renders exactly the same ordered source list —
+  `semanticSources()`, the single traversal both serializations share, so the
+  two can never diverge — with the absolute path dropped from every header:
+  `===== kind =====`. No projection header parses as a snapshot header, so a
+  projection can never be stored under, or mistaken for, a snapshot.
+- `SemanticFingerprint()` is the SHA-256 of the projection: the identity is a
+  function of the configuration's meaning alone.
+  `TestSemanticFingerprintPathIndependence` pins the property directly — the
+  same config under two different roots yields one fingerprint and one
+  projection, a different raw fingerprint, and a semantic snapshot that still
+  names each root.
+- `SemanticFingerprintFromSnapshot()` renders both from ONE reconstructed
+  source list (`semanticSourcesFromSnapshot`): the returned fingerprint is the
+  path-free digest — the identity a live scan computes, so a recovered record
+  matches a scan under any spelling exactly as a fresh trust would — and the
+  returned bytes are the path-bearing `SemanticSnapshot` the drift diff reads.
+  §4's v1→v2 migration is otherwise unchanged: the identity is still recovered
+  from the STORED bytes, never by re-scanning the repository.
+
+The boundary is deliberate: only the HEADER path — the location of the scanned
+file — leaves the identity. A path that is itself configuration
+(`core.hooksPath`, `include.path`, `core.attributesFile`, every structural
+`core.worktree` key) is a DANGEROUS record line or a verbatim source and stays
+in the identity, because changing it changes what the configuration means. The
+raw `Snapshot`/`Fingerprint` — the byte archive of what the user reviewed —
+keeps its path-bearing headers and therefore remains bound to the location it
+was reviewed at; a spelling difference shows up on the raw axis only and takes
+the existing inert-refresh path of §3 (the stored raw snapshot is rewritten, no
+event), so the three-path recheck needed no new branch.
+
+**Existing records.** A `semantic_fingerprint` written by the earlier scheme
+cannot be reproduced by any live scan, so without a migration every such trust
+would be evicted at the first raw-eligible spawn after the upgrade — a wave of
+false revocations, each re-warning with an empty diff (the stored and the live
+path-bearing semantic snapshots are identical, because the path never changed).
+`migratePathBearingSemanticFingerprints`
+(`backend/frontend_api_gitconfig_risk.go`) therefore rewrites them ONCE at
+startup, in `Init` after `dedupeTrustedGitRepos` and BEFORE the first registry
+mirror, under `configMu`: the stored semantic snapshot is read by its recorded
+fingerprint, re-rendered through `SemanticFingerprintFromSnapshot`, and when
+the path-free digest differs the snapshot is written under the new name and
+the record updated. The honesty rule of §4 governs it — the identity derives
+from the stored bytes the user reviewed, never from a fresh scan. A record is
+carried over only when its stored bytes still hash to the recorded
+fingerprint: the old scheme WAS that hash, so a mismatch means a corrupted or
+foreign-format snapshot whose content must never be laundered into a new
+identity. A missing, corrupted or uninterpretable snapshot is left untouched
+for the existing fail-closed paths (§4's `(trust unverifiable)` eviction, or
+the drift eviction) at the next open; an already path-free record hashes back
+to its own fingerprint and is not rewritten; a v1 record (empty identity)
+stays with `migrateTrustedGitRepoRecord`. The list is persisted once, only
+when something moved, with one Info line (`migrated=N`).
+
+One store nuance follows: the semantic snapshot file is now named by the
+path-free digest while its bytes are the path-bearing snapshot, so its name is
+no longer the hash of its content — nothing in the store verified that
+equality (only the raw snapshot is hash-checked, against `fingerprint`), and
+the equality survives as exactly the discriminator the startup migration uses
+to recognise an old-scheme record. The trust decision itself never depended on
+the file: the recheck compares the recorded fingerprint string against a live
+scan, so a tampered or truncated snapshot file can distort a diff or force a
+fail-closed eviction, never preserve a trust.
+
+Pinned by `TestSemanticFingerprintPathIndependence`, the
+`TestGitConfigTrustMigration_*` family (the rewrite, untouched intact records,
+skipped unrecoverable snapshots, the `Init` ordering before the registry
+mirror), and the spawn-level regression
+`TestGitCmdInRepoTrustedUnderAnotherPathSpellingStaysRaw` with the case-aliased
+backend test (`TestTrustGitRepo_CaseAliasedRootCoversWorktreeWithoutDuplicate`):
+a trust recorded under one spelling stays raw under the other — raw argv, no
+`GIT_EDITOR` pin, no eviction, no `project:git_config_risk` — across the
+letter-case and symlink families.
+
+Everything else in this record stands: the closed inert allowlist, the
+three-path recheck with its silent inert refresh, the spawn-layer
+re-verification, the `(trust unverifiable)` fail-closed posture, and every
+alternative rejected above.

@@ -36,13 +36,18 @@ import { useChatGPTAuthFlow } from '@/hooks/useChatGPTAuthFlow'
 let container: HTMLDivElement
 let root: Root
 let harnessOutput: { busy: boolean; error: string | null }
+let harnessInstance = 'main'
+let harnessBeforeSignIn: (() => Promise<void>) | null = null
 let lastHandlers: {
   signIn: () => Promise<void>
   cancel: () => Promise<void>
 } | null = null
 
 function Harness(): React.ReactElement {
-  const { signInBusy, authError, handleSignIn, handleCancel } = useChatGPTAuthFlow()
+  const { signInBusy, authError, handleSignIn, handleCancel } = useChatGPTAuthFlow(
+    harnessInstance,
+    harnessBeforeSignIn ?? undefined,
+  )
   harnessOutput = { busy: signInBusy, error: authError }
   lastHandlers = { signIn: handleSignIn, cancel: handleCancel }
   return <div data-testid="harness">{signInBusy ? 'waiting' : 'idle'}</div>
@@ -72,6 +77,16 @@ function deferredSnapshot(): {
   return { promise, resolve }
 }
 
+/** A beforeSignIn flush whose resolution the test controls (the pre-start
+ *  window the Cancel race lands in). */
+function deferredFlush(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void
+  const promise = new Promise<void>((r) => {
+    resolve = r
+  })
+  return { promise, resolve }
+}
+
 /** Await the specific status RPC triggered by mount/event/cancel. */
 async function settleStatus(): Promise<void> {
   const result = spies.getChatGPTAuthStatus.mock.results[spies.getChatGPTAuthStatus.mock.results.length - 1]
@@ -95,6 +110,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   authStateHandler = null
   harnessOutput = { busy: false, error: null }
+  harnessInstance = 'main'
+  harnessBeforeSignIn = null
   lastHandlers = null
   spies.getChatGPTAuthStatus.mockImplementation(() => snapshot())
   spies.startChatGPTSignIn.mockResolvedValue({ auth_url: 'https://auth.example/abc' })
@@ -166,6 +183,77 @@ describe('useChatGPTAuthFlow snapshot ordering (epoch guard)', () => {
 })
 
 describe('useChatGPTAuthFlow cancel recovery', () => {
+  it('honors a cancel landing in the beforeSignIn flush window — startSignIn never runs', async () => {
+    // The flush (the debounced draft save the sign-in waits for) is slow:
+    // the waiting posture is armed while nothing runs on the backend yet.
+    const flush = deferredFlush()
+    harnessBeforeSignIn = () => flush.promise
+    renderHarness()
+    await settleStatus()
+
+    let signInRun!: Promise<void>
+    act(() => {
+      signInRun = handlers().signIn()
+    })
+    expect(harnessOutput.busy).toBe(true)
+    expect(spies.startChatGPTSignIn).not.toHaveBeenCalled()
+
+    // Cancel in the pre-start window: no backend flow exists, so the hook
+    // must NOT round-trip a cancelSignIn (it would come back refused and
+    // surface a bogus error) — it records the intent and keeps the waiting
+    // posture armed: a release here would let a second Sign In start inside
+    // the flush window, and that entry would erase the recorded intent, so
+    // the suspended attempt would resume and open the flow the user just
+    // cancelled.
+    spies.getChatGPTAuthStatus.mockResolvedValueOnce({ signed_in: false, mode: 'oauth', in_flight: false })
+    await act(async () => {
+      await handlers().cancel()
+    })
+    expect(spies.cancelChatGPTSignIn).not.toHaveBeenCalled()
+    expect(harnessOutput.busy).toBe(true)
+    expect(harnessOutput.error).toBeNull()
+
+    // The flush resolves: handleSignIn sees the recorded cancel and aborts
+    // before startSignIn — the browser flow is never opened and the kept
+    // waiting posture is released only here.
+    await act(async () => {
+      flush.resolve()
+      await signInRun
+    })
+    expect(spies.startChatGPTSignIn).not.toHaveBeenCalled()
+    expect(harnessOutput.busy).toBe(false)
+    expect(harnessOutput.error).toBeNull()
+  })
+
+  it('does not carry a stale pre-start cancel into the next sign-in attempt', async () => {
+    // A cancel recorded in one attempt's window must not abort the NEXT
+    // attempt: handleSignIn clears the recorded intent when it begins.
+    const flush = deferredFlush()
+    harnessBeforeSignIn = () => flush.promise
+    renderHarness()
+    await settleStatus()
+
+    let first!: Promise<void>
+    act(() => {
+      first = handlers().signIn()
+    })
+    await act(async () => {
+      await handlers().cancel()
+    })
+    await act(async () => {
+      flush.resolve()
+      await first
+    })
+    expect(spies.startChatGPTSignIn).not.toHaveBeenCalled()
+
+    // The next attempt runs to startSignIn despite the earlier cancel.
+    await act(async () => {
+      await handlers().signIn()
+    })
+    expect(spies.startChatGPTSignIn).toHaveBeenCalledTimes(1)
+    expect(harnessOutput.busy).toBe(true)
+  })
+
   it('releases the waiting posture when the cancel RPC fails and nothing runs', async () => {
     renderHarness()
     await settleStatus()
@@ -208,5 +296,41 @@ describe('useChatGPTAuthFlow cancel recovery', () => {
 
     expect(harnessOutput.busy).toBe(true)
     expect(harnessOutput.error).toBe('transient RPC failure')
+  })
+})
+
+describe('useChatGPTAuthFlow per-instance event routing (mounted)', () => {
+  it('ignores a sibling instance events — no status re-read, no posture flip — and stays armed for its own', async () => {
+    renderHarness()
+    await settleStatus()
+    const afterMount = spies.getChatGPTAuthStatus.mock.calls.length
+
+    // A sibling instance's flow runs and concludes: THIS panel must not
+    // refresh or flip its posture (two subscriptions run independently)…
+    emitAuthState({ state: 'pending', instance: 'other' })
+    expect(harnessOutput.busy).toBe(false)
+    emitAuthState({ state: 'success', instance: 'other', email: 'other@example.com' })
+    expect(spies.getChatGPTAuthStatus.mock.calls.length).toBe(afterMount)
+    expect(harnessOutput.error).toBeNull()
+
+    // …and the subscription must still be armed: the same transitions for
+    // THIS instance arm the waiting posture and re-read the snapshot.
+    emitAuthState({ state: 'pending', instance: harnessInstance })
+    expect(harnessOutput.busy).toBe(true)
+    emitAuthState({ state: 'success', instance: harnessInstance, email: 'dev@example.com' })
+    await settleStatus()
+    expect(spies.getChatGPTAuthStatus.mock.calls.length).toBe(afterMount + 1)
+    expect(harnessOutput.busy).toBe(false)
+  })
+
+  it('treats a legacy no-instance payload as targeting this instance', async () => {
+    renderHarness()
+    await settleStatus()
+    const afterMount = spies.getChatGPTAuthStatus.mock.calls.length
+
+    emitAuthState({ state: 'success', email: 'dev@example.com' })
+    await settleStatus()
+    expect(spies.getChatGPTAuthStatus.mock.calls.length).toBe(afterMount + 1)
+    expect(harnessOutput.busy).toBe(false)
   })
 })

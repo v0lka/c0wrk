@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   getConfig: vi.fn(),
   getLogLevel: vi.fn(),
   hasDefaultModel: vi.fn(),
+  updateLLMConfig: vi.fn(),
+  loggerError: vi.fn(),
   listVectorIndexGPUs: vi.fn(),
   listFontFamilies: vi.fn(),
   getWebviewGpuPolicy: vi.fn(),
@@ -25,11 +27,20 @@ const mocks = vi.hoisted(() => ({
   getModelProfiles: vi.fn(),
 }))
 
+// The close-flow tests deliberately trigger load/save failure paths whose
+// diagnostics are logged at the source (api/config, useLLMConfig,
+// useLLMConfigSave); intercept them here and assert the payloads in the
+// tests that cause them (specs/domains/testing.md).
+vi.mock('@/lib/logger', () => ({
+  logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: mocks.loggerError },
+}))
+
 vi.mock('@/api/config', () => ({
   MASKED_API_KEY: '***configured***',
   getConfig: mocks.getConfig,
   getLogLevel: mocks.getLogLevel,
   hasDefaultModel: mocks.hasDefaultModel,
+  updateLLMConfig: mocks.updateLLMConfig,
   // SecuritySettings (Security tab) reads the posture on mount; the
   // settings-search tests auto-switch onto that tab, so the read must
   // resolve instead of hitting the real Wails boundary.
@@ -100,11 +111,13 @@ vi.mock('@/api/runtime', async (importOriginal) => {
   }
 })
 
-// isLinuxHost branches (the Webview GPU block renders only on Linux; the
-// search corpus gates its unit on the same probe) read this mutable flag;
-// isMacHost and every other platform export stay real. Pinned false so the
-// suite is host-independent (jsdom seeds navigator.platform from the host,
-// which would flip these branches on a Linux CI leg).
+// isLinuxHost branches (the system-notification banner-lifetime control is
+// Linux-only) read this mutable flag; isMacHost and every other platform
+// export stay real. Pinned false so the suite is host-independent (jsdom
+// seeds navigator.platform from the host, which would flip these branches on
+// a Linux CI leg). The Webview GPU block does NOT read this probe anymore:
+// its availability rides the webviewGpuStore (the backend RPC's
+// linux||windows union), which the GPU tests seed directly.
 const platformState = vi.hoisted(() => ({ linux: false }))
 
 vi.mock('@/lib/platform', async (importOriginal) => {
@@ -138,6 +151,10 @@ vi.mock('@/api/skills', () => ({
 vi.mock('@/api/capabilities', () => ({
   getCapabilityModes: capMocks.getCapabilityModes,
   updateCapabilityModes: vi.fn(async () => undefined),
+  // MCPSettings also loads/saves the mcp.path_extensions list for the
+  // Executable PATH block; an empty list keeps that block inert here.
+  getMCPPathExtensions: vi.fn(async () => []),
+  updateMCPPathExtensions: vi.fn(async () => undefined),
 }))
 vi.mock('@/api/mcp', () => ({
   getMCPStatus: capMocks.getMCPStatus,
@@ -153,6 +170,7 @@ import { useExperimentalStore } from '@/stores/experimentalStore'
 import { useAutonomyStore } from '@/stores/autonomyStore'
 import { useIndexingSettingsStore } from '@/stores/indexingSettingsStore'
 import { useModelProfilesGateStore } from '@/stores/modelProfilesGateStore'
+import { useWebviewGpuStore } from '@/stores/webviewGpuStore'
 
 let container: HTMLDivElement
 let root: Root
@@ -183,7 +201,7 @@ beforeEach(() => {
   mocks.getConfig.mockResolvedValue({ loaded: true, llm: { auto_retry_max_seconds: 3600 } })
   mocks.getLogLevel.mockResolvedValue('info')
   mocks.hasDefaultModel.mockResolvedValue(true)
-  mocks.listVectorIndexGPUs.mockResolvedValue([])
+  mocks.listVectorIndexGPUs.mockResolvedValue({ devices: [], supported_providers: ['auto', 'cpu', 'cuda', 'openvino'] })
   mocks.listFontFamilies.mockResolvedValue([])
   mocks.getWebviewGpuPolicy.mockResolvedValue({
     setting: 'auto',
@@ -192,6 +210,8 @@ beforeEach(() => {
     fallback: null,
     restart_required: false,
     linux_only: true,
+    available: true,
+    binary_only: false,
   })
   // WebAccessSettings reads the sidecar state on mount; null = sidecar
   // unavailable, which the section renders as its quiet off state.
@@ -259,6 +279,11 @@ beforeEach(() => {
   )
   runtimeState.web = false
   platformState.linux = false
+  // The webview GPU store is the availability source for the GPU block and
+  // its search unit: every test starts from the pre-hydration zero state and
+  // the GPU tests seed it directly (the default RPC payload below matches
+  // what a mount refresh would publish).
+  useWebviewGpuStore.setState({ info: null, loaded: false })
   useSettingsStore.setState({ open: false, activeTab: 'general' })
   container = document.createElement('div')
   document.body.appendChild(container)
@@ -282,7 +307,7 @@ describe('SettingsModal close flow', () => {
       llm: {
         auto_retry_max_seconds: 3600,
         default_model: 'claude-3-opus',
-        anthropic: { api_key: '', models: ['claude-3-opus'] },
+        anthropic: { anthropic: { api_key: '', models: ['claude-3-opus'] } },
       },
     })
     useSettingsStore.setState({ open: true, activeTab: 'llm' })
@@ -349,7 +374,176 @@ describe('SettingsModal close flow', () => {
     expect(bannerText()).toContain('Default model is not configured.')
   })
 
-  it('closes after the probe confirms a default model is configured', async () => {
+  it('blocks close when the loaded LLM draft reports no default while the probe confirms one (a held deletion must not be discarded)', async () => {
+    // The LLM tab has loaded ('loaded' state) and its draft default is empty
+    // — the user deleted the owning provider — while the persisted config
+    // still has one: closing would silently discard the deletion, so the
+    // gate blocks even though the probe confirms a default.
+    mocks.hasDefaultModel.mockResolvedValue(true)
+    useSettingsStore.setState({ open: true, activeTab: 'llm' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    await act(async () => {
+      closeButton().click()
+    })
+    await flush()
+
+    expect(mocks.hasDefaultModel).toHaveBeenCalledTimes(1)
+    expect(useSettingsStore.getState().open).toBe(true)
+    expect(useSettingsStore.getState().activeTab).toBe('llm')
+    // The honest held-change message, not "not configured": the probe just
+    // confirmed a default IS configured.
+    expect(bannerText()).toContain('unset or no longer valid')
+    expect(bannerText()).toContain('click Close again to discard unsaved changes')
+    expect(bannerText()).not.toContain('Default model is not configured.')
+
+    // The second close is the explicit discard: the deletion is dropped
+    // knowingly (it could never persist without a valid default anyway) and
+    // the dialog closes instead of trapping the app behind the veto.
+    await act(async () => {
+      closeButton().click()
+    })
+    await flush()
+
+    expect(useSettingsStore.getState().open).toBe(false)
+  })
+
+  it('re-arms the held-change gate after the remedy unlocks the close: a NEW held change warns on its first close instead of silently discarding', async () => {
+    // The stale-arm regression: a blocked close arms the gate arms' discard
+    // flag, and the remedy (picking a valid default) unlocks the close. The
+    // arm must reset with the unlock — otherwise the FIRST close of a later
+    // held-change episode (the user disables the NEW model-owner) silently
+    // discards instead of warning first.
+    mocks.getConfig.mockResolvedValue({
+      loaded: true,
+      llm: {
+        auto_retry_max_seconds: 3600,
+        default_model: 'claude-3-opus',
+        anthropic: {
+          anthropic: { api_key: '', models: ['claude-3-opus'] },
+          work: { api_key: '', models: ['claude-3-haiku'] },
+        },
+      },
+    })
+    useSettingsStore.setState({ open: true, activeTab: 'llm' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    // Episode 1: delete the default-owning instance — the draft holds an
+    // unsaved deletion (the gate cancels the persist), so the first close
+    // blocks and arms the explicit discard. Deleting a default owner is a
+    // two-click confirm: the first click arms the X, the second deletes.
+    const deletes = () => document.body.querySelectorAll<HTMLSpanElement>('span[title="Delete provider"]')
+    const confirmDeletes = () => document.body.querySelectorAll<HTMLSpanElement>('span[title="Click again to confirm deletion"]')
+    expect(deletes().length).toBe(2)
+    await act(async () => {
+      deletes()[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await flush()
+    expect(deletes().length).toBe(1)
+    expect(confirmDeletes().length).toBe(1)
+    await act(async () => {
+      confirmDeletes()[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await flush()
+
+    await act(async () => {
+      closeButton().click()
+    })
+    await flush()
+    expect(useSettingsStore.getState().open).toBe(true)
+    expect(bannerText()).toContain('unset or no longer valid')
+    expect(bannerText()).toContain('click Close again to discard unsaved changes')
+
+    // The remedy: pick the surviving model from the Default model picker.
+    // This unlocks the close and must disarm the stale arm.
+    const pickerTrigger = document.body.querySelector<HTMLButtonElement>('button[aria-label="Default model"]')
+    expect(pickerTrigger).not.toBeNull()
+    await act(async () => {
+      // Radix's DropdownMenuTrigger toggles on `pointerdown`, not `click`.
+      // The act flush renders the portaled menu synchronously — no timer.
+      pickerTrigger!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+    })
+    const pickerItems = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+    const haiku = pickerItems.find((i) => i.textContent?.includes('claude-3-haiku'))
+    expect(haiku).toBeDefined()
+    await act(async () => {
+      haiku!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await flush()
+    expect(bannerText()).not.toContain('unset or no longer valid')
+
+    // Episode 2: a fresh held change — delete the NEW model-owner (now a
+    // two-click confirm too, since it owns the default). The first close
+    // must warn again (block + arm), not silently discard.
+    expect(deletes().length).toBe(1)
+    await act(async () => {
+      deletes()[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await flush()
+    expect(deletes().length).toBe(0)
+    expect(confirmDeletes().length).toBe(1)
+    await act(async () => {
+      confirmDeletes()[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await flush()
+
+    await act(async () => {
+      closeButton().click()
+    })
+    await flush()
+    expect(useSettingsStore.getState().open).toBe(true)
+    expect(bannerText()).toContain('unset or no longer valid')
+    expect(bannerText()).toContain('click Close again to discard unsaved changes')
+
+    // The re-armed explicit discard still closes on the second attempt.
+    await act(async () => {
+      closeButton().click()
+    })
+    await flush()
+    expect(useSettingsStore.getState().open).toBe(false)
+  })
+
+  it('blocks close with the no-default message when the loaded draft and the backend both lack a default', async () => {
+    // Both-empty cell: the LLM tab loaded, its draft default is empty, and
+    // the probe confirms nothing is configured — blocking is right, but the
+    // honest cause is "no default", not a held change.
+    mocks.hasDefaultModel.mockResolvedValue(false)
+    useSettingsStore.setState({ open: true, activeTab: 'llm' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    await act(async () => {
+      closeButton().click()
+    })
+    await flush()
+
+    expect(useSettingsStore.getState().open).toBe(true)
+    expect(bannerText()).toContain('Default model is not configured.')
+    expect(bannerText()).toContain('click Close again to skip onboarding')
+    expect(bannerText()).not.toContain('discard the unsaved default-model change')
+
+    // The second close is the explicit skip-onboarding discard: nothing is
+    // configured anywhere, so closing loses nothing and must not trap the
+    // app behind the modal veto.
+    await act(async () => {
+      closeButton().click()
+    })
+    await flush()
+
+    expect(useSettingsStore.getState().open).toBe(false)
+  })
+
+  it('closes after the probe confirms a default model is configured (the LLM tab was never visited)', async () => {
+    // The draft default is unknown — the LLM tab never mounted — so the
+    // probe's verdict rules: a persisted default allows the close.
     mocks.hasDefaultModel.mockResolvedValue(true)
     useSettingsStore.setState({ open: true, activeTab: 'general' })
     act(() => {
@@ -365,6 +559,244 @@ describe('SettingsModal close flow', () => {
     expect(mocks.hasDefaultModel).toHaveBeenCalledTimes(1)
     expect(useSettingsStore.getState().open).toBe(false)
     expect(bannerText()).not.toContain('Default model is not configured.')
+  })
+
+  it('fails open when the LLM config load failed (the draft default is unknown, not empty)', async () => {
+    // The probe is not even consulted: the LLM tab's failure state owns the
+    // recovery ("reopen the settings dialog to retry"), which requires
+    // closing to be possible.
+    mocks.getConfig.mockRejectedValue(new Error('backend unavailable'))
+    mocks.hasDefaultModel.mockResolvedValue(true)
+    useSettingsStore.setState({ open: true, activeTab: 'llm' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    await act(async () => {
+      closeButton().click()
+    })
+    await flush()
+
+    expect(mocks.hasDefaultModel).not.toHaveBeenCalled()
+    expect(useSettingsStore.getState().open).toBe(false)
+    // The deliberately-triggered load failure is logged at its source and
+    // intercepted here.
+    expect(mocks.loggerError).toHaveBeenCalledWith('Failed to load LLM config:', expect.any(Error))
+  })
+
+  it('warns once with a save-failed banner after a rejected structural save, then lets the second close discard', async () => {
+    mocks.getConfig.mockResolvedValue({
+      loaded: true,
+      llm: {
+        auto_retry_max_seconds: 3600,
+        default_model: 'claude-3-opus',
+        anthropic: {
+          anthropic: { api_key: '', models: ['claude-3-opus'] },
+          work: { api_key: '', models: ['claude-3-haiku'] },
+        },
+      },
+    })
+    mocks.updateLLMConfig.mockRejectedValue(new Error('invalid LLM configuration: rejected by the backend'))
+    useSettingsStore.setState({ open: true, activeTab: 'llm' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    // Delete the non-owner instance 'work': one click (it does not own the
+    // default), the immediate structural save is rejected, and the failure
+    // surfaces to the close gate.
+    const deletes = document.body.querySelectorAll<HTMLSpanElement>('span[title="Delete provider"]')
+    expect(deletes.length).toBe(2)
+    await act(async () => {
+      deletes[1]!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await flush()
+
+    // First close: blocked with the save-failed warning.
+    await act(async () => {
+      closeButton().click()
+    })
+    await flush()
+    expect(useSettingsStore.getState().open).toBe(true)
+    expect(bannerText()).toContain('could not be saved')
+
+    // Second close: the explicit discard goes through, cancels the retained
+    // retry snapshot, and clears the persistent error banner — no retry of
+    // the rejected payload is issued.
+    await act(async () => {
+      closeButton().click()
+    })
+    await flush()
+    expect(useSettingsStore.getState().open).toBe(false)
+    expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(1)
+    expect(bannerText()).not.toContain('Saving the LLM configuration failed:')
+    // The deliberately-triggered save rejection is logged at its source and
+    // intercepted here.
+    expect(mocks.loggerError).toHaveBeenCalledWith('Failed to save LLM config:', expect.any(Error))
+  })
+
+  it('re-arms the save-failed warning for a second identical rejection', async () => {
+    mocks.getConfig.mockResolvedValue({
+      loaded: true,
+      llm: {
+        auto_retry_max_seconds: 3600,
+        default_model: 'claude-3-opus',
+        anthropic: {
+          anthropic: { api_key: '', models: ['claude-3-opus'] },
+          work: { api_key: '', models: ['claude-3-haiku'] },
+          extra: { api_key: '', models: ['claude-3-haiku'] },
+        },
+      },
+    })
+    mocks.updateLLMConfig.mockRejectedValue(new Error('invalid LLM configuration: rejected by the backend'))
+    useSettingsStore.setState({ open: true, activeTab: 'llm' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    // First rejection: delete the non-owner instance 'work' — an immediate
+    // structural save (no debounce), rejected by the backend.
+    let deletes = document.body.querySelectorAll<HTMLSpanElement>('span[title="Delete provider"]')
+    expect(deletes.length).toBe(3)
+    await act(async () => {
+      deletes[1]!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await flush()
+
+    // First close: blocked with the save-failed warning (first cycle).
+    await act(async () => {
+      closeButton().click()
+    })
+    await flush()
+    expect(useSettingsStore.getState().open).toBe(true)
+    expect(bannerText()).toContain('could not be saved')
+
+    // Second rejection with the IDENTICAL text: delete the remaining
+    // non-owner instance 'extra' (the rejected delete stayed applied
+    // locally). The count-keyed gate must re-arm the warning even without
+    // an intervening successful save — identical messages still get their
+    // own cycle because the gate counts rejections, not their text.
+    deletes = document.body.querySelectorAll<HTMLSpanElement>('span[title="Delete provider"]')
+    expect(deletes.length).toBe(2)
+    await act(async () => {
+      deletes[1]!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await flush()
+
+    // Second close: re-armed — the warning is shown again for the new
+    // rejection despite the identical message.
+    await act(async () => {
+      closeButton().click()
+    })
+    await flush()
+    expect(useSettingsStore.getState().open).toBe(true)
+    expect(bannerText()).toContain('could not be saved')
+
+    // Third close: the explicit discard goes through — cancels the retained
+    // retry snapshot synchronously and clears the persistent error banner;
+    // no retry of the rejected payloads is issued.
+    await act(async () => {
+      closeButton().click()
+    })
+    await flush()
+    expect(useSettingsStore.getState().open).toBe(false)
+    expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(2)
+    const saveRejections = mocks.loggerError.mock.calls.filter((c) => c[0] === 'Failed to save LLM config:')
+    expect(saveRejections).toHaveLength(2)
+    expect(bannerText()).not.toContain('Saving the LLM configuration failed:')
+    // The deliberately-triggered save rejections are logged at their source
+    // and intercepted here.
+    expect(mocks.loggerError).toHaveBeenCalledWith('Failed to save LLM config:', expect.any(Error))
+  })
+
+  it('warns on the first close of a fresh session carrying a stale save failure, and keeps the error visible while blocked', async () => {
+    mocks.getConfig.mockResolvedValue({
+      loaded: true,
+      llm: {
+        auto_retry_max_seconds: 3600,
+        default_model: 'claude-3-opus',
+        anthropic: {
+          anthropic: { api_key: '', models: ['claude-3-opus'] },
+          work: { api_key: '', models: ['claude-3-haiku'] },
+        },
+      },
+    })
+    mocks.updateLLMConfig.mockRejectedValue(new Error('invalid LLM configuration: rejected by the backend'))
+    useSettingsStore.setState({ open: true, activeTab: 'llm' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    // Session 1: queue a debounced edit (expand the 'work' accordion, commit
+    // an API-key draft) and close inside the debounce window — the unmount
+    // flush fires the save AFTER the dialog is already closed, and its
+    // rejection must surface on the NEXT open.
+    const header = document.body.querySelector<HTMLButtonElement>('button[title="work"]')
+    expect(header).not.toBeNull()
+    await act(async () => {
+      header!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    const keyInput = document.body.querySelector<HTMLInputElement>('input[placeholder="Enter API key"]')
+    expect(keyInput).not.toBeNull()
+    const nativeInputValueSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      nativeInputValueSetter.call(keyInput!, 'zz')
+      keyInput!.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      // The draft commits on blur — focus first so the blur event fires.
+      keyInput!.focus()
+      keyInput!.blur()
+    })
+    await act(async () => {
+      closeButton().click()
+    })
+    // The dialog closed through the fast path (no failure was known yet);
+    // the unmount-flush save lands afterwards and is rejected. Barrier on
+    // the source-logged report — the two late host state updates it drives
+    // stay inside this act boundary.
+    await act(async () => {
+      await flush()
+      await vi.waitFor(() => {
+        expect(mocks.loggerError).toHaveBeenCalledWith('Failed to save LLM config:', expect.any(Error))
+      })
+    })
+    expect(useSettingsStore.getState().open).toBe(false)
+    expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(1)
+    // The deliberately-triggered flush rejection is logged at its source and
+    // intercepted here.
+    expect(mocks.loggerError).toHaveBeenCalledWith('Failed to save LLM config:', expect.any(Error))
+
+    // Session 2: reopen — the stale failure is visible…
+    await act(async () => {
+      useSettingsStore.setState({ open: true, activeTab: 'general' })
+    })
+    await flush()
+    expect(bannerText()).toContain('Saving the LLM configuration failed:')
+    // …and the first close WARNS (the stale failure armed the gate) instead
+    // of falling through the stale-error arm straight into a silent discard,
+    // which would cancel a legitimate pending edit of THIS session.
+    await act(async () => {
+      closeButton().click()
+    })
+    await flush()
+    expect(useSettingsStore.getState().open).toBe(true)
+    expect(bannerText()).toContain('could not be saved')
+    // The standing error stays on screen in the blocked state — the warn
+    // banner says "review the error above".
+    expect(bannerText()).toContain('Saving the LLM configuration failed:')
+    // Only the second close discards. The discard arms the sync handle, so
+    // the unmount flush after this close persists nothing (still 1 call).
+    await act(async () => {
+      closeButton().click()
+    })
+    await flush()
+    expect(useSettingsStore.getState().open).toBe(false)
+    expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(1)
   })
 
   it('fails open: closes when the probe errors', async () => {
@@ -635,6 +1067,31 @@ describe('SettingsModal General tab: prompt suggestions gate', () => {
     const section = sidebarHeader!.closest('div.flex.flex-col')
     expect(section).not.toBeNull()
     expect(section!.parentElement!.className).toContain('space-y-6')
+  })
+})
+
+describe('SettingsModal General tab: diagnostics block', () => {
+  it('renders the Diagnostics block right after Log Level, ungated', async () => {
+    // The two observability controls group together: the block follows the
+    // Log Level block inside the General stack, on every host/transport
+    // (no experimental or platform gate — the RPC works in No Project too).
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    const block = document.body.querySelector<HTMLElement>('[data-testid="diagnostics-settings"]')
+    expect(block).not.toBeNull()
+    expect(block!.textContent).toContain('Diagnostics')
+    expect(block!.querySelector('button[data-testid="diagnostics-collect"]')).not.toBeNull()
+
+    const stack = block!.closest('div.space-y-6')
+    expect(stack).not.toBeNull()
+    const children = Array.from(stack!.children)
+    const logLevelIdx = children.findIndex((el) => el.textContent?.includes('Log Level'))
+    expect(logLevelIdx).toBeGreaterThanOrEqual(0)
+    expect(children.indexOf(block!)).toBe(logLevelIdx + 1)
   })
 })
 
@@ -1140,6 +1597,28 @@ describe('SettingsModal settings search', () => {
     expect(bannerText()).toContain('Play a tone when a task finishes, needs your input, or fails')
   })
 
+  it('highlights a match inside the Diagnostics description', async () => {
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    // 'goroutine' lives in the diagnostics unit's description only; the block
+    // renders that corpus string through HighlightedText, so its <p> carries a
+    // <mark> (the plain-string interpolation this replaces showed none).
+    await typeSearch('goroutine')
+    await flush()
+
+    const block = document.body.querySelector<HTMLElement>('[data-testid="diagnostics-settings"]')
+    expect(block).not.toBeNull()
+    const description = block!.querySelector('p')
+    expect(description).not.toBeNull()
+    const mark = description!.querySelector('mark')
+    expect(mark).not.toBeNull()
+    expect(mark!.textContent).toBe('goroutine')
+  })
+
   it('highlights matched titles and descriptions inside the content blocks', async () => {
     // The proxy block renders its inner rows only for an enabled proxy, so
     // the Bypass List row needs a config that actually turns it on.
@@ -1379,8 +1858,9 @@ describe('SettingsModal settings search', () => {
 
     await typeSearch('proxy')
 
-    // hasDefaultModel resolves true (the beforeEach default), so the slow
-    // close path closes the dialog.
+    // The LLM tab was never visited (load state 'pending'), so the probe's
+    // verdict rules — it resolves true (the beforeEach default) and the
+    // close goes through.
     await act(async () => {
       closeButton().click()
     })
@@ -1481,8 +1961,24 @@ describe('SettingsModal settings search', () => {
     expect(bannerText()).toContain('Silent-mode policies')
   })
 
-  it("does not match the Linux-only Webview GPU unit off a Linux host", async () => {
-    platformState.linux = false
+  it('does not match the webview GPU unit where the regulator is unavailable', async () => {
+    // Availability rides the webviewGpuStore (the backend RPC's
+    // linux||windows union) — not a host probe: seeding a macOS-shaped
+    // answer (available=false) makes both the corpus gate and the render
+    // gate hide the block.
+    useWebviewGpuStore.setState({
+      info: {
+        setting: 'auto',
+        running: 'on-demand',
+        running_source: 'auto',
+        fallback: null,
+        restart_required: false,
+        linux_only: false,
+        available: false,
+        binary_only: false,
+      },
+      loaded: true,
+    })
     useSettingsStore.setState({ open: true, activeTab: 'general' })
     act(() => {
       root.render(<SettingsModal />)
@@ -1491,15 +1987,29 @@ describe('SettingsModal settings search', () => {
 
     await typeSearch('gpu')
 
-    // WebviewGpuPolicySettings renders null off Linux, so the query must
-    // find nothing at all — the empty state, not a General tab whose every
-    // other block the query already filtered out.
+    // WebviewGpuPolicySettings renders null where available=false, so the
+    // query must find nothing at all — the empty state, not a General tab
+    // whose every other block the query already filtered out.
     expect(tabLabels()).toEqual([])
     expect(bannerText()).toContain('No settings match')
   })
 
-  it("'gpu' on a Linux host reaches the General tab and renders the GPU block", async () => {
-    platformState.linux = true
+  it("'gpu' reaches the General tab and renders the GPU block when available", async () => {
+    // Seed the store with an authoritative available=true answer (Linux or
+    // Windows — the corpus gate and the render gate read the same source).
+    useWebviewGpuStore.setState({
+      info: {
+        setting: 'auto',
+        running: 'on-demand',
+        running_source: 'auto',
+        fallback: null,
+        restart_required: false,
+        linux_only: true,
+        available: true,
+        binary_only: false,
+      },
+      loaded: true,
+    })
     useSettingsStore.setState({ open: true, activeTab: 'general' })
     act(() => {
       root.render(<SettingsModal />)
@@ -1639,5 +2149,58 @@ describe('SettingsModal settings search — inner rows of matched blocks', () =>
     expect(text).not.toContain('Use proxy')
     expect(text).not.toContain('Proxy URL')
     expect(text).not.toContain('TLS Certificate Directory')
+  })
+})
+
+// A typed-instance-vs-compatible name conflict (hand-edited YAML) is NOT a
+// save rejection: the backend persists it and reports the shadowing through
+// configLoadErrors → config_errors. The Settings header surfaces it via the
+// existing ConfigWarningBanner, so the operator learns why the record is
+// invisible in the provider list.
+describe('SettingsModal header: provider name conflict warning', () => {
+  const SHADOW_WARNING =
+    'llm.openai_compatible.chatgpt is shadowed by the typed instance of the same name and is hidden from the provider list; the record stays in the file until removed or renamed'
+
+  function configWithShadowing() {
+    return {
+      loaded: true,
+      config_errors: [SHADOW_WARNING],
+      llm: {
+        auto_retry_max_seconds: 3600,
+        default_model: '',
+        anthropic: {},
+        chatgpt: { chatgpt: { api_key: '', models: [] } },
+        kimi: {},
+        openai_compatible: {
+          chatgpt: { api_key: '', base_url: 'http://localhost:1234', models: [] },
+        },
+        anthropic_compatible: {},
+      },
+    }
+  }
+
+  it('renders the typed-vs-compatible conflict warning in the header banner', async () => {
+    mocks.getConfig.mockResolvedValue(configWithShadowing())
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    expect(bannerText()).toContain('Configuration warning')
+    expect(bannerText()).toContain(SHADOW_WARNING)
+  })
+
+  it('renders no banner when the config carries no errors', async () => {
+    const config = configWithShadowing()
+    mocks.getConfig.mockResolvedValue({ ...config, config_errors: [] })
+    useSettingsStore.setState({ open: true, activeTab: 'general' })
+    act(() => {
+      root.render(<SettingsModal />)
+    })
+    await flush()
+
+    expect(bannerText()).not.toContain('Configuration warning')
+    expect(bannerText()).not.toContain('shadowed by the typed instance')
   })
 })

@@ -12,101 +12,122 @@ package gittrust
 import (
 	"path/filepath"
 	"sync"
+
+	"github.com/v0lka/fl1nt/pathutil"
 )
 
 var (
 	mu           sync.RWMutex
-	roots        = make(map[string]string) // spelling → semantic fingerprint ("" = no recorded identity)
+	roots        = make(map[string]string) // canonical key → semantic fingerprint ("" = no recorded identity)
 	driftHandler func(root string)
 )
 
-// Entry is one mirrored trusted repository: the registry root (the form
-// spawn-layer probes match exactly) plus the semantic fingerprint the trust
-// decision bound at TrustGitRepo time. An empty SemanticFingerprint marks an
-// entry whose decision cannot be verified (a legacy record awaiting its
-// next-open migration): the spawn layer refuses raw git for it, fail-closed.
+// Entry is one mirrored trusted repository: the registry root (brought to
+// the canonical key by the registry itself — see registryKey) plus the
+// semantic fingerprint the trust decision bound at TrustGitRepo time. An
+// empty SemanticFingerprint marks an entry whose decision cannot be verified
+// (a legacy record awaiting its next-open migration): the spawn layer
+// refuses raw git for it, fail-closed.
 type Entry struct {
 	Root                string
 	SemanticFingerprint string
 }
 
-// spellings returns the cleaned path plus its symlink-resolved spelling (when
-// different): user-facing storage keeps the lexical form, git's worktree
-// pointers carry canonical paths (macOS /var → /private/var) — one root, two forms.
-func spellings(root string) []string {
-	cleaned := filepath.Clean(root)
-	out := []string{cleaned}
-	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil && resolved != cleaned {
-		out = append(out, resolved)
+// registryKey returns the ONE key a root is stored, looked up and evicted
+// under: pathutil.CanonicalPath — Clean'd, symlink-resolved and re-spelled
+// in the on-disk letter case. A single canonical key per root is what keeps
+// the two aliasing families from forking the registry — macOS /var →
+// /private/var on the symlink side, the user's "…/Flawgate" against git's
+// "…/flawgate" on the case-insensitive side — AND what makes eviction
+// complete: an entry registered under one spelling is removed by an
+// eviction arriving under any other, because both derive the same key. The
+// earlier two-key form (lexical beside resolved) could leave the lexical
+// key behind as a zombie trust after an eviction that arrived in the
+// resolved spelling. A root whose canonical form cannot be derived (it
+// vanished, an ancestor is unreadable) keys on its cleaned spelling, so
+// registration and lookup still agree while the root stays unresolvable.
+//
+// Every operation derives the key BEFORE taking the registry lock, because
+// CanonicalPath touches the filesystem — a ReadDir per path component, an
+// Lstat per re-spelled component, EvalSymlinks — and Go's RWMutex admits no
+// new readers while a writer waits: a Trust/Untrust whose root sits on a
+// stalled volume would otherwise block every git spawn's IsTrusted for the
+// mount timeout. Under the lock only the map access happens. ok=false for
+// the roots that are never registered — "", "." and the filesystem root —
+// which are therefore never trusted either.
+func registryKey(root string) (key string, ok bool) {
+	root = filepath.Clean(root)
+	if root == "" || root == "." || root == string(filepath.Separator) {
+		return "", false
 	}
-	return out
+	return pathutil.CanonicalPath(root), true
 }
 
-// Trust adds root (both spellings) to the trusted set without a semantic
-// fingerprint; callers must pass the repository trust root resolved via
-// workspace.ResolveGitTrustRoot. The spawn layer treats a fingerprint-less
-// entry as an unverifiable decision and keeps the hardened path — tests that
-// exercise raw spawns must register through TrustWithFingerprint (or
-// ReplaceEntries) instead.
+// Trust adds root (under its canonical key) to the trusted set without a
+// semantic fingerprint; callers must pass the repository trust root resolved
+// via workspace.ResolveGitTrustRoot. The spawn layer treats a
+// fingerprint-less entry as an unverifiable decision and keeps the hardened
+// path — tests that exercise raw spawns must register through
+// TrustWithFingerprint (or ReplaceEntries) instead.
 func Trust(root string) {
 	TrustWithFingerprint(root, "")
 }
 
-// TrustWithFingerprint registers root (both spellings) bound to the given
-// semantic fingerprint — the form the backend's registry mirror produces.
+// TrustWithFingerprint registers root (under its canonical key) bound to the
+// given semantic fingerprint — the form the backend's registry mirror
+// produces. The key is derived before the lock (see registryKey).
 func TrustWithFingerprint(root, semanticFingerprint string) {
-	root = filepath.Clean(root)
-	if root == "" || root == "." || root == string(filepath.Separator) {
+	key, ok := registryKey(root)
+	if !ok {
 		return
 	}
 	mu.Lock()
-	for _, spelling := range spellings(root) {
-		roots[spelling] = semanticFingerprint
-	}
+	roots[key] = semanticFingerprint
 	mu.Unlock()
 }
 
-// Untrust removes root from the trusted set (both spellings) and reports
-// whether an entry existed (either spelling) — the signal the drift eviction
-// uses to tell the caller that performed the eviction from a racing second.
+// Untrust removes root's canonical key from the trusted set and reports
+// whether an entry existed — the signal the drift eviction uses to tell the
+// caller that performed the eviction from a racing second. Because every
+// spelling of the root derives the same key, an eviction arriving in the
+// worktree's or git's spelling removes an entry registered in the user's.
 func Untrust(root string) bool {
-	mu.Lock()
-	existed := false
-	for _, spelling := range spellings(root) {
-		if _, ok := roots[spelling]; ok {
-			existed = true
-		}
-		delete(roots, spelling)
+	key, ok := registryKey(root)
+	if !ok {
+		return false
 	}
+	mu.Lock()
+	_, existed := roots[key]
+	delete(roots, key)
 	mu.Unlock()
 	return existed
 }
 
-// IsTrusted reports whether root is trusted under either spelling.
+// IsTrusted reports whether root's canonical key is registered.
 func IsTrusted(root string) bool {
-	mu.RLock()
-	defer mu.RUnlock()
-	for _, spelling := range spellings(root) {
-		if _, ok := roots[spelling]; ok {
-			return true
-		}
+	key, ok := registryKey(root)
+	if !ok {
+		return false
 	}
-	return false
+	mu.RLock()
+	_, trusted := roots[key]
+	mu.RUnlock()
+	return trusted
 }
 
 // SemanticFingerprint returns the semantic git-config fingerprint bound to
-// root's trust entry (either spelling). ok=false when root is not registered
-// at all; ok=true with an empty fingerprint marks a registered entry without
-// a verifiable identity — callers must keep the hardened path for it.
+// root's canonical key. ok=false when root is not registered at all;
+// ok=true with an empty fingerprint marks a registered entry without a
+// verifiable identity — callers must keep the hardened path for it.
 func SemanticFingerprint(root string) (string, bool) {
-	mu.RLock()
-	defer mu.RUnlock()
-	for _, spelling := range spellings(root) {
-		if fp, ok := roots[spelling]; ok {
-			return fp, true
-		}
+	key, ok := registryKey(root)
+	if !ok {
+		return "", false
 	}
-	return "", false
+	mu.RLock()
+	fp, registered := roots[key]
+	mu.RUnlock()
+	return fp, registered
 }
 
 // Replace swaps the entire trusted set for the given roots — the backend's
@@ -128,14 +149,23 @@ func Replace(trusted []string) {
 // security.trusted_git_repos. An empty or nil slice clears the set
 // (fail-closed).
 func ReplaceEntries(entries []Entry) {
-	set := make(map[string]string, 2*len(entries))
+	// One canonical key per repository: two config records spelling the same
+	// root differently (a legacy case-aliased duplicate) collapse onto one
+	// key — they describe one repository, and the load-time dedup keeps such
+	// duplicates out of the config in the first place. The collapse keeps the
+	// identity-bearing record: the first record establishes the key and a
+	// later one wins only when it carries a fingerprint (a re-trust records
+	// one), so a fingerprintless duplicate never downgrades a recorded
+	// identity to an unverifiable decision. Every key is derived before the
+	// lock, as in the per-root operations (see registryKey).
+	set := make(map[string]string, len(entries))
 	for _, e := range entries {
-		c := filepath.Clean(e.Root)
-		if c == "" || c == "." || c == string(filepath.Separator) {
+		key, ok := registryKey(e.Root)
+		if !ok {
 			continue
 		}
-		for _, spelling := range spellings(c) {
-			set[spelling] = e.SemanticFingerprint
+		if _, seen := set[key]; !seen || e.SemanticFingerprint != "" {
+			set[key] = e.SemanticFingerprint
 		}
 	}
 	mu.Lock()
@@ -143,7 +173,7 @@ func ReplaceEntries(entries []Entry) {
 	mu.Unlock()
 }
 
-// Snapshot returns a copy of the trusted roots (canonicalized, unsorted);
+// Snapshot returns a copy of the trusted roots (canonical keys, unsorted);
 // the slice is safe to mutate.
 func Snapshot() []string {
 	mu.RLock()
@@ -167,14 +197,16 @@ func SetDriftHandler(fn func(root string)) {
 }
 
 // EvictDrifted evicts a repository the spawn layer caught drifting from its
-// recorded trust decision (both spellings) and — when THIS call performed
-// the eviction — reports the drift to the registered handler outside the
-// registry lock; the handler mirrors config state and may re-enter Replace.
-// The registry eviction stands even with no handler: raw git refuses
-// immediately, fail-closed. Gating the report on the eviction transition
-// keeps a racing second spawn (both caught the same drift, one entry) from
-// firing the handler twice — a duplicate user warning for one incident.
-// Returns whether this call performed the eviction.
+// recorded trust decision (its canonical key, whichever spelling the spawn
+// arrived in) and — when THIS call performed the eviction — reports the
+// drift to the registered handler outside the registry lock, with the
+// cleaned path the spawn arrived in; the handler mirrors config state and
+// may re-enter Replace. The registry eviction stands even with no handler:
+// raw git refuses immediately, fail-closed. Gating the report on the
+// eviction transition keeps a racing second spawn (both caught the same
+// drift, one entry) from firing the handler twice — a duplicate user
+// warning for one incident. Returns whether this call performed the
+// eviction.
 func EvictDrifted(root string) bool {
 	evicted := Untrust(root)
 	if !evicted {

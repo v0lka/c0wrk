@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { createProject, pickDirectory } from '@/api/projects'
 import { isWebTransport } from '@/api/runtime'
 import { useProjectSwitchState } from '@/hooks/useProjectSwitchState'
@@ -34,6 +34,8 @@ export function CreateProjectDialog({ open, onOpenChange }: CreateProjectDialogP
   const [name, setName] = useState('')
   const [externalPath, setExternalPath] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [picking, setPicking] = useState(false)
+  const pickInFlight = useRef(false)
   const switchProjectWithState = useProjectSwitchState()
 
   const reset = () => {
@@ -42,6 +44,10 @@ export function CreateProjectDialog({ open, onOpenChange }: CreateProjectDialogP
   }
 
   const handlePickDir = async () => {
+    // A second click can arrive before React disables the button.
+    if (pickInFlight.current) return
+    pickInFlight.current = true
+    setPicking(true)
     try {
       const path = await pickDirectory()
       if (path) {
@@ -49,12 +55,15 @@ export function CreateProjectDialog({ open, onOpenChange }: CreateProjectDialogP
         if (!name) setName(pathBasename(path))
       }
     } catch {
-      // user cancelled
+      // The API logs picker failures. Keep the previous directory.
+    } finally {
+      pickInFlight.current = false
+      setPicking(false)
     }
   }
 
   const handleSubmit = async () => {
-    if (!name.trim() || !externalPath) return
+    if (!name.trim() || !externalPath || pickInFlight.current) return
     setSubmitting(true)
     try {
       const project = await createProject(name.trim(), externalPath)
@@ -91,6 +100,7 @@ export function CreateProjectDialog({ open, onOpenChange }: CreateProjectDialogP
                 size="sm"
                 className="gap-1.5 w-full justify-start"
                 onClick={handlePickDir}
+                disabled={picking || submitting}
               >
                 <FolderOpen className="size-4" />
                 {externalPath ? 'Change directory' : 'Choose directory'}
@@ -127,7 +137,7 @@ export function CreateProjectDialog({ open, onOpenChange }: CreateProjectDialogP
           </Button>
           <Button
             onClick={handleSubmit}
-            disabled={!name.trim() || !externalPath || submitting || web}
+            disabled={!name.trim() || !externalPath || picking || submitting || web}
             title={
               web ? 'Creating projects is only available in the desktop app.' : undefined
             }

@@ -71,6 +71,7 @@ function makeProject(overrides: Partial<ProjectInfo> = {}): ProjectInfo {
     workspace_path: '/ws',
     is_external: true,
     is_no_project: false,
+    archived: false,
     created_at: new Date(0).toISOString(),
     last_active_at: new Date(0).toISOString(),
     ...overrides,
@@ -270,7 +271,7 @@ describe('VectorSearchFilters — force full project reindex action', () => {
       'runtime_error',
       expect.objectContaining({
         id: expect.any(String),
-        message: 'Index repair failed: no indexer configured',
+        message: 'Index request failed: no indexer configured',
       }),
     )
   })

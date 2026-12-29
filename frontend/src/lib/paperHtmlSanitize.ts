@@ -21,11 +21,6 @@ import rehypeParse from 'rehype-parse'
 import { defaultSchema, sanitize, type Schema } from 'hast-util-sanitize'
 import type { Element, Root, RootContent } from 'hast'
 
-/** Hard cap on rendered paper HTML size (bytes). Documents over this cap get
- *  an explicit message instead of a render — a pathological paper.html must
- *  not freeze the UI in a multi-second parse + sanitize + React render. */
-export const PAPER_HTML_MAX_BYTES = 8 * 1024 * 1024
-
 /** Maximum number of sanitized trees retained (LRU). Sanitized paper trees are
  *  large; the papers tab shows one paper at a time, so the cache only needs to
  *  absorb tab/section switches within a paper and back-navigation. */
@@ -269,8 +264,7 @@ let misses = 0
  * paper-workspace sections re-renders the same document without re-running
  * the pipeline.
  *
- * Throws nothing for hostile input — that is the point — but assumes the
- * caller has already enforced the size cap (see {@link PAPER_HTML_MAX_BYTES}).
+ * Throws nothing for hostile input — that is the point.
  */
 export function sanitizePaperHtml(html: string): Root {
   const cached = cache.get(html)
@@ -306,9 +300,3 @@ export function resetPaperHtmlCache(): void {
   misses = 0
 }
 
-const encoder = new TextEncoder()
-
-/** UTF-8 byte length of a string (NOT `.length`, which counts UTF-16 units). */
-export function paperHtmlByteLength(html: string): number {
-  return encoder.encode(html).length
-}

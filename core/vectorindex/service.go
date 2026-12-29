@@ -216,6 +216,16 @@ type projectState struct {
 	// chunkRowsComplete).
 	chunkRows map[string]occurrenceRow
 
+	// carriedRows names the chunkRows a DELTA corpus build carried verbatim
+	// from its base (ADR-166): their documents live in the base's chunk
+	// records, never in this build's working collection, so the count rule
+	// (chunkRowsComplete) excludes them from the rows it matches against the
+	// collection. deltaFrom is the base's snapshot key, stamped into both
+	// publication records (table.json and corpus.json); "" for a full build.
+	// Both are per-working-store accumulators reset at SwitchBranch.
+	carriedRows map[string]struct{}
+	deltaFrom   string
+
 	// sidecarFlush, when installed, rides the sidecar settle boundary
 	// (saveFileHashes — every lifecycle flush, including parked states):
 	// the owning Service's §3 extras (overlay table flush, legacy sidecar
@@ -380,6 +390,16 @@ type Service struct {
 	// per specs/domains/workspace.md (No Project reset).
 	openGen atomic.Int64
 
+	// noProjectApplied is closed and replaced under s.mu (write) whenever the
+	// No Project state is installed, so a test can await the landing of a
+	// queued reset instead of polling current.projectID. Guarded by s.mu.
+	noProjectApplied chan struct{}
+
+	// openStamped, when set by a test, is called with the fresh generation
+	// right after SetProject stamps it and before it takes s.mu — the window a
+	// queued reset during an open must be observed in. Nil in production.
+	openStamped func(gen int64)
+
 	// openPending counts SetProject critical sections in flight; the
 	// background No Project applier waits on openCond until it drains, so a
 	// queued reset is applied BY the open it was stamped with, never before
@@ -462,6 +482,12 @@ type Service struct {
 	// is held while taking it (ADR-104 §4 lock ordering).
 	corpusAdoptionsMu sync.Mutex
 	corpusAdoptions   map[string]string
+
+	// aiIgnore caches the query-time .aiignore gate's resolver for the bound
+	// workspace root — one per root, built lazily by the first search under
+	// it and dropped by InvalidateAIIgnore (the watcher hint). Its own leaf
+	// mutex guards it; never held while s.mu is taken. See aiignore.go.
+	aiIgnore aiIgnoreResolverCache
 }
 
 // NewService creates a new vector index Service.
@@ -480,6 +506,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		embeddingFunc:             cfg.EmbeddingFunc,
 		batchEmbedder:             cfg.BatchEmbedder,
 		readyCh:                   make(chan struct{}),
+		noProjectApplied:          make(chan struct{}),
 		logger:                    logger,
 		telemetry:                 cfg.Telemetry,
 		hybridConfig:              ResolveHybridConfig(cfg.HybridConfig),
@@ -601,6 +628,9 @@ func (s *Service) SetProject(projectID, fullPath string, embeddingCachePaths ...
 	// same-generation one for the deferred applier (the open's last act).
 	s.openPending.Add(1)
 	gen := s.openGen.Add(1)
+	if hook := s.openStamped; hook != nil {
+		hook(gen)
+	}
 	s.mu.Lock()
 	s.dropSupersededNoProjectResetsLocked(gen)
 	// LIFO: the gen-scoped applier runs first (lock held), then the pending
@@ -795,7 +825,26 @@ func (s *Service) resetForNoProjectLocked(projectID string) {
 	// Publish the empty state explicitly: the background No Project applier
 	// reaches this path with no SetProject defer to publish for it.
 	s.publishIndexAvailabilityLocked()
+	// Wake every waiter: the No Project state has landed.
+	if s.noProjectApplied != nil {
+		close(s.noProjectApplied)
+	}
+	s.noProjectApplied = make(chan struct{})
 	s.logger.Info("project set for vector index", "projectID", projectID)
+}
+
+// noProjectAppliedCh returns a channel closed when the next No Project reset
+// lands. Callers take it BEFORE inspecting the state, so a landing in between
+// closes the channel they hold rather than being lost.
+func (s *Service) noProjectAppliedCh() <-chan struct{} {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.noProjectApplied == nil {
+		// A Service built by the maintenance-only constructor carries no
+		// broadcast: hand out an already-closed channel so waiters proceed.
+		return closedChan()
+	}
+	return s.noProjectApplied
 }
 
 // parkCurrentLocked retires the current project state (caller holds s.mu): it
@@ -1044,6 +1093,17 @@ func (s *Service) browseWithFilter(ctx context.Context, topK int, fileFilter str
 	// against the tree that is asking, not the tree that indexed the chunk.
 	root := s.current.workspaceRoot
 
+	// The query-time .aiignore gate (aiignore.go) covers the browse
+	// enumeration exactly as it covers search: a chunk whose source path is
+	// .aiignored under the requesting root is never served, whatever the
+	// index walk admitted. A resolver that cannot be built fails the browse
+	// rather than enumerate unfiltered.
+	gate, gateErr := s.aiIgnoreGateFor(ctx, root)
+	if gateErr != nil {
+		s.mu.RUnlock()
+		return nil, gateErr
+	}
+
 	// Embedding-free enumeration (see unitQueryVector): dim == 0 keeps the
 	// embedding-bearing path; the fileFilter below still narrows the set.
 	// The overlay leg serves up to topK of the root's OWN documents; the
@@ -1099,6 +1159,9 @@ func (s *Service) browseWithFilter(ctx context.Context, topK int, fileFilter str
 		}
 		seen[r.ID] = struct{}{}
 		sr := resultToSearchResult(r, root)
+		if gate.ignored(sr.FilePath) {
+			continue
+		}
 
 		if fileFilter != "" {
 			if !matchFilePathPattern(fileFilter, sr.FilePath) {

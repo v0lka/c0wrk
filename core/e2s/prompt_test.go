@@ -375,3 +375,121 @@ func TestBuildSystemPrompt_ToolsBudget(t *testing.T) {
 			len(prompt), budget, len(descs), rawSchemaBytes)
 	}
 }
+
+// skillsSectionDescs is the descriptor set the skills-section tests use:
+// read_file and read_skill_resource independently present or stripped (the
+// default preset carries both; e2s.tools.deny / Model Profiles narrowing can
+// remove either — read_file carries no protected pin).
+func skillsSectionDescs(readFile, skillResource bool) []sdktools.ToolDescriptor {
+	var descs []sdktools.ToolDescriptor
+	if readFile {
+		descs = append(descs, sdktools.ToolDescriptor{Name: "read_file", Group: sdktools.GroupLocalRead})
+	}
+	if skillResource {
+		descs = append(descs, sdktools.ToolDescriptor{Name: "read_skill_resource", Group: sdktools.GroupSystem})
+	}
+	return descs
+}
+
+// TestSkillsSection_RendersDirectoryAndResourceHint pins the E2S mirror of
+// the Conductor's "## Active Skills" contract: while read_skill_resource is
+// in the catalog the preamble names it (read_skill_resource(skill, <relative
+// path>)), each skill with a directory renders its "Directory:" line, an
+// empty DirPath renders no line (and no blank-line artifact — stripping the
+// rendered line reproduces the empty-DirPath output byte-for-byte), bodies
+// stay verbatim, and no skills render no section.
+func TestSkillsSection_RendersDirectoryAndResourceHint(t *testing.T) {
+	if got := skillsSection(nil, skillsSectionDescs(true, true)); got != "" {
+		t.Errorf("no skills must render no section, got %q", got)
+	}
+
+	withDir := skillsSection([]SkillSection{{
+		Name:        "explore",
+		Description: "think first",
+		DirPath:     "/skills/explore",
+		Body:        "Body of skill.",
+	}}, skillsSectionDescs(true, true))
+	for _, want := range []string{
+		"## Active Skills",
+		"read_skill_resource(skill, <path relative to the skill's directory>)",
+		"### Skill: explore",
+		"Description: think first",
+		"Directory: /skills/explore",
+		"Body of skill.",
+	} {
+		if !strings.Contains(withDir, want) {
+			t.Errorf("skills section missing %q:\n%s", want, withDir)
+		}
+	}
+
+	withoutDir := skillsSection([]SkillSection{{
+		Name:        "explore",
+		Description: "think first",
+		Body:        "Body of skill.",
+	}}, skillsSectionDescs(true, true))
+	if strings.Contains(withoutDir, "Directory:") {
+		t.Errorf("empty DirPath must render no Directory line:\n%s", withoutDir)
+	}
+	if strings.Replace(withDir, "Directory: /skills/explore\n", "", 1) != withoutDir {
+		t.Errorf("empty DirPath rendering differs from the Directory line being stripped:\nwith:    %q\nwithout: %q", withDir, withoutDir)
+	}
+}
+
+// TestSkillsSection_ResourceToolStrippedNamesReadFileRoute pins the prompt/
+// catalog contract when the same narrowing that built the catalog
+// (e2s.tools.deny, Model Profiles essential tools) removed
+// read_skill_resource: the preamble must stop naming the tool (a prompt line
+// naming a catalog-rejected tool is an invalid_call invitation — the loop's
+// dispatch gate enforces membership) and name the read_file route instead —
+// the skill directories are attached as allowed containment roots either
+// way, so absolute-path reads still work.
+func TestSkillsSection_ResourceToolStrippedNamesReadFileRoute(t *testing.T) {
+	skills := []SkillSection{{
+		Name:        "explore",
+		Description: "think first",
+		DirPath:     "/skills/explore",
+		Body:        "Body of skill.",
+	}}
+
+	got := skillsSection(skills, skillsSectionDescs(true, false))
+	if strings.Contains(got, "read_skill_resource") {
+		t.Errorf("preamble must not name the stripped tool:\n%s", got)
+	}
+	for _, want := range []string{
+		"read_file",
+		"absolute path under the skill's Directory",
+		"Directory: /skills/explore",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("narrowed skills section missing %q:\n%s", want, got)
+		}
+	}
+}
+
+// TestSkillsSection_BothReadToolsStrippedNamesNoTool pins the last fallback
+// rung of the prompt/catalog contract: when the narrowing removed
+// read_skill_resource AND read_file (read_file carries no Model Profiles
+// pin, so an essential-tools profile or e2s.tools.deny can strip it), the
+// preamble names NO specific tool — only the absolute-path route under the
+// Directory — because naming either absent tool would instruct a call the
+// dispatch gate rejects as an invalid_call.
+func TestSkillsSection_BothReadToolsStrippedNamesNoTool(t *testing.T) {
+	skills := []SkillSection{{
+		Name:    "explore",
+		DirPath: "/skills/explore",
+		Body:    "Body of skill.",
+	}}
+
+	got := skillsSection(skills, skillsSectionDescs(false, false))
+	if strings.Contains(got, "read_skill_resource") || strings.Contains(got, "read_file") {
+		t.Errorf("preamble must not name a stripped tool:\n%s", got)
+	}
+	for _, want := range []string{
+		"by absolute path under the skill's Directory",
+		"Directory: /skills/explore",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("fully narrowed skills section missing %q:\n%s", want, got)
+		}
+	}
+}

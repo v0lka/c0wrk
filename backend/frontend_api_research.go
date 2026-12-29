@@ -1109,7 +1109,10 @@ func (f *FrontendAPI) parseResearchRootBestEffort(researchRoot string) *research
 // lives, so c0wrk neither seeds nor unseeds it. Per-pack failures logged and
 // never fatal; classification contract in core/research/skillpack.go and
 // core/papers/skillpack.go. Serialized on researchSeedMu against the toggle
-// RPCs' applies; skill/agent caches invalidated by the pass.
+// RPCs' applies; the pass invalidates the capability catalog's entries for
+// the two global pack directories (ADR-168) — that call takes the catalog's
+// mutex and may arm its watcher for a seeded directory, so the seed lock (and
+// the configMu held above it on the toggle path) span it.
 // See specs/domains/research.md.
 func (f *FrontendAPI) seedGlobalPacks() {
 	f.seedAcquire()
@@ -1120,7 +1123,10 @@ func (f *FrontendAPI) seedGlobalPacks() {
 	// The research surface gate (research.enabled) decides whether its packs
 	// seed or unseed. Read BEFORE the seed lock: configMu nests under nothing
 	// here, and the RPC apply path takes researchSeedMu while holding
-	// configMu, so the reverse order would risk a deadlock. A nil config
+	// configMu, so the reverse order would risk a deadlock. The capability
+	// catalog's mutex is the one lock taken UNDER researchSeedMu (the pass's
+	// invalidation of the seeded directories, ADR-168); the catalog never
+	// takes configMu or researchSeedMu, so no cycle closes. A nil config
 	// fail-opens (unset gates mean on). Then re-read INSIDE the lock from the
 	// researchSeedMu-guarded gate mirror, written by the toggle RPC's apply
 	// before its disk pass: a toggle that landed between the two reads is

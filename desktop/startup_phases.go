@@ -149,6 +149,9 @@ func (a *App) setToolInstallPending(tools []toolmanager.ToolSpec) {
 func (a *App) buildToolFatalActions() backend.ToolFatalActions {
 	return backend.ToolFatalActions{
 		Dialog: func(ctx context.Context, message string) {
+			// This error must be shown before Quit, even if a picker is open.
+			a.nativeDialogMu.Lock()
+			defer a.nativeDialogMu.Unlock()
 			_, _ = wailsRuntime.MessageDialog(ctx, wailsRuntime.MessageDialogOptions{
 				Type:          wailsRuntime.ErrorDialog,
 				Title:         "Tool Installation Failed",
@@ -623,6 +626,14 @@ func (a *App) buildConfirmCallback(uiEmit func(session.Event)) sdktools.ConfirmF
 		requestID := uuid.New().String()
 		ch := make(chan sdktools.ConfirmationResponse, 1)
 
+		// Capture the escalation-time containment scope: the task context at
+		// this moment carries the live task's allowed roots (aux work dirs,
+		// implicit temp roots, and — when skills are active — their
+		// directories, attached host-side by attachActiveSkills and invisible
+		// to any store-based reconstruction). The on-demand "Judge" action
+		// later evaluates against exactly this set, mirroring the live task.
+		escalationRoots := sdktools.SessionRoots(ctx)
+
 		// Resolve the triggering tool_call's id: the emitter records the most
 		// recent tool_call_id per session, and confirmation fires sequentially
 		// after that ToolCall (same goroutine), so the recorded id is the one
@@ -644,6 +655,7 @@ func (a *App) buildConfirmCallback(uiEmit func(session.Event)) sdktools.ConfirmF
 			reasoning:    req.JudgeReasoning,
 			toolCallID:   toolCallID,
 			disableJudge: req.DisableJudge,
+			sessionRoots: escalationRoots,
 		})
 
 		payload := session.ToolConfirmPayload{
@@ -956,40 +968,6 @@ func (a *App) startMCPReadyNotifier(ctx context.Context, log *slog.Logger) {
 		}
 		a.emit(backend.EventMCPReady)
 	}()
-}
-
-// stopEmbeddedLLM stops the supervised llama-server during Shutdown,
-// releasing the weights' RAM/VRAM early in the teardown. Idempotent; a
-// failure is logged, never fatal.
-//
-// Why "never fatal" is safe — the teardown contract (specs/domains/embedded-llm.md):
-// the supervised child is deliberately DETACHED (context.WithoutCancel, no
-// Pdeathsig/Setpgid/job-object tie), so the OS does not reclaim it when this
-// process exits. This call is the ONLY thing that terminates it, and the
-// guarantee comes from the bounded context: backend.stopEmbeddedLLM arms
-// embeddedStopTimeout (30s) around core's Stop, whose force path kills the
-// child when the single-instance gate is held by an in-flight cold load
-// (up to 15 min) — an UNBOUNDED context would hang the quit for the length
-// of the load.
-//
-// What the bound does NOT promise is that the child is always dead: a stop
-// that did not take (the wedged child surviving both signal and kill) makes
-// core's terminate return an error, and both stop paths then RE-ATTACH the
-// live run handle and record StateError — tracked, never lost. Shutdown logs
-// that error non-fatally: the ONE quit outcome that can still leave
-// llama-server running. A crash or SIGKILL runs neither this nor Shutdown:
-// the port self-heals next launch, the memory does not.
-func (a *App) stopEmbeddedLLM(ctx context.Context) {
-	if a.frontendAPI() == nil {
-		return
-	}
-	stop := a.embeddedLLMStopFn
-	if stop == nil {
-		stop = a.frontendAPI().Lifecycle().StopEmbeddedLLM
-	}
-	if err := stop(ctx); err != nil {
-		a.log().Error("failed to stop the embedded LLM server during shutdown", "error", err)
-	}
 }
 
 // initWebAccess mounts the browser web-access sidecar (ADR-101) when BOTH

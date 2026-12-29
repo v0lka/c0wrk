@@ -25,7 +25,6 @@ type appBuilder interface {
 	ReconfigureMCP(context.Context, *core.BuilderConfig) error
 	ListProviderModels(context.Context, string, *core.BuilderConfig) (core.ProviderModelsListing, error)
 	SetMCPWorkDir(string)
-	SetEmbeddedLLM(core.BuilderEmbeddedLLMConfig)
 	SetSubscriptionTokenSource(core.BuilderSubscriptionAuthConfig)
 	OptimizePrompt(context.Context, string) (*core.OptimizePromptResult, error)
 	GenerateCommitMessage(context.Context, string) (string, error)
@@ -36,23 +35,25 @@ type appBuilder interface {
 	// SDD operator DSL merges into the detection catalog (never the session
 	// tree); an empty value falls back to workspacePath.
 	SkillDirsForWorkspace(workspacePath, sddCheckoutPath string) []string
-	// GetSkillDescriptors scans an explicit discovery set (the same set
-	// SkillDirsForWorkspace returns).
+	// GetSkillDescriptors lists an explicit skill discovery set (the same set
+	// SkillDirsForWorkspace returns) — served by the capability catalog.
 	GetSkillDescriptors(dirs []string) []skills.SkillDescriptor
 	// ResolveSkillResourcePath resolves a read_skill_resource (skill, path)
 	// call over the workspace's FULL ordered discovery set (the same set
 	// SkillDirsForWorkspace returns for workspacePath — "" in CHAT mode).
 	ResolveSkillResourcePath(workspacePath, skillName, relPath string) (string, error)
 	GetBaseAgentDirs() []string
-	GetAgentDescriptors(projectAgentDir string) []agents.AgentDescriptor
+	// AgentDirsForWorkspace returns the ordered Subagent Profile discovery set
+	// for one workspace (project-local .agents/agents + base dirs).
+	AgentDirsForWorkspace(workspacePath string) []string
+	// GetAgentDescriptors lists an explicit Subagent Profile discovery set
+	// (AgentDirsForWorkspace) — served by the capability catalog.
+	GetAgentDescriptors(dirs []string) []agents.AgentDescriptor
+	// CapabilityCatalog returns the process-wide skill/agent catalog, or nil
+	// when discovery scans directly (bare test builders).
+	CapabilityCatalog() *core.CapabilityCatalog
 	ModelRegistry() *llm.ModelRegistry
 	JudgeAvailable() bool
-	// ServiceModelPin resolves the llm.service_models pin for one service key
-	// against the builder's cached router — the same resolution the service
-	// call itself performs (core resolveServiceModelOverrides, fail-soft to
-	// the default model). ok=false when no pin resolves: an unconfigured
-	// section, a dropped key, or a test double without a router.
-	ServiceModelPin(kind string) (core.ServiceModelOverride, bool)
 }
 
 // builder returns the appBuilder used by FrontendAPI: f.builderOverride in tests,

@@ -243,7 +243,7 @@ func TestApplyDefaults_SeedsMRTRSwitch(t *testing.T) {
 }
 
 // TestMRTRLimitsMirrorCore pins the cross-layer ceiling agreement the
-// embeddedllm limits doctrine requires: backend/config validates against the
+// shared-ceiling doctrine requires: backend/config validates against the
 // SAME figures core/mcpinput exports (and the fl1nt engine enforces) — a
 // bound at only one layer is one an operator can walk around by hand-editing
 // config.yaml.

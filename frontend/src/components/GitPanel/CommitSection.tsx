@@ -60,8 +60,9 @@ export function CommitSection() {
   const setCommitting = useGitPanelStore((s) => s.setCommitting);
   const setCommitError = useGitPanelStore((s) => s.setCommitError);
   const setSkipCommitSuppress = useGitPanelStore((s) => s.setSkipCommitSuppress);
-  // Commit messages run on the configured default model — no per-message pick.
-  const serviceCallTitle = useServiceCallTitle(null);
+  // The title rule is shared with the optimize-prompt button (see
+  // useServiceCallTitle).
+  const serviceCallTitle = useServiceCallTitle();
 
   // The Trust/continue flow for suppressed commits: owns the withheld
   // commit, the trust→re-commit sequence, and the force-commit path. Its

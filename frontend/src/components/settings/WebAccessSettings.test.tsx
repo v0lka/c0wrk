@@ -830,7 +830,7 @@ describe('WebAccessSettings settings search', () => {
   // The modal's provider flags: the web-access unit's own gates are handled
   // by the corpus (experimental on, desktop transport), so plain values here
   // keep the unit reachable inside the provider.
-  const FLAGS: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: false }
+  const FLAGS: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, webviewGpuAvailable: false, modelProfilesEnabled: false }
 
   /** Render the section inside the settings search provider, as the modal does. */
   async function renderInSearch(query: string) {

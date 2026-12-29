@@ -73,7 +73,6 @@ vi.mock('@/hooks/useTabController', () => ({
   useTabController: () => ({ activate: async () => {}, createAndActivate: async () => {}, writeBack: () => {} }),
 }))
 vi.mock('@/components/chat/ChatArea', () => ({ ChatArea: () => <div data-testid="chat-area" /> }))
-vi.mock('@/components/chat/BonsaiProfileBanner', () => ({ BonsaiProfileBanner: () => <div data-testid="bonsai-banner" /> }))
 vi.mock('@/components/layout/StatusBar', () => ({ StatusBar: () => null }))
 vi.mock('@/components/fileViewer/FileViewerTabBar', () => ({
   FileViewerTabBar: ({ onToggleCollapse }: { onToggleCollapse: () => void }) => (
@@ -120,12 +119,6 @@ function renderShell(): HTMLElement {
 }
 
 describe('AppLayout shell sizing', () => {
-  it('places the Bonsai profile banner directly above the chat area', () => {
-    const shell = renderShell()
-    const chat = shell.querySelector('[data-testid="chat-area"]')
-    expect(chat?.previousElementSibling?.getAttribute('data-testid')).toBe('bonsai-banner')
-  })
-
   it('fills the viewport with percentages, never viewport units', () => {
     const classes = renderShell().className.split(/\s+/)
 

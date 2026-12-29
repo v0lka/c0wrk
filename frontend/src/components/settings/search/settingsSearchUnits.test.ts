@@ -13,13 +13,13 @@ import {
 // projects). The gate-wiring tests below run the corpus through the
 // matching core to prove the flags mirror the modal's render guards.
 
-const ALL_ON: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: true, indexingEnabled: true, linuxHost: true, modelProfilesEnabled: true }
-const EXPERIMENTAL_OFF: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: true, indexingEnabled: true, linuxHost: true, modelProfilesEnabled: true }
-const BROWSER: SettingsSearchFlags = { experimentalEnabled: true, webTransport: true, autonomyModeSilent: true, indexingEnabled: true, linuxHost: true, modelProfilesEnabled: true }
-const STANDARD_AUTONOMY: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, linuxHost: true, modelProfilesEnabled: true }
-const INDEXING_OFF: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: true, indexingEnabled: false, linuxHost: true, modelProfilesEnabled: true }
-const OFF_LINUX: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: true, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: true }
-const PROFILES_OFF: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: true, indexingEnabled: true, linuxHost: true, modelProfilesEnabled: false }
+const ALL_ON: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: true, indexingEnabled: true, webviewGpuAvailable: true, modelProfilesEnabled: true }
+const EXPERIMENTAL_OFF: SettingsSearchFlags = { experimentalEnabled: false, webTransport: false, autonomyModeSilent: true, indexingEnabled: true, webviewGpuAvailable: true, modelProfilesEnabled: true }
+const BROWSER: SettingsSearchFlags = { experimentalEnabled: true, webTransport: true, autonomyModeSilent: true, indexingEnabled: true, webviewGpuAvailable: true, modelProfilesEnabled: true }
+const STANDARD_AUTONOMY: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, webviewGpuAvailable: true, modelProfilesEnabled: true }
+const INDEXING_OFF: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: true, indexingEnabled: false, webviewGpuAvailable: true, modelProfilesEnabled: true }
+const GPU_UNAVAILABLE: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: true, indexingEnabled: true, webviewGpuAvailable: false, modelProfilesEnabled: true }
+const PROFILES_OFF: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: true, indexingEnabled: true, webviewGpuAvailable: true, modelProfilesEnabled: false }
 
 const ids = (matched: Set<string>): string[] => [...matched].sort()
 
@@ -83,7 +83,7 @@ describe('settingsSearchUnits corpus', () => {
   })
 
   it('uses only the known gate flags with boolean values', () => {
-    const knownFlags = new Set(['experimentalEnabled', 'webTransport', 'autonomyModeSilent', 'indexingEnabled', 'linuxHost', 'modelProfilesEnabled'])
+    const knownFlags = new Set(['experimentalEnabled', 'webTransport', 'autonomyModeSilent', 'indexingEnabled', 'webviewGpuAvailable', 'modelProfilesEnabled'])
     for (const unit of SETTINGS_SEARCH_UNITS) {
       if (!unit.gates) continue
       for (const [key, value] of Object.entries(unit.gates)) {
@@ -99,7 +99,7 @@ describe('corpus gates through searchUnits', () => {
   const desktopOnly = SETTINGS_SEARCH_UNITS.filter((u) => u.gates?.webTransport === false)
   const silentGated = SETTINGS_SEARCH_UNITS.filter((u) => u.gates?.autonomyModeSilent === true)
   const indexingGated = SETTINGS_SEARCH_UNITS.filter((u) => u.gates?.indexingEnabled === true)
-  const linuxGated = SETTINGS_SEARCH_UNITS.filter((u) => u.gates?.linuxHost === true)
+  const availabilityGated = SETTINGS_SEARCH_UNITS.filter((u) => u.gates?.webviewGpuAvailable === true)
   const profilesGated = SETTINGS_SEARCH_UNITS.filter((u) => u.gates?.modelProfilesEnabled === true)
 
   it('matches the whole corpus on an empty query with every gate open', () => {
@@ -107,8 +107,8 @@ describe('corpus gates through searchUnits', () => {
   })
 
   it('hides every experimental-gated unit while the master switch is off', () => {
-    // Session Statistics, Web Access, Embedded LLM and Service models ride
-    // the experimental gate in the modal; the search must not offer them.
+    // Session Statistics, Web Access and Service models ride the experimental
+    // gate in the modal; the search must not offer them.
     const matched = searchUnits('', SETTINGS_SEARCH_UNITS, EXPERIMENTAL_OFF)
     expect(matched.size).toBe(SETTINGS_SEARCH_UNITS.length - gated.length)
     for (const unit of gated) {
@@ -147,13 +147,14 @@ describe('corpus gates through searchUnits', () => {
     }
   })
 
-  it('hides the Linux-only webview GPU unit off a Linux host', () => {
-    // WebviewGpuPolicySettings returns null off Linux (its `isLinuxHost()`
-    // render guard); the corpus gate mirrors it, so on the default
-    // macOS/Windows platforms the search never offers the block.
-    const matched = searchUnits('', SETTINGS_SEARCH_UNITS, OFF_LINUX)
-    expect(matched.size).toBe(SETTINGS_SEARCH_UNITS.length - linuxGated.length)
-    for (const unit of linuxGated) {
+  it('hides the webview GPU unit where the regulator is unavailable', () => {
+    // WebviewGpuPolicySettings returns null where the backend RPC's
+    // `available` is false (macOS carries no webview GPU regulator; Linux
+    // and Windows do); the corpus gate mirrors that render gate, so on
+    // such hosts the search never offers the block.
+    const matched = searchUnits('', SETTINGS_SEARCH_UNITS, GPU_UNAVAILABLE)
+    expect(matched.size).toBe(SETTINGS_SEARCH_UNITS.length - availabilityGated.length)
+    for (const unit of availabilityGated) {
       expect(matched.has(unit.id)).toBe(false)
     }
   })
@@ -180,9 +181,9 @@ describe('corpus gates through searchUnits', () => {
     // 'gpu' / 'webview' / 'acceleration' textually reach only the Webview
     // GPU Acceleration unit; off a Linux host its component renders null,
     // so the queries must match nothing instead of offering that dead end.
-    expect(searchUnits('gpu', SETTINGS_SEARCH_UNITS, OFF_LINUX)).toEqual(new Set())
-    expect(searchUnits('webview', SETTINGS_SEARCH_UNITS, OFF_LINUX)).toEqual(new Set())
-    expect(searchUnits('acceleration', SETTINGS_SEARCH_UNITS, OFF_LINUX)).toEqual(new Set())
+    expect(searchUnits('gpu', SETTINGS_SEARCH_UNITS, GPU_UNAVAILABLE)).toEqual(new Set())
+    expect(searchUnits('webview', SETTINGS_SEARCH_UNITS, GPU_UNAVAILABLE)).toEqual(new Set())
+    expect(searchUnits('acceleration', SETTINGS_SEARCH_UNITS, GPU_UNAVAILABLE)).toEqual(new Set())
     // 'predefined' textually reaches only the Active profile description;
     // with the Model Profiles master switch off the picker cannot render.
     expect(searchUnits('predefined', SETTINGS_SEARCH_UNITS, PROFILES_OFF)).toEqual(new Set())

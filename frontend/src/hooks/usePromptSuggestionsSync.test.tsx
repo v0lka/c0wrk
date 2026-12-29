@@ -50,6 +50,7 @@ function makeProject(overrides: Partial<ProjectInfo> = {}): ProjectInfo {
     workspace_path: '/tmp/proj-1',
     is_external: false,
     is_no_project: false,
+    archived: false,
     created_at: '2026-10-17T09:00:00Z',
     last_active_at: '2026-10-17T09:00:00Z',
     ...overrides,

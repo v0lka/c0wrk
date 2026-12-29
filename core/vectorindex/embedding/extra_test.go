@@ -1236,10 +1236,8 @@ func TestEmbedder_EmbedDocuments_CancelledAfterLock(t *testing.T) {
 		errCh <- err
 	}()
 
-	// Give the goroutine time to reach the Lock call.
-	time.Sleep(20 * time.Millisecond)
-
-	// Unlock — the goroutine acquires the lock, then checks ctx.Done() → cancelled.
+	// Unlock — the goroutine acquires the lock (now or later, the order is
+	// irrelevant: ctx is already cancelled), then checks ctx.Done() → cancelled.
 	e.mu.Unlock()
 
 	select {

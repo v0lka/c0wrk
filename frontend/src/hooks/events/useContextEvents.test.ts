@@ -212,8 +212,8 @@ describe('handleSessionTokens', () => {
     return {
       session_input_tokens: 1200,
       session_output_tokens: 340,
-      model: 'embedded/Bonsai 2 27B',
-      family: 'embedded',
+      model: 'anthropic/claude-sonnet',
+      family: 'anthropic',
       ...overrides,
     }
   }
@@ -225,8 +225,8 @@ describe('handleSessionTokens', () => {
     expect(store.recorded.sessionTokens[0]).toMatchObject({
       total_input_tokens: 1200,
       total_output_tokens: 340,
-      model: 'embedded/Bonsai 2 27B',
-      family: 'embedded',
+      model: 'anthropic/claude-sonnet',
+      family: 'anthropic',
       median_output_tok_s: 27.44,
       tok_s_samples: 5,
     })

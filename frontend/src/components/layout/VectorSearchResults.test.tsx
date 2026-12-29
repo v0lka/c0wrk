@@ -13,6 +13,9 @@ interface MockVectorStatus {
   // error_kind rides the wire payload (optional, omitempty); the ADR-124
   // suspension tests below set it.
   error_kind?: string
+  // focus_generation marks the backend's on-demand idle (ADR-164 follow-up);
+  // the store's pre-RPC default has none.
+  focus_generation?: number
   progress: number
   files_indexed: number
   total_files: number
@@ -139,5 +142,48 @@ describe('VectorSearchResults — index-not-ready placeholder', () => {
     render(false)
     expect(container.textContent).toContain('Preparing index')
     expect(container.textContent).not.toContain('results will appear')
+  })
+
+  // ADR-164 follow-up: the backend's on-demand idle carries the focus
+  // generation and is a USABLE state — the first search fires and builds the
+  // index while it blocks. The spinner and any delivered hits must win over
+  // the static idle placeholder.
+  const onDemandIdle = {
+    state: 'idle' as const,
+    focus_generation: 4,
+    progress: 0,
+    files_indexed: 0,
+    total_files: 0,
+  }
+
+  it('shows the spinner over the idle placeholder while the first search is in flight', () => {
+    state.status = { ...onDemandIdle }
+    state.isLoading = true
+    render(true)
+    expect(container.querySelector('.animate-spin')).not.toBeNull()
+    expect(container.textContent).not.toContain('Index not built yet')
+  })
+
+  it('renders hits that arrived while the status is still the on-demand idle', () => {
+    state.status = { ...onDemandIdle }
+    state.entries = [
+      { file_path: 'pkg/first.go', start_line: 1, end_line: 2, content: 'package main', score: 0.8 },
+    ]
+    render(true)
+    expect(container.textContent).not.toContain('Index not built yet')
+    expect(container.textContent).toContain('first.go')
+  })
+
+  it('keeps the "search to build it" placeholder for a settled on-demand idle', () => {
+    state.status = { ...onDemandIdle }
+    state.entries = []
+    render(true)
+    expect(container.textContent).toContain('Index not built yet — search to build it')
+  })
+
+  it('names the missing project for the generation-less pre-RPC default', () => {
+    state.status = { state: 'idle', progress: 0, files_indexed: 0, total_files: 0 }
+    render(true)
+    expect(container.textContent).toContain('Select a project to search')
   })
 })

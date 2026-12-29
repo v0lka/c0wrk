@@ -289,6 +289,7 @@ func (s *Service) PublishCorpus(ctx context.Context, snapKey string) error {
 		IgnoreFP:    s.ignoreFingerprint,
 		Collection:  collectionName(snapKey),
 		Files:       files,
+		DeltaFrom:   s.current.deltaFrom,
 	})
 }
 
@@ -493,7 +494,7 @@ func (s *Service) corpusVisible(md map[string]string) bool {
 		return false
 	}
 	entry, ok := s.current.fileHashes[rel]
-	return ok && fileHashEntryHash(entry) == want
+	return ok && entryServesHash(entry, want)
 }
 
 // CorpusFileCount returns the number of corpus entries visible to this root
@@ -508,7 +509,7 @@ func (s *Service) CorpusFileCount() int {
 	}
 	n := 0
 	for rel, want := range cv.manifest.Files {
-		if entry, ok := s.current.fileHashes[rel]; ok && fileHashEntryHash(entry) == want {
+		if entry, ok := s.current.fileHashes[rel]; ok && entryServesHash(entry, want) {
 			n++
 		}
 	}
@@ -520,13 +521,13 @@ func (s *Service) CorpusFileCount() int {
 // overlay and corpus rank spaces see the same per-root world. Caller must
 // hold s.mu (read); the corpus collection is shared and immutable, safe for
 // concurrent readers.
-func (s *Service) corpusVectorCandidates(ctx context.Context, query string, fanout int, filePattern string, mustMatch []string, resolver *contentResolver) ([]chromem.Result, error) {
+func (s *Service) corpusVectorCandidates(ctx context.Context, query string, fanout int, filePattern string, mustMatch []string, resolver *contentResolver, gate *aiIgnoreGate) ([]chromem.Result, error) {
 	cv := s.current.corpus
 	if cv == nil || fanout <= 0 {
 		return nil, nil
 	}
 	if cv.v2 != nil {
-		return s.v2VectorCandidates(ctx, cv.v2, query, fanout, filePattern, mustMatch, resolver)
+		return s.v2VectorCandidates(ctx, cv.v2, query, fanout, filePattern, mustMatch, resolver, gate)
 	}
 	if cv.collection == nil {
 		return nil, nil
@@ -559,7 +560,7 @@ func (s *Service) corpusVectorCandidates(ctx context.Context, query string, fano
 			if !s.corpusVisible(r.Metadata) {
 				continue
 			}
-			if !passesFilters(r, filePattern, mustMatch, s.current.workspaceRoot, resolver, s.logger) {
+			if !passesFilters(r, filePattern, mustMatch, gate, s.current.workspaceRoot, resolver, s.logger) {
 				continue
 			}
 			out = append(out, r)
@@ -646,7 +647,7 @@ type corpusLexicalHit struct {
 // corpusLexicalCandidates queries the corpus's read-only lexical index and
 // enriches surviving hits from the corpus collection (visibility-filtered
 // pre-trim, like corpusVectorCandidates).
-func (s *Service) corpusLexicalCandidates(ctx context.Context, query string, fanout int, filePattern string, mustMatch []string, resolver *contentResolver) ([]corpusLexicalHit, error) {
+func (s *Service) corpusLexicalCandidates(ctx context.Context, query string, fanout int, filePattern string, mustMatch []string, resolver *contentResolver, gate *aiIgnoreGate) ([]corpusLexicalHit, error) {
 	cv := s.current.corpus
 	// A fuse-tripped corpus leg is excluded from service (healDamagedLeg):
 	// the shared handle's bleve index stays open for other roots, but THIS
@@ -690,7 +691,7 @@ func (s *Service) corpusLexicalCandidates(ctx context.Context, query string, fan
 				if !s.corpusVisible(doc.Metadata) {
 					continue
 				}
-				if !passesFilters(r, filePattern, mustMatch, s.current.workspaceRoot, resolver, s.logger) {
+				if !passesFilters(r, filePattern, mustMatch, gate, s.current.workspaceRoot, resolver, s.logger) {
 					continue
 				}
 				out = append(out, corpusLexicalHit{doc: doc, score: h.Score})
@@ -704,7 +705,7 @@ func (s *Service) corpusLexicalCandidates(ctx context.Context, query string, fan
 			if !s.corpusVisible(r.Metadata) {
 				continue
 			}
-			if !passesFilters(r, filePattern, mustMatch, s.current.workspaceRoot, resolver, s.logger) {
+			if !passesFilters(r, filePattern, mustMatch, gate, s.current.workspaceRoot, resolver, s.logger) {
 				continue
 			}
 			out = append(out, corpusLexicalHit{doc: doc, score: h.Score})

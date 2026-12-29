@@ -60,6 +60,20 @@ func (r *ToolRegistry) ExecuteUnattended(ctx context.Context, name string, input
 	// signal's canonicality is checked independently so a canonical symlink
 	// escape is not masked by a non-canonical judge limitation (⊤).
 	judgeOutcome := judgeToolCall(ctx, tool, input)
+
+	// A judge Deny (the .aiignore access boundary, ADR-162) is a flat refusal
+	// on the unattended path too — there is no confirmation to lift it, and
+	// the boundary is policy-independent by construction. It is checked
+	// BEFORE the canonicality fold below so the floor holds whatever the
+	// reason code's canonical status, and as a zero-class error result
+	// (ADR-137), never an invalid_call.
+	if judgeOutcome.Deny {
+		r.log().Warn("security: unattended tool refused by judge deny (access boundary)",
+			"tool", name, "group", string(group),
+			"reason", judgeOutcome.Reason, "code", string(judgeOutcome.ReasonCode))
+		return judgeDenyResult(name, judgeOutcome), nil
+	}
+
 	symlinkReason, symlinkCode := r.symlinkHardReason(ctx, name, tool, input)
 	worktreeReason, worktreeCode := worktreeTraversalHardReason(ctx, input)
 	blockHard := ""

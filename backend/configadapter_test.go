@@ -275,7 +275,7 @@ func TestToBuilderConfig_ModelProfilesWaitTools(t *testing.T) {
 // BuilderProviderConfig.
 func TestToBuilderConfig_ProviderOutputTokenReserve(t *testing.T) {
 	cfg := &config.Config{}
-	cfg.LLM.Anthropic.OutputTokenReserve = 12288
+	cfg.LLM.Anthropic = map[string]config.AnthropicConfig{"anthropic": {OutputTokenReserve: 12288}}
 	cfg.LLM.OpenAICompatible = map[string]config.OpenAICompatibleConfig{
 		"lmstudio": {
 			BaseURL:            "http://localhost:1234/v1",
@@ -391,6 +391,48 @@ func TestToBuilderConfig_MCPCapabilityModes(t *testing.T) {
 			t.Errorf("BuilderMCPServer(%q) = {%q, %q}, want {%q, %q} (verbatim carry)",
 				name, got.ChatMode, got.CodeMode, modes.ChatMode, modes.CodeMode)
 		}
+	}
+}
+
+// TestToBuilderConfig_MCPPathExtensions verifies mcp.path_extensions is
+// carried into BuilderMCPConfig.PathExtensions with a leading `~` expanded
+// to the user's home directory, `${VAR}` references left verbatim for fl1nt's
+// dial-time Env expansion, order preserved, an empty list mapping to nil (so
+// core's zero-regression path holds), and the result never aliasing the
+// config's slice.
+func TestToBuilderConfig_MCPPathExtensions(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+
+	cfg := &config.Config{}
+	cfg.MCP.PathExtensions = []string{
+		"~/.nvm/versions/node/v20/bin",
+		"/opt/tools/bin",
+		"${NVM_DIR}/versions/node/v22/bin",
+	}
+	bc := ToBuilderConfig(cfg, config.PredefinedModelProfiles())
+	want := []string{
+		filepath.Join(tmpHome, ".nvm", "versions", "node", "v20", "bin"),
+		"/opt/tools/bin",
+		"${NVM_DIR}/versions/node/v22/bin", // resolved by fl1nt at dial time, not here
+	}
+	if !slices.Equal(bc.MCP.PathExtensions, want) {
+		t.Errorf("PathExtensions = %q, want %q", bc.MCP.PathExtensions, want)
+	}
+	// The builder list is a copy: mutating it must not leak into the config.
+	bc.MCP.PathExtensions[1] = "/mutated"
+	if cfg.MCP.PathExtensions[1] != "/opt/tools/bin" {
+		t.Errorf("config list aliased the builder list: cfg entry = %q", cfg.MCP.PathExtensions[1])
+	}
+
+	cfg.MCP.PathExtensions = []string{}
+	if got := ToBuilderConfig(cfg, config.PredefinedModelProfiles()).MCP.PathExtensions; got != nil {
+		t.Errorf("empty list mapped to %q, want nil", got)
+	}
+	cfg.MCP.PathExtensions = nil
+	if got := ToBuilderConfig(cfg, config.PredefinedModelProfiles()).MCP.PathExtensions; got != nil {
+		t.Errorf("nil list mapped to %q, want nil", got)
 	}
 }
 
@@ -597,10 +639,9 @@ func TestE2SConfigExperimentalGate(t *testing.T) {
 // TestToBuilderConfig_ServiceModelsExperimentalGate pins the fail-closed gate
 // for the experimental llm.service_models section (ADR-131): with the gate off
 // the adapter maps it to nil — every pin consumer (session router overrides,
-// the judge/router/reflector overrides, the embedded readiness gates'
-// ServiceModelPin advisory) resolves nothing and every one-shot call falls
-// back to the session default — while the persisted section itself stays
-// untouched, so flipping the switch back restores the pins at the next
+// the judge/router/reflector overrides) resolves nothing and every one-shot
+// call falls back to the session default — while the persisted section itself
+// stays untouched, so flipping the switch back restores the pins at the next
 // config rebuild.
 func TestToBuilderConfig_ServiceModelsExperimentalGate(t *testing.T) {
 	cfg := &config.Config{}
@@ -721,7 +762,8 @@ func TestToBuilderConfig_E2SObservationBudget(t *testing.T) {
 
 // The per-provider TLS pin (ADR-054) must reach the builder layer; the core
 // dial paths read it from BuilderProviderConfig. Providers without a pin must
-// map to the empty string (system verification), never to a neighbour's pin.
+// map to the empty string (system verification), never to a neighbour's pin;
+// empty typed sections contribute no implicit fixed entries.
 func TestToBuilderConfig_ProviderTLSFingerprint(t *testing.T) {
 	const openaiPin = "k3J9vQ1Z0mF7hD2xS8pL4wR6tY5uI3oP1aE9cX0bN7g="
 	const anthropicPin = "Zm9vYmFyYmF6cXV1eDEyMzQ1Njc4OWFiY2RlZmdoaT0="
@@ -752,8 +794,6 @@ func TestToBuilderConfig_ProviderTLSFingerprint(t *testing.T) {
 		"selfhosted": openaiPin,
 		"gateway":    anthropicPin,
 		"plain":      "",
-		"anthropic":  "",
-		"chatgpt":    "",
 	}
 	for name, wantPin := range want {
 		pc, ok := bc.LLM.ProviderConfigs[name]
@@ -763,6 +803,13 @@ func TestToBuilderConfig_ProviderTLSFingerprint(t *testing.T) {
 		}
 		if pc.TLSFingerprint != wantPin {
 			t.Errorf("ProviderConfigs[%q].TLSFingerprint = %q, want %q", name, pc.TLSFingerprint, wantPin)
+		}
+	}
+	// Implicit fixed providers no longer exist: with the typed sections
+	// empty, no anthropic/chatgpt entry may appear (and inherit a pin).
+	for _, absent := range []string{"anthropic", "chatgpt"} {
+		if pc, ok := bc.LLM.ProviderConfigs[absent]; ok {
+			t.Errorf("ProviderConfigs[%q] = %+v, want absent (no implicit fixed providers)", absent, pc)
 		}
 	}
 }
@@ -917,30 +964,31 @@ func TestToBuilderConfig_ShellExecOverride(t *testing.T) {
 	}
 }
 
-// TestActiveModelProfile_RetiredPredefinedID verifies the metrics-identity
-// path tracks the value path: the retired dashed bonsai id (selected against
-// intermediate development builds before the dotted rename) resolves to the
-// renamed predefined entry — not to the generic fallback — while a custom
-// profile that owns the retired id keeps it (see
-// TestResolveModelProfilesConfig_RetiredPredefinedID for the value path).
-func TestActiveModelProfile_RetiredPredefinedID(t *testing.T) {
+// TestActiveModelProfile_UnownedStoredIDSoftFallback verifies the
+// metrics-identity path tracks the value path: a stored id no catalog entry
+// owns — a retired predefined spelling (the catalog carries no legacy alias
+// table) or any other unknown id — soft-falls back to the generic profile,
+// never to a fabricated or empty identity, while a custom profile that owns
+// the id keeps it (see TestResolveModelProfilesConfig_UnownedIDSoftFallback
+// for the value path).
+func TestActiveModelProfile_UnownedStoredIDSoftFallback(t *testing.T) {
 	catalog := config.PredefinedModelProfiles()
 
-	p := activeModelProfile(config.ModelProfilesPersistConfig{ActiveProfile: "bonsai-2-27b"}, catalog)
-	if p.ID != "bonsai.2-27b" || p.Kind != config.ModelProfileKindPredefined {
-		t.Errorf("retired id resolved to %q (%s), want the predefined bonsai.2-27b entry", p.ID, p.Kind)
+	p := activeModelProfile(config.ModelProfilesPersistConfig{ActiveProfile: "retired-profile-id"}, catalog)
+	if p.ID != config.ModelProfilesGenericProfileID || p.Kind != config.ModelProfileKindPredefined {
+		t.Errorf("unowned id resolved to %q (%s), want the predefined generic entry", p.ID, p.Kind)
 	}
 
 	customCfg := config.ModelProfileConfig{}
-	custom, err := config.NewModelProfile("bonsai-2-27b", "Bonsai 2 27B", config.ModelProfileKindCustom, customCfg)
+	custom, err := config.NewModelProfile("retired-profile-id", "Retired", config.ModelProfileKindCustom, customCfg)
 	if err != nil {
 		t.Fatalf("NewModelProfile: %v", err)
 	}
 	p = activeModelProfile(
-		config.ModelProfilesPersistConfig{ActiveProfile: "bonsai-2-27b"},
+		config.ModelProfilesPersistConfig{ActiveProfile: "retired-profile-id"},
 		append(config.PredefinedModelProfiles(), custom))
-	if p.ID != "bonsai-2-27b" || p.Kind != config.ModelProfileKindCustom {
-		t.Errorf("retired id resolved to %q (%s), want the custom profile that owns the id", p.ID, p.Kind)
+	if p.ID != "retired-profile-id" || p.Kind != config.ModelProfileKindCustom {
+		t.Errorf("unowned id resolved to %q (%s), want the custom profile that owns the id", p.ID, p.Kind)
 	}
 }
 
@@ -971,7 +1019,7 @@ func TestToBuilderConfig_E2SToolsMapping(t *testing.T) {
 // TestToBuilderConfig_MRTR pins the mcp.mrtr mapping: the master switch
 // resolves the nil-as-true default polarity, and the max_round_trips knob
 // resolves through the shared core/mcpinput figures — both layers must
-// agree by construction (the embeddedllm limits doctrine; see
+// agree by construction (shared constants, never duplicated figures; see
 // specs/decisions/151-mrtr-elicitation-hitl.md). input_timeout is NOT
 // mapped: the desktop host bridge resolves it once at startup (ADR-151
 // decision 3), so a set value in the config is valid but builder-invisible.
@@ -1005,7 +1053,7 @@ func TestToBuilderConfig_MRTR(t *testing.T) {
 // TestToBuilderConfig_Tasks pins the mcp.tasks mapping: the master switch
 // resolves the nil-as-true default polarity, and the timeout resolves
 // through the shared core/mcpinput figures — both layers must agree by
-// construction (the embeddedllm limits doctrine; see
+// construction (shared constants, never duplicated figures; see
 // specs/decisions/152-mcp-tasks.md).
 func TestToBuilderConfig_Tasks(t *testing.T) {
 	// Absent section: enabled (the default posture), resolver default.

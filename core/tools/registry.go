@@ -714,6 +714,22 @@ func (r *ToolRegistry) Execute(ctx context.Context, name string, input json.RawM
 	// Tool-local safety signals, gathered once for every policy branch below
 	// (severity semantics: specs/architecture/security-model.md).
 	judgeOutcome := judgeToolCall(ctx, tool, input)
+
+	// Judge Deny — the .aiignore access boundary (ADR-162, fl1nt ADR-022 D3) —
+	// is a flat, policy-independent refusal: no confirmation can lift it, the
+	// autonomy posture never sees it (it is not an escalation), and it never
+	// reaches the advisory or strict judge. It runs BEFORE the policy switch
+	// so `allow`, `user_confirm` and every silent sub-policy refuse
+	// identically, and BEFORE the symlink/worktree gates (a Deny is the
+	// strongest outcome). Zero ErrorKind (ADR-137): the call was well-formed;
+	// the boundary refused it.
+	if judgeOutcome.Deny {
+		r.log().Warn("security: tool refused by judge deny (access boundary)",
+			"tool", name, "group", string(group),
+			"reason", judgeOutcome.Reason, "code", string(judgeOutcome.ReasonCode))
+		return judgeDenyResult(name, judgeOutcome), nil
+	}
+
 	symlinkReason, symlinkCode := r.symlinkHardReason(ctx, name, tool, input)
 	worktreeReason, worktreeCode := worktreeTraversalHardReason(ctx, input)
 	reasons := splitSafetyReasons(judgeOutcome, symlinkReason, symlinkCode)
@@ -771,6 +787,22 @@ func judgeToolCall(ctx context.Context, tool sdktools.Tool, input json.RawMessag
 		return judger.Judge(ctx, input)
 	}
 	return sdktools.JudgeOutcome{}
+}
+
+// judgeDenyResult renders a judge Deny (the .aiignore access boundary) as a
+// zero-class error result (ADR-137) naming the tool, the judge's reason and
+// its typed code — the same shape the fl1nt registry returns, so a refusal
+// reads identically whichever registry refused it. It is never an
+// invalid_call (the call was well-formed) and never a confirmation request.
+func judgeDenyResult(name string, outcome sdktools.JudgeOutcome) sdktools.ToolResult {
+	reason := outcome.Reason
+	if reason == "" {
+		reason = "refused by the tool's safety judge"
+	}
+	if outcome.ReasonCode != "" {
+		return sdktools.ErrorResult("tool %q refused: %s [%s]", name, reason, outcome.ReasonCode)
+	}
+	return sdktools.ErrorResult("tool %q refused: %s", name, reason)
 }
 
 // isShellToolName reports the shell-exec pair (sdktools' equivalent is

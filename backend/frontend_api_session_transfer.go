@@ -48,11 +48,15 @@ type SessionArchiveInspect struct {
 	Warnings          []string              `json:"warnings,omitempty"`
 }
 
-// SessionImportResult reports the fresh session and every non-fatal warning
-// (archive-level, import-level, file-restore) for the completion toast.
+// SessionImportResult reports the fresh session, every non-fatal warning
+// (archive-level, import-level, file-restore) for the completion toast, and
+// the restore-side rename report: entries whose Windows-hostile (or
+// colliding) archive names were written under sanitized names — additive,
+// empty when the archive restored every name verbatim.
 type SessionImportResult struct {
-	SessionID string   `json:"session_id"`
-	Warnings  []string `json:"warnings,omitempty"`
+	SessionID    string                      `json:"session_id"`
+	Warnings     []string                    `json:"warnings,omitempty"`
+	RenamedFiles []sessionexport.RenamedFile `json:"renamed_files,omitempty"`
 }
 
 // ErrSessionTransferDisabled is the refusal every gated session-transfer
@@ -342,7 +346,7 @@ func (f *FrontendAPI) ImportSessionArchive(archivePath, projectID string, select
 				"workspace entries skipped: project sessions have no isolated workspace")
 		}
 	}
-	restored, restoreWarnings, restoreErr := a.RestoreFiles(f.agentDir, dsts)
+	restored, renamed, restoreWarnings, restoreErr := a.RestoreFiles(f.agentDir, dsts)
 	if restoreErr != nil {
 		f.log().Warn("session archive file restore failed", "error", restoreErr, "session", result.SessionID)
 		// Practically unreachable behind OpenArchive's entry validation, but
@@ -352,6 +356,13 @@ func (f *FrontendAPI) ImportSessionArchive(archivePath, projectID string, select
 		selectionWarnings = append(selectionWarnings, fmt.Sprintf("session archive file restore failed: %v", restoreErr))
 	} else if restored > 0 {
 		f.log().Debug("session archive files restored", "session", result.SessionID, "count", restored)
+	}
+	if len(renamed) > 0 {
+		// Every rename is user-visible data movement: the imported session
+		// references files under names the archive does not carry, so the
+		// report travels in the RPC result (and the log) rather than
+		// degrading to a warning line.
+		f.log().Info("session archive entries restored under sanitized names", "session", result.SessionID, "count", len(renamed))
 	}
 
 	// CHAT target: the store-direct ImportStream never runs
@@ -378,7 +389,7 @@ func (f *FrontendAPI) ImportSessionArchive(archivePath, projectID string, select
 	warnings = append(warnings, restoreWarnings...)
 	warnings = append(warnings, selectionWarnings...)
 	f.emitSessionsChanged()
-	return &SessionImportResult{SessionID: result.SessionID, Warnings: warnings}, nil
+	return &SessionImportResult{SessionID: result.SessionID, Warnings: warnings, RenamedFiles: renamed}, nil
 }
 
 // openArchiveFile opens and validates an archive at a filesystem path;

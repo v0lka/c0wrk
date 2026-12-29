@@ -9,12 +9,16 @@ import (
 
 // This file pins the mechanics of the runtime model-metadata push:
 // UpdateModelOverrides must reach every LIVE per-session model registry and
-// none beyond it. The motivating caller is the embedded LLM context read-back
-// (backend), which corrects the llm.models window after a load and pushes the
-// correction to sessions whose routers were built with the stale estimate.
+// none beyond it. The motivating caller is a runtime window correction (a
+// read-back that supersedes the llm.models estimate after a load), which must
+// reach sessions whose routers were built with the stale estimate.
 
-// newModelOverridesTestBuilder mirrors the lightweight builder the embedded
-// gate tests construct — enough of the struct for buildRouter and the push.
+// overridesModelName is the model the push tests correct the window for; the
+// provider that serves it is an inert loopback shape nothing dials.
+const overridesModelName = "local-model"
+
+// newModelOverridesTestBuilder is the lightweight builder the push needs —
+// enough of the struct for buildRouter and the push.
 func newModelOverridesTestBuilder(t *testing.T) *OrchestratorBuilder {
 	t.Helper()
 	return &OrchestratorBuilder{
@@ -24,8 +28,8 @@ func newModelOverridesTestBuilder(t *testing.T) *OrchestratorBuilder {
 }
 
 // overridesCfg builds the minimal config the push derives its overrides from:
-// a llm.models context-window map, exactly the shape the embedded install and
-// read-back write.
+// a llm.models context-window map, exactly the shape a runtime window
+// correction writes, served by one provider on an unroutable loopback address.
 func overridesCfg(windows map[string]int) *BuilderConfig {
 	models := make(map[string]BuilderModelOverride, len(windows))
 	for name, window := range windows {
@@ -33,8 +37,15 @@ func overridesCfg(windows map[string]int) *BuilderConfig {
 	}
 	return &BuilderConfig{
 		LLM: BuilderLLMConfig{
-			DefaultModel: "embedded/" + embeddedModelName,
-			Models:       models,
+			DefaultModel: "selfhosted/" + overridesModelName,
+			ProviderConfigs: map[string]BuilderProviderConfig{
+				"selfhosted": {
+					ProviderType: "openai",
+					BaseURL:      "http://127.0.0.1:1",
+					Models:       []string{overridesModelName},
+				},
+			},
+			Models: models,
 		},
 		ExpandEnvVars: identityExpand,
 	}
@@ -57,24 +68,24 @@ func TestUpdateModelOverridesReachesLiveSessionRegistries(t *testing.T) {
 	b := newModelOverridesTestBuilder(t)
 
 	cfgA := overridesCfg(map[string]int{
-		embeddedModelName: 65536,
-		"other-model":     12345,
+		overridesModelName: 65536,
+		"other-model":      12345,
 	})
 	cfgB := overridesCfg(map[string]int{
 		// other-model is deliberately absent: the push must not clobber it.
-		embeddedModelName: 262144,
+		overridesModelName: 262144,
 	})
 
 	reg := llm.NewModelRegistry(modelOverridesFromConfig(cfgA))
 	b.registerSessionModelRegistry(reg)
 
-	if window, ok := windowOf(t, reg, embeddedModelName); !ok || window != 65536 {
+	if window, ok := windowOf(t, reg, overridesModelName); !ok || window != 65536 {
 		t.Fatalf("before push: window = %d, ok = %v, want the seeded 65536", window, ok)
 	}
 
 	b.UpdateModelOverrides(cfgB)
 
-	if window, ok := windowOf(t, reg, embeddedModelName); !ok || window != 262144 {
+	if window, ok := windowOf(t, reg, overridesModelName); !ok || window != 262144 {
 		t.Errorf("after push: window = %d, ok = %v, want the corrected 262144", window, ok)
 	}
 	if window, ok := windowOf(t, reg, "other-model"); !ok || window != 12345 {
@@ -83,7 +94,7 @@ func TestUpdateModelOverridesReachesLiveSessionRegistries(t *testing.T) {
 
 	b.UpdateModelOverrides(&BuilderConfig{ExpandEnvVars: identityExpand})
 
-	if window, ok := windowOf(t, reg, embeddedModelName); !ok || window != 262144 {
+	if window, ok := windowOf(t, reg, overridesModelName); !ok || window != 262144 {
 		t.Errorf("empty-cfg push: window = %d, ok = %v, want the previous 262144", window, ok)
 	}
 }
@@ -95,7 +106,7 @@ func TestUnregisterSessionModelRegistryStopsPushes(t *testing.T) {
 	b := newModelOverridesTestBuilder(t)
 
 	reg := llm.NewModelRegistry(modelOverridesFromConfig(
-		overridesCfg(map[string]int{embeddedModelName: 65536})))
+		overridesCfg(map[string]int{overridesModelName: 65536})))
 	b.registerSessionModelRegistry(reg)
 
 	b.mu.RLock()
@@ -116,8 +127,8 @@ func TestUnregisterSessionModelRegistryStopsPushes(t *testing.T) {
 
 	// The unregistered registry no longer moves: the corrected window must
 	// NOT appear on it after a push it is no longer part of.
-	b.UpdateModelOverrides(overridesCfg(map[string]int{embeddedModelName: 262144}))
-	if window, ok := windowOf(t, reg, embeddedModelName); !ok || window != 65536 {
+	b.UpdateModelOverrides(overridesCfg(map[string]int{overridesModelName: 262144}))
+	if window, ok := windowOf(t, reg, overridesModelName); !ok || window != 65536 {
 		t.Errorf("unregistered registry moved: window = %d, ok = %v, want the original 65536", window, ok)
 	}
 }
@@ -129,16 +140,16 @@ func TestUnregisterSessionModelRegistryStopsPushes(t *testing.T) {
 func TestBuildRouterSeedsOverridesFromSharedHelper(t *testing.T) {
 	b := newModelOverridesTestBuilder(t)
 
-	cfg := embeddedRouterCfg("http://127.0.0.1:1") // provider shape; nothing dials it
+	cfg := overridesCfg(nil) // provider shape; nothing dials it
 	cfg.LLM.Models = map[string]BuilderModelOverride{
-		embeddedModelName: {ContextWindow: 262144},
+		overridesModelName: {ContextWindow: 262144},
 	}
 
 	_, reg, err := b.buildRouter(t.Context(), cfg, nil)
 	if err != nil {
 		t.Fatalf("buildRouter: %v", err)
 	}
-	if window, ok := windowOf(t, reg, embeddedModelName); !ok || window != 262144 {
+	if window, ok := windowOf(t, reg, overridesModelName); !ok || window != 262144 {
 		t.Errorf("seeded window = %d, ok = %v, want 262144", window, ok)
 	}
 }

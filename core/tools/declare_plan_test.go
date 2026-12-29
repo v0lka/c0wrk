@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -653,5 +654,108 @@ func TestUnmarshalDependsOnNilSentinel(t *testing.T) {
 				t.Errorf("len(DependsOn) = %d, want %d", len(task.DependsOn), tc.wantLen)
 			}
 		})
+	}
+}
+
+// TestDeclarePlan_PublishesReducedDependencies: Execute canonicalizes the
+// validated task list before every consumer, so the publisher — and through
+// it the plan file, the PlanGenerated event, the blackboard and the approval
+// markdown — receives the transitively reduced depends_on in both modes: the
+// shortcut edge to a transitive prerequisite is dropped from the published
+// plan while the other tasks pass through unchanged.
+func TestDeclarePlan_PublishesReducedDependencies(t *testing.T) {
+	shortcutChain := func() []map[string]any {
+		return []map[string]any{
+			validTask("step_1"),
+			dependsOnTask("step_2", "step_1"),
+			// The shortcut edge to step_1 is transitive via step_2.
+			dependsOnTask("step_3", "step_1", "step_2"),
+		}
+	}
+	assertReducedPublish := func(t *testing.T, publisher *stubPlanPublisher) {
+		t.Helper()
+		if publisher.publishCalls != 1 {
+			t.Fatalf("expected exactly 1 publish, got %d", publisher.publishCalls)
+		}
+		if len(publisher.lastTasks) != 3 {
+			t.Fatalf("expected 3 published tasks, got %d", len(publisher.lastTasks))
+		}
+		byID := make(map[string]PlanTaskInput, len(publisher.lastTasks))
+		for _, task := range publisher.lastTasks {
+			byID[task.ID] = task
+		}
+		if got := byID["step_3"].DependsOn; len(got) != 1 || got[0] != "step_2" {
+			t.Errorf("step_3: expected reduced depends_on [step_2], got %v", got)
+		}
+		if got := byID["step_2"].DependsOn; len(got) != 1 || got[0] != "step_1" {
+			t.Errorf("step_2: expected unchanged depends_on [step_1], got %v", got)
+		}
+		if byID["step_1"].DependsOn == nil || len(byID["step_1"].DependsOn) != 0 {
+			t.Errorf("step_1: expected the explicit [] declaration preserved, got %#v", byID["step_1"].DependsOn)
+		}
+	}
+
+	t.Run("present mode publishes reduced deps", func(t *testing.T) {
+		publisher := &stubPlanPublisher{}
+		ctx := WithPlanPublisher(context.Background(), publisher)
+
+		res, err := NewDeclarePlanTool(nil).Execute(ctx, marshalPlanInput(t, shortcutChain()...))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.IsError {
+			t.Fatalf("unexpected error result: %+v", res)
+		}
+		assertReducedPublish(t, publisher)
+		if !strings.Contains(res.Content, "Execution waves: 1=[step_1] · 2=[step_2] · 3=[step_3]") {
+			t.Errorf("wave echo should count the reduced list, got: %q", res.Content)
+		}
+	})
+
+	t.Run("await_approval publishes reduced deps", func(t *testing.T) {
+		publisher := &stubPlanPublisher{}
+		ctx := WithPlanPublisher(context.Background(), publisher)
+
+		res, err := NewDeclarePlanTool(approveFunc("approve")).Execute(ctx, marshalAwaitApprovalInput(t, shortcutChain()...))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.IsError {
+			t.Fatalf("unexpected error result: %+v", res)
+		}
+		assertReducedPublish(t, publisher)
+		if !strings.Contains(res.Content, "Plan approved by user") {
+			t.Errorf("approve result missing approval confirmation, got: %q", res.Content)
+		}
+		if !strings.Contains(res.Content, "Execution waves: 1=[step_1] · 2=[step_2] · 3=[step_3]") {
+			t.Errorf("wave echo should be present on approval, got: %q", res.Content)
+		}
+	})
+}
+
+// TestPlanExecutionWaves_InvariantUnderCanonicalization: transitive reduction
+// preserves exact reachability, so the wave layering of the reduced graph
+// equals the layering of the declared one — for the 1→2→3 chain with the 3→1
+// shortcut the echo is identical with and without the redundant edge. The
+// fixture assertion that the shortcut is really dropped keeps the equality
+// from being vacuous.
+func TestPlanExecutionWaves_InvariantUnderCanonicalization(t *testing.T) {
+	raw := []PlanTaskInput{
+		{ID: "step_1", Summary: "s", Description: "d", DependsOn: []string{}},
+		{ID: "step_2", Summary: "s", Description: "d", DependsOn: []string{"step_1"}},
+		{ID: "step_3", Summary: "s", Description: "d", DependsOn: []string{"step_1", "step_2"}},
+	}
+	reduced := canonicalizePlanDependencies(raw)
+	if got := reduced[2].DependsOn; len(got) != 1 || got[0] != "step_2" {
+		t.Fatalf("fixture broken: expected the step_3 shortcut edge reduced to [step_2], got %v", got)
+	}
+	rawWaves := planExecutionWaves(raw)
+	reducedWaves := planExecutionWaves(reduced)
+	if !reflect.DeepEqual(rawWaves, reducedWaves) {
+		t.Errorf("waves(raw) = %v, waves(reduced) = %v — reduction must not change the layering", rawWaves, reducedWaves)
+	}
+	want := "Execution waves: 1=[step_1] · 2=[step_2] · 3=[step_3]"
+	if got := formatExecutionWaves(reducedWaves); got != want {
+		t.Errorf("echo = %q, want %q", got, want)
 	}
 }

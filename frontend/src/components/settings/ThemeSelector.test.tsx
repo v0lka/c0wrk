@@ -59,6 +59,7 @@ vi.mock('@/api/runtime', () => ({
 }))
 
 import { pickAndImportThemes, deleteTheme } from '@/api/themes'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 // --- Harness -----------------------------------------------------------
 
@@ -113,10 +114,9 @@ function trigger(): HTMLButtonElement {
  */
 async function openDropdown(): Promise<HTMLButtonElement> {
   const btn = trigger()
-  await act(async () => {
+  await withVirtualTimers(() => {
     btn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-    await new Promise((r) => setTimeout(r, 10))
-  })
+  }, 10)
   return btn
 }
 
@@ -208,13 +208,12 @@ describe('ThemeSelector combobox', () => {
 describe('ThemeSelector delete', () => {
   it('one click on the hover trash deletes a custom theme and refreshes the list', async () => {
     await openWithCustoms([NORD, PAPER])
-    await act(async () => {
+    await withVirtualTimers(() => {
       const trash = menuItem('Nord').querySelector<HTMLButtonElement>(
         'button[title="Delete theme"]',
       )
       expect(trash).not.toBeNull()
       trash!.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
     expect(deleteTheme).toHaveBeenCalledWith('nord')
     // The catalog is refetched and the deleted theme is gone from the store.
@@ -224,9 +223,8 @@ describe('ThemeSelector delete', () => {
   it('deleting the active theme falls back to Default Dark', async () => {
     await openWithCustoms([NORD], 'nord')
     expect(useThemeStore.getState().themeId).toBe('nord')
-    await act(async () => {
+    await withVirtualTimers(() => {
       menuItem('Nord').querySelector<HTMLButtonElement>('button[title="Delete theme"]')!.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
     const state = useThemeStore.getState()
     expect(state.themeId).toBe('default-dark')
@@ -237,9 +235,8 @@ describe('ThemeSelector delete', () => {
   it('surfaces a runtime_error toast when deletion fails', async () => {
     vi.mocked(deleteTheme).mockRejectedValueOnce(new Error('boom'))
     await openWithCustoms([NORD])
-    await act(async () => {
+    await withVirtualTimers(() => {
       menuItem('Nord').querySelector<HTMLButtonElement>('button[title="Delete theme"]')!.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
     expect(emitSpy).toHaveBeenCalledWith(
       'runtime_error',
@@ -253,9 +250,8 @@ describe('ThemeSelector import', () => {
     themeApi.list = [NORD]
     themeApi.outcomes = [{ file: '/tmp/nord.css', theme: NORD }]
     renderSelector()
-    await act(async () => {
+    await withVirtualTimers(() => {
       importButton().click()
-      await new Promise((r) => setTimeout(r, 0))
     })
     const state = useThemeStore.getState()
     expect(state.themeId).toBe('nord')
@@ -274,9 +270,8 @@ describe('ThemeSelector import', () => {
       { file: '/tmp/paper.css', theme: PAPER },
     ]
     renderSelector()
-    await act(async () => {
+    await withVirtualTimers(() => {
       importButton().click()
-      await new Promise((r) => setTimeout(r, 0))
     })
     const state = useThemeStore.getState()
     expect(state.themeId).toBe('paper') // last successful pick wins
@@ -291,9 +286,8 @@ describe('ThemeSelector import', () => {
       { file: '/tmp/broken.css', error: 'invalid theme CSS: @import is not allowed' },
     ]
     renderSelector()
-    await act(async () => {
+    await withVirtualTimers(() => {
       importButton().click()
-      await new Promise((r) => setTimeout(r, 0))
     })
     const state = useThemeStore.getState()
     // The valid file installed and activated.
@@ -312,9 +306,8 @@ describe('ThemeSelector import', () => {
       { file: '/tmp/b.css', error: 'invalid theme CSS' },
     ]
     renderSelector()
-    await act(async () => {
+    await withVirtualTimers(() => {
       importButton().click()
-      await new Promise((r) => setTimeout(r, 0))
     })
     const state = useThemeStore.getState()
     expect(state.themeId).toBe('default-dark') // nothing activated
@@ -327,9 +320,8 @@ describe('ThemeSelector import', () => {
 
   it('picker cancel changes nothing', async () => {
     renderSelector()
-    await act(async () => {
+    await withVirtualTimers(() => {
       importButton().click()
-      await new Promise((r) => setTimeout(r, 0))
     })
     expect(useThemeStore.getState().themeId).toBe('default-dark')
     expect(useThemeStore.getState().customThemes).toEqual([])
@@ -338,9 +330,8 @@ describe('ThemeSelector import', () => {
   it('surfaces a runtime_error toast when the import fails', async () => {
     vi.mocked(pickAndImportThemes).mockRejectedValueOnce(new Error('boom'))
     renderSelector()
-    await act(async () => {
+    await withVirtualTimers(() => {
       importButton().click()
-      await new Promise((r) => setTimeout(r, 0))
     })
     expect(emitSpy).toHaveBeenCalledWith(
       'runtime_error',

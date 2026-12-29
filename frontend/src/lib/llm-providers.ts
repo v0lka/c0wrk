@@ -1,23 +1,8 @@
-/** Fixed (non-compatible) provider keys. */
+/** Fixed (non-compatible) provider families. */
+import type { ChatGPTAuthMode } from '@/types/models'
+
 export const FIXED_PROVIDERS = ['anthropic', 'chatgpt', 'kimi'] as const
 export type FixedProviderKey = (typeof FIXED_PROVIDERS)[number]
-
-/**
- * The provider key of the installed embedded local model
- * (`backend/config.EmbeddedLLMProviderName`).
- *
- * The record under `llm.openai_compatible.embedded` is BACKEND-OWNED: it is
- * generated from the authoritative `embedded_llm` state on every config load
- * and save (`SyncEmbeddedProvider`), so the settings dialog must display the
- * model but never offer it for editing — any edit is overwritten on the next
- * save. It is therefore excluded from the compatible-provider accordions and
- * reserved against user-created provider names (a custom provider named
- * "embedded" would be silently deleted by that sync whenever the local model
- * is not installed).
- *
- * See specs/domains/embedded-llm.md and ADR-066.
- */
-export const EMBEDDED_PROVIDER_NAME = 'embedded'
 
 /** Canonical list of fixed LLM provider keys. */
 export const PROVIDERS = FIXED_PROVIDERS
@@ -27,6 +12,16 @@ export const PROVIDER_LABELS: Record<FixedProviderKey, string> = {
   anthropic: 'Anthropic',
   chatgpt: 'ChatGPT',
   kimi: 'Kimi',
+}
+
+/** Display label of one typed instance. Like the compatible entries, an
+ *  account-named instance displays as its bare name — the family is carried
+ *  by the grouping context (the family heading above the accordion in
+ *  Settings; adjacent same-family groups in the model pickers). Only the
+ *  legacy instance named after its own family keeps the canonical provider
+ *  label ("ChatGPT"). */
+export function instanceLabel(family: FixedProviderKey, name: string): string {
+  return name === family ? PROVIDER_LABELS[family] : name
 }
 
 /**
@@ -41,53 +36,88 @@ export const PROVIDER_LABELS: Record<FixedProviderKey, string> = {
  */
 export type CompatibleType = 'openai' | 'anthropic'
 
-/** Returns true for compatible providers, including a legacy compatible
- *  `kimi` record identified by its transport type. */
-export function isCompatibleProvider(name: string, type?: CompatibleType): boolean {
-  if (name === 'kimi' && type !== undefined) return true
-  return !(FIXED_PROVIDERS as readonly string[]).includes(name)
+/**
+ * Which config section an instance lives in — the draft discriminator.
+ * Every provider section is a name→instance map on the backend: the three
+ * typed families carry named instances under `llm.<family>.<name>`, the two
+ * compatible sections are the operator-defined maps. An instance's section —
+ * NOT its name — decides the save routing, the form fields (base URL / TLS
+ * pin are compatible-only) and the settings group it renders under: names
+ * are unique across all five sections but never identify the family.
+ */
+export type ProviderSection =
+  | FixedProviderKey
+  | 'openai_compatible'
+  | 'anthropic_compatible'
+
+/** Every provider section, in the save/load enumeration order. */
+export const PROVIDER_SECTIONS: readonly ProviderSection[] = [
+  'anthropic',
+  'chatgpt',
+  'kimi',
+  'openai_compatible',
+  'anthropic_compatible',
+]
+
+/** The two compatible (operator-defined, custom-endpoint) sections. */
+export type CompatibleSection = Extract<
+  ProviderSection,
+  'openai_compatible' | 'anthropic_compatible'
+>
+
+/** True for the compatible sections; false for the typed families. */
+export function isCompatibleSection(
+  section: ProviderSection | undefined,
+): section is CompatibleSection {
+  return section === 'openai_compatible' || section === 'anthropic_compatible'
+}
+
+/** Transport spoken by a compatible section; undefined for typed families. */
+export function compatibleTransport(
+  section: ProviderSection | undefined,
+): CompatibleType | undefined {
+  if (section === 'anthropic_compatible') return 'anthropic'
+  if (section === 'openai_compatible') return 'openai'
+  return undefined
+}
+
+/** Sorted instance names of one section out of the flat draft map. */
+export function instanceNamesOfSection(
+  configs: Record<string, { section?: ProviderSection }>,
+  section: ProviderSection,
+): string[] {
+  const names: string[] = []
+  for (const [name, cfg] of Object.entries(configs)) {
+    if (cfg?.section === section) names.push(name)
+  }
+  return names.sort()
 }
 
 /**
- * Returns true when the provider record is owned by the backend rather than by
- * the settings dialog's draft: it is generated from authoritative app state and
- * re-injected on every save, so the draft must neither render an editor for it
- * nor send it back.
+ * The Settings draft of one provider instance, keyed by its (globally
+ * unique) instance name in useLLMConfig's flat map. `section` is the
+ * discriminator: it — never the name — decides which backend map the entry
+ * saves under and which settings group renders it.
  */
-export function isBackendOwnedProvider(name: string): boolean {
-  return name === EMBEDDED_PROVIDER_NAME
+export interface ProviderConfig {
+  api_key: string
+  base_url: string
+  models: string[]
+  /** Which config section this instance belongs to. */
+  section: ProviderSection
+  /** Per-provider TLS pin (ADR-054): '' = standard CA verification
+   *  (override off), non-empty = only the pinned key is accepted.
+   *  Compatible sections only — typed families talk to vendor endpoints
+   *  with public certificates. */
+  tls_fingerprint: string
+  /** Session-layer resend interval: undefined keeps persisted; 0 disables. */
+  auto_retry_seconds?: number
+  /**
+   * How a ChatGPT or Kimi instance authenticates ('api_key' | 'oauth').
+   * Loaded subscription-capable instances carry a concrete mode; undefined
+   * keeps the persisted mode through the backend pointer sentinel.
+   */
+  auth_mode?: ChatGPTAuthMode
+  auth_region?: 'global' | 'mainland_cn'
 }
 
-/**
- * The frontend availability gate for the embedded local model's UI surfaces
- * (specs/domains/embedded-llm.md): while the experimental switch
- * (`experimental.enabled`, read reactively by the call sites from
- * `useExperimentalStore`) is off, the backend-owned `embedded` provider's
- * entries are dropped from the model lists BOTH pickers render — the
- * Settings → LLM default-model picker and the chat toolbar's ModelCombobox —
- * and the Settings block itself is not mounted (its own `experimentalEnabled`
- * guard). The backend RPCs stay ungated: this is deliberately a
- * frontend-only gate, so an already-generated provider record keeps working
- * underneath and the surfaces reappear the moment the switch is flipped on.
- *
- * Returns the input reference untouched while the gate is open (callers
- * memoize the result); a filtered copy otherwise.
- */
-export function excludeEmbeddedModel<T extends { provider: string }>(
-  models: readonly T[],
-  experimentalEnabled: boolean,
-): readonly T[] {
-  if (experimentalEnabled) return models
-  return models.filter((m) => m.provider !== EMBEDDED_PROVIDER_NAME)
-}
-
-/** Backwards-compatible alias: any compatible provider. */
-export const isOpenAICompatibleProvider = isCompatibleProvider
-
-/** Providers that require a base_url in their config form.
- *  Any compatible provider requires a base URL. */
-export const PROVIDERS_WITH_BASE_URL = {
-  has(name: string, type?: CompatibleType): boolean {
-    return isCompatibleProvider(name, type)
-  },
-}

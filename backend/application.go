@@ -265,12 +265,18 @@ func NewApplication(cfg ApplicationConfig) (*Application, error) {
 		builder.SetVectorSearchEnabled(false)
 	}
 
-	// 3b. Skill discovery directories. The builder creates a per-session
-	// SkillManager on each Build() over the session's discovery set
-	// (SkillDirsForWorkspace): the project's `.agents/skills`, the skill
-	// directories the project's detected SDD framework declares (e.g.
-	// `.claude/skills`), and these shared base dirs; here only the shared base
-	// dirs from config are resolved and registered.
+	// 3a. Capability catalog (ADR-168): per-set cached read-only skill/agent
+	// managers with per-directory watchers, shared by every session and
+	// FrontendAPI's listing RPCs. Wired before the discovery dirs so the
+	// first Build and the startup watchers find it in place.
+	builder.SetCapabilityCatalog(newCapabilityCatalog(cfg.Logger))
+
+	// 3b. Skill discovery directories. With the catalog wired in 3a, each
+	// Build() resolves the session's discovery set (SkillDirsForWorkspace:
+	// the project's `.agents/skills`, the skill directories the project's
+	// detected SDD framework declares — e.g. `.claude/skills` — and these
+	// shared base dirs) to the set's SHARED read-only manager; here only the
+	// shared base dirs from config are resolved and registered.
 	if len(cfg.Config.Skills.Dirs) > 0 {
 		skillDirs := resolveCatalogDirs(cfg.Config.Skills.Dirs, cfg.AgentDir, config.ExpandEnvVars, cfg.Logger)
 		builder.SetSkillDirs(skillDirs)
@@ -437,6 +443,12 @@ func NewApplication(cfg ApplicationConfig) (*Application, error) {
 	modelProfile, _ := effectiveModelProfilesConfig(cfg.Config, modelProfilesCatalog)
 	manager.SetModelProfile(modelProfile, activeModelProfile(cfg.Config.ModelProfiles, modelProfilesCatalog))
 	manager.SetServiceLLMTimeout(time.Duration(cfg.Config.Timeouts.ServiceLLMRequestTimeout) * time.Second)
+	// skills.allow_resource_roots — the runtime twin of the 3b skill-discovery
+	// wiring: the gate the manager threads into every task context, deciding
+	// whether the directories of activated skills join the allowed containment
+	// roots. The loaded config always carries the switch (ApplyDefaults seeds
+	// absent → true); nil (an unwired manager, tests) keeps the default-on.
+	manager.SetSkillResourceRoots(cfg.Config.Skills.AllowResourceRoots)
 	if cfg.SessionStore != nil {
 		manager.SetSessionStore(cfg.SessionStore)
 	}

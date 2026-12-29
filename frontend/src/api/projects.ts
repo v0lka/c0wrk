@@ -1,6 +1,7 @@
 // Project management API wrappers
 
 import { getApp } from './runtime'
+import { runNativeDialog } from './nativeDialog'
 import { logger } from '@/lib/logger'
 import { isProjectInfo, isProjectSwitchState, isArrayOf } from '@/types/guards'
 import type { ProjectInfo, ProjectSwitchState, ProjectSwitchStatePayload } from '@/types/models'
@@ -35,6 +36,23 @@ export async function renameProject(id: string, name: string): Promise<void> {
     await app.RenameProject(id, name)
   } catch (err) {
     logger.error('Failed to rename project:', err)
+    throw err
+  }
+}
+
+/**
+ * Archive/unarchive a project (ADR-169 D1). The backend reads the flag's
+ * current value from a fresh row and flips it, so the gesture is a toggle —
+ * the same call unarchives. Errors are logged and re-thrown: callers surface
+ * them visibly (the app-wide runtime_error toast); the worktree release gate
+ * refuses with a plain human-readable message the toast must carry verbatim.
+ */
+export async function archiveProject(id: string): Promise<void> {
+  try {
+    const app = getApp()
+    await app.ArchiveProject(id)
+  } catch (err) {
+    logger.error('Failed to archive project:', err)
     throw err
   }
 }
@@ -163,7 +181,7 @@ export async function saveProjectActiveSession(projectId: string, sessionId: str
 export async function pickDirectory(): Promise<string> {
   try {
     const app = getApp()
-    const result = await app.PickDirectory()
+    const result = await runNativeDialog<string>(() => app.PickDirectory(), '')
     if (typeof result !== 'string') {
       throw new Error('pickDirectory: backend returned non-string data')
     }

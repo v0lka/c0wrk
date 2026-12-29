@@ -117,13 +117,13 @@ describe('readDocumentAsDataURL', () => {
     expect(consoleError).toHaveBeenCalledTimes(1)
   })
 
-  it('log and rethrow backend rejections (gate/cap errors stay actionable)', async () => {
+  it('log and rethrow backend rejections (gate errors stay actionable)', async () => {
     const rpc = vi.fn<(path: string) => Promise<unknown>>()
     installAppBinding({ ReadDocumentAsDataURL: rpc })
-    rpc.mockRejectedValue(new Error('file too large — open it in an external editor instead'))
+    rpc.mockRejectedValue(new Error('unsupported document type — supported extensions: .pdf'))
 
-    await expect(readDocumentAsDataURL('/ws/docs/oversized.pdf')).rejects.toThrow(
-      'file too large — open it in an external editor instead',
+    await expect(readDocumentAsDataURL('/ws/docs/archive.zip')).rejects.toThrow(
+      'unsupported document type — supported extensions: .pdf',
     )
     expect(consoleError).toHaveBeenCalledTimes(1)
   })

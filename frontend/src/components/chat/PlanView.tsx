@@ -1,7 +1,6 @@
 import { CheckCircle2, Circle, Loader2, XCircle, Clock, CirclePause, CircleSlash2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { formatDuration } from '@/lib/formatters'
-import { usePlanStore } from '@/stores/planStore'
 import { useScrollContext } from './ScrollContext'
 import { StepTooltip } from './StepTooltip'
 import type { PlanItem } from '@/types/models'
@@ -29,6 +28,13 @@ function StatusIcon({ status }: { status: PlanItem['status'] }) {
 interface PlanStepItemProps {
   item: PlanItem
   onClick?: () => void
+}
+
+interface PlanViewProps {
+  /** The rows to render, in display order — the wave-ordered array
+   *  `PlanDagGroup` derived via `orderPlanItems` and also handed to the DAG
+   *  gutter, so the node circles stay row-aligned with these steps. */
+  items: PlanItem[]
 }
 
 function PlanStepItem({ item, onClick }: PlanStepItemProps) {
@@ -65,15 +71,14 @@ function PlanStepItem({ item, onClick }: PlanStepItemProps) {
   )
 }
 
-export function PlanView() {
-  const latestGroup = usePlanStore(s => s.planGroups[0] ?? null)
+export function PlanView({ items }: PlanViewProps) {
   const scrollToStep = useScrollContext().scrollToStep
 
-  if (!latestGroup || latestGroup.items.length === 0) return null
+  if (items.length === 0) return null
 
   return (
     <div className="min-w-0">
-      {latestGroup.items.map((item) => (
+      {items.map((item) => (
         <PlanStepItem
           key={item.id}
           item={item}

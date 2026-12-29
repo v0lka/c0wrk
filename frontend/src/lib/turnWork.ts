@@ -11,9 +11,10 @@
 //
 // SEGMENTATION: the appearance of a plan_step / subagent block — or a LAUNCHER
 // tool card (execute_plan / delegate: the compact markers that start those
-// hierarchies) — CUTS the work accumulated so far into a settled block
+// hierarchies) — or a goal-mode timeline row (a `goal_phase` marker / a
+// `goal_verdict` card) — CUTS the work accumulated so far into a settled block
 // ("before the step") and everything after the step starts a NEW live block.
-// The step blocks and launcher cards themselves render
+// The step blocks, launcher cards and goal timeline rows themselves render
 // OUTSIDE any collapsible (their status chips must survive a collapse — the
 // plan-panel contract), between the block they interrupted and the next one,
 // so a turn renders as
@@ -51,8 +52,10 @@ export interface TurnWorkSegment {
   /**
    * Top-level plan_step / subagent blocks that interrupted the previous
    * block / start this segment, in stream order — the same step statuses the
-   * Execution plan panel surfaces outside the collapsed container. Rendered
-   * AFTER the segment's work block (which precedes them in the stream).
+   * Execution plan panel surfaces outside the collapsed container. Also
+   * holds the goal-mode timeline rows (`goal_phase` markers, `goal_verdict`
+   * cards): pinned beside the steps, in stream order. Rendered AFTER the
+   * segment's work block (which precedes them in the stream).
    */
   pinned: DisplayItem[]
 }
@@ -86,6 +89,21 @@ const ACTION_KINDS: ReadonlySet<DisplayItem['kind']> = new Set<DisplayItem['kind
 /** True for a top-level plan-step / subagent block — cuts the work stream. */
 function isPinnedItem(it: DisplayItem): boolean {
   return it.kind === 'plan_step' || it.kind === 'subagent'
+}
+
+/**
+ * A goal-mode timeline row — a `goal_phase` marker or a `goal_verdict` card
+ * — is PINNED like a step block: it cuts the work stream and renders outside
+ * every collapsible, in stream order (ADR-161 D5/D6). The goal's timeline
+ * (derivation → turn → claim → verification → verdict) must read the same
+ * collapsed or expanded: a "Goal met" card buried inside the block it cut
+ * would vanish exactly when the turn settles and the block collapses, and a
+ * rejection verdict would explain the retry only while expanded. The
+ * verifier's own block (`subagent` with step id `goal_verification`) is
+ * already a pinned step; its steps stay INSIDE it.
+ */
+function isGoalTimelineItem(it: DisplayItem): boolean {
+  return it.kind === 'goal_verdict' || it.kind === 'goal_phase'
 }
 
 /**
@@ -148,7 +166,7 @@ export function splitTurnWork(items: DisplayItem[]): TurnWorkSplit {
   const segments: TurnWorkSegment[] = []
   let cur: TurnWorkSegment = { work: [], pinned: [] }
   for (const it of region) {
-    if (isPinnedItem(it) || isLauncherItem(it)) {
+    if (isPinnedItem(it) || isGoalTimelineItem(it) || isLauncherItem(it)) {
       cur.pinned.push(it)
       continue
     }

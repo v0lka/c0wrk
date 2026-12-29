@@ -2,7 +2,7 @@
 
 ## Status
 
-Superseded by [069](069-plan-step-dependencies-mandatory.md)
+Superseded by [069](069-plan-step-dependencies-mandatory.md) — publish-time transitive reduction added by [159](159-plan-graph-transitive-reduction.md): Lever A's "a spurious edge only serializes (a benign cost)" pricing no longer holds (the spurious, transitively implied edge is dropped at publish); the declare-the-edge obligation and Levers B–C stand.
 
 ## Context
 

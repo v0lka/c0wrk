@@ -55,6 +55,13 @@ const EventProjectDeleted = "project:deleted"
 // EventProjectRenamed is emitted when a project is renamed.
 const EventProjectRenamed = "project:renamed"
 
+// EventProjectArchived is emitted when a project is archived or unarchived
+// (ADR-169 D1). Payload: {id, archived}. Archiving additionally emits the
+// payload-free sessions:changed (its sessions leave the cross-project lists
+// and the live overlays drop); the paired emission on unarchive restores
+// them.
+const EventProjectArchived = "project:archived"
+
 // EventSessionRenamed is emitted when a session is renamed (manual or
 // auto-titled). Unlike the session-scoped orchestration event, this global
 // one lets the sidebar update any session's title.
@@ -78,13 +85,6 @@ const EventGitConfigRisk = "project:git_config_risk"
 // results and emits the event WITHOUT paths. Consumers treat absent or
 // empty paths as "cannot scope" and refresh everything (fail-open).
 const EventWorkspaceTreeChanged = "workspace:tree_changed"
-
-// EventWorkspaceIgnoreReady is emitted when a workspace root's ignore resolver
-// build lands after a ListDirectory shipped without .aiignore flags (the
-// bounded resolver join gave up on a still-running walk). The payload is the
-// workspace root; the file tree refetches its listings with the flags applied.
-// See specs/domains/workspace.md (ignore flags).
-const EventWorkspaceIgnoreReady = "workspace:ignore_ready"
 
 // EventFilesDropped is emitted for files dragged onto the window; the payload
 // carries the absolute paths under "paths". The webview's own drag-and-drop
@@ -177,40 +177,18 @@ const EventUpdateError = "update:error"
 // running version is current or the latest was skipped).
 const EventUpdateNone = "update:none"
 
-// ---------------------------------------------------------------------------
-// Embedded local-model events (emitted by FrontendAPI embedded-LLM methods)
-// ---------------------------------------------------------------------------
-
-// EventEmbeddedLLMInstallProgress reports one per-component install step. A
-// global event with a bare name: the install belongs to the machine, not to a
-// conversation.
-const EventEmbeddedLLMInstallProgress = "embedded_llm:install_progress"
-
-// EventEmbeddedLLMState reports the supervision state of the embedded local
-// model plus the install record. It fires on every observable transition,
-// once at startup after the manifest restore, and after an install, a removal
-// or an auto-unload policy change; a background failure additionally raises
-// EventRuntimeError (no RPC is left to carry it).
-const EventEmbeddedLLMState = "embedded_llm:state"
-
-// EventEmbeddedLLMNotice reports a non-terminal operator-facing finding from
-// the embedded-LLM supervisor — a warning about the launch it is making, not
-// a state transition (the state machine's own verdict still travels through
-// embedded_llm:state). Payload: EmbeddedLLMNoticeData. A global event with a
-// bare name — the finding belongs to the machine, not to a conversation.
-// Current producer: the load-time pre-flight comparing freshly measured free
-// accelerator memory with the projected device footprint (core/embeddedllm
-// Server.preflightFreeMemory). See specs/contracts/event-catalog.md.
-const EventEmbeddedLLMNotice = "embedded_llm:notice"
-
-// EventChatGPTAuthState reports a transition of the ChatGPT sign-in flow. A
-// global event with a bare name: the account belongs to the app, not to a
-// conversation. The synchronous sign-out does not emit — its RPC return is
-// the report.
+// EventChatGPTAuthState reports a transition of one chatgpt instance's
+// sign-in flow (the payload names the instance). A global event with a bare
+// name: the accounts belong to the app, not to a conversation. The
+// interactive sign-out RPC does not emit — its RPC return is the report;
+// an UpdateLLMConfig save that removes an oauth-mode instance or flips it
+// away from oauth cascades a cancelled emission for that instance (like
+// Kimi's sign-out/rebind reporting).
 const EventChatGPTAuthState = "chatgpt_auth:state"
 
-// EventKimiAuthState reports a transition of the Kimi browser sign-in flow.
-// Sign-out and region rebinding complete with a cancelled transition.
+// EventKimiAuthState reports a transition of one kimi instance's browser
+// sign-in flow (the payload names the instance). Sign-out and region
+// rebinding complete with a cancelled transition.
 const EventKimiAuthState = "kimi_auth:state"
 
 // ---------------------------------------------------------------------------

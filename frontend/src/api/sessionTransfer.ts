@@ -2,6 +2,7 @@
 // goes through getApp(); responses are validated at the boundary before use.
 
 import { getApp } from './runtime'
+import { runNativeDialog } from './nativeDialog'
 import { logger } from '@/lib/logger'
 import { isArrayOf, isObj } from '@/types/guards'
 
@@ -45,9 +46,21 @@ export interface SessionArchiveInspect {
   warnings?: string[]
 }
 
+/** One restore-side rename (backend sessionexport.RenamedFile): an archive
+ *  entry whose name the restoring platform could not write (a
+ *  Windows-hostile name, or a collision with an occupied restore target)
+ *  written under a sanitized, collision-free name instead of being
+ *  skipped. Archive-relative entry names, subtree prefix included. */
+export interface SessionRenamedFile {
+  original: string
+  restored: string
+  reason: string
+}
+
 export interface SessionImportResult {
   session_id: string
   warnings?: string[]
+  renamed_files?: SessionRenamedFile[]
 }
 
 function isSessionExportOptions(v: unknown): v is SessionExportOptions {
@@ -84,11 +97,26 @@ function isSessionArchiveInspect(v: unknown): v is SessionArchiveInspect {
   return isSessionExportOptions(o.options)
 }
 
+function isSessionRenamedFile(v: unknown): v is SessionRenamedFile {
+  if (!isObj(v)) return false
+  const o = v as Record<string, unknown>
+  return (
+    typeof o.original === 'string' &&
+    typeof o.restored === 'string' &&
+    typeof o.reason === 'string'
+  )
+}
+
 function isSessionImportResult(v: unknown): v is SessionImportResult {
   if (!isObj(v)) return false
   const o = v as Record<string, unknown>
   if (typeof o.session_id !== 'string' || o.session_id === '') return false
   if (o.warnings !== undefined && !isArrayOf(o.warnings, (x): x is string => typeof x === 'string')) return false
+  // The rename report rides the same additive-shape contract as warnings:
+  // absent or an array of well-formed {original, restored, reason} rows —
+  // anything else fails the guard before the done phase renders pairs
+  // from it.
+  if (o.renamed_files !== undefined && !isArrayOf(o.renamed_files, isSessionRenamedFile)) return false
   return true
 }
 
@@ -96,7 +124,7 @@ function isSessionImportResult(v: unknown): v is SessionImportResult {
  *  dialog cancel (the desktop contract for the save-dialog wrapper). */
 export async function exportSession(sessionId: string, options: SessionExportOptions): Promise<string | null> {
   const app = getApp()
-  const result = await app.ExportSession(sessionId, options)
+  const result = await runNativeDialog<string>(() => app.ExportSession(sessionId, options), '')
   if (typeof result !== 'string') {
     throw new Error('exportSession: backend returned a non-string path')
   }
@@ -106,7 +134,7 @@ export async function exportSession(sessionId: string, options: SessionExportOpt
 /** Native open dialog for the archive; null on cancel. */
 export async function pickSessionArchive(): Promise<string | null> {
   const app = getApp()
-  const result = await app.PickSessionArchive()
+  const result = await runNativeDialog<string>(() => app.PickSessionArchive(), '')
   if (typeof result !== 'string') {
     throw new Error('pickSessionArchive: backend returned a non-string path')
   }

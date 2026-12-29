@@ -356,6 +356,84 @@ describe('SessionImportDialog', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
+  it('renames keep the dialog open in the done phase with the summary and pairs', async () => {
+    pickMock.mockResolvedValue('/tmp/a.zip')
+    inspectMock.mockResolvedValue(INSPECT)
+    importMock.mockResolvedValue({
+      session_id: 'new-s',
+      renamed_files: [
+        { original: 'workspace/report_10:30.md', restored: 'workspace/report_10_30.md', reason: 'forbidden filename characters' },
+        { original: 'workspace/NUL.txt', restored: 'workspace/_NUL.txt', reason: 'Windows reserved device name' },
+      ],
+    })
+    const onImported = vi.fn()
+    const onOpenChange = vi.fn()
+    renderDialog({ onImported, onOpenChange })
+    await settle()
+    await act(async () => {
+      findButton('Import')!.click()
+      await Promise.resolve()
+    })
+    expect(onImported).toHaveBeenCalledWith('new-s', 'p2')
+    // The rename report must stay visible — the imported session now
+    // references files under names the archive does not carry, so the
+    // dialog holds open in the done phase even without warnings.
+    expect(onOpenChange).not.toHaveBeenCalledWith(false)
+    expect(document.body.textContent).toContain('Imported successfully')
+    expect(document.body.textContent).toContain('2 entries restored with renaming:')
+    expect(document.body.textContent).toContain('workspace/report_10:30.md → workspace/report_10_30.md (forbidden filename characters)')
+    expect(document.body.textContent).toContain('workspace/NUL.txt → workspace/_NUL.txt (Windows reserved device name)')
+    // Close dismisses the dialog.
+    await act(async () => {
+      findButton('Close')!.click()
+      await Promise.resolve()
+    })
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('a single rename renders the singular summary line', async () => {
+    pickMock.mockResolvedValue('/tmp/a.zip')
+    inspectMock.mockResolvedValue(INSPECT)
+    importMock.mockResolvedValue({
+      session_id: 'new-s',
+      renamed_files: [
+        { original: 'workspace/NUL.txt', restored: 'workspace/_NUL.txt', reason: 'Windows reserved device name' },
+      ],
+    })
+    renderDialog({})
+    await settle()
+    await act(async () => {
+      findButton('Import')!.click()
+      await Promise.resolve()
+    })
+    expect(document.body.textContent).toContain('1 entry restored with renaming:')
+    expect(document.body.textContent).toContain('workspace/NUL.txt → workspace/_NUL.txt')
+  })
+
+  it('renames and warnings render together in the done phase', async () => {
+    pickMock.mockResolvedValue('/tmp/a.zip')
+    inspectMock.mockResolvedValue(INSPECT)
+    importMock.mockResolvedValue({
+      session_id: 'new-s',
+      warnings: ['workspace/... skipped: no writable form'],
+      renamed_files: [
+        { original: 'workspace/report_10:30.md', restored: 'workspace/report_10_30.md', reason: 'forbidden filename characters' },
+      ],
+    })
+    const onOpenChange = vi.fn()
+    renderDialog({ onOpenChange })
+    await settle()
+    await act(async () => {
+      findButton('Import')!.click()
+      await Promise.resolve()
+    })
+    expect(onOpenChange).not.toHaveBeenCalledWith(false)
+    expect(document.body.textContent).toContain('Imported successfully')
+    expect(document.body.textContent).toContain('1 entry restored with renaming:')
+    expect(document.body.textContent).toContain('workspace/report_10:30.md → workspace/report_10_30.md (forbidden filename characters)')
+    expect(document.body.textContent).toContain('workspace/... skipped: no writable form')
+  })
+
   it('fixed target skips the project step and imports into the given id', async () => {
     pickMock.mockResolvedValue('/tmp/a.zip')
     inspectMock.mockResolvedValue(INSPECT)

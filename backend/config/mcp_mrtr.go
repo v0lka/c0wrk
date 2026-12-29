@@ -11,7 +11,7 @@ import (
 // (specs/decisions/151-mrtr-elicitation-hitl.md). The numeric bounds come
 // from core/mcpinput — the SAME figures the builder layer and the fl1nt
 // engine enforce — so a bound at only one layer is not a bound an operator
-// can walk around by hand-editing config.yaml (the embeddedllm limits
+// can walk around by hand-editing config.yaml (the shared-ceiling
 // doctrine). Load fails soft (warn + reset to the default, never blocking
 // startup); Save fails closed (an in-memory mutation tried to persist an
 // unusable section).

@@ -1,6 +1,7 @@
 // Chat bookmark helpers — stable event keys, default titles, and item lookup.
 
 import type { DisplayItem } from '@/types/messages'
+import { goalPhaseLabel } from '@/lib/goalTransition'
 
 /**
  * Stable identifier for a DisplayItem, matching the key used by
@@ -84,6 +85,9 @@ export function bookmarkDefaultTitle(item: DisplayItem): string {
       return 'Goal mode suggestion'
     case 'goal_verdict':
       return `Verifier verdict (attempt ${item.attempt})`
+    case 'goal_phase':
+      // The marker's one visible line (the same label the row renders).
+      return collapseTitle(goalPhaseLabel(item)) || 'Goal phase'
     case 'checklist':
       return 'Checklist'
   }

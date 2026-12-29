@@ -12,6 +12,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 // The failure-path test below (Issue 57) makes the directory listing reject
 // on purpose; the real logger would print "Failed to list the paper
@@ -59,8 +60,7 @@ let root: Root | null = null
 let container: HTMLDivElement | null = null
 
 async function settle(): Promise<void> {
-  await act(async () => {
-    await new Promise((r) => setTimeout(r, 0))
+  await withVirtualTimers(() => {
   })
 }
 
@@ -136,9 +136,8 @@ describe('usePaperArtifacts', () => {
     // Mid-refresh: the previously loaded content must still be visible.
     expect(text('note')).toBe('Note v1')
 
-    await act(async () => {
+    await withVirtualTimers(() => {
       releaseListing([entry('note.md'), entry('appraisal.md')])
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     // The section written before the refresh survives, and the appended one is

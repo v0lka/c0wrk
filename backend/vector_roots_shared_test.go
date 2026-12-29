@@ -16,6 +16,7 @@ import (
 
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/core/vectorindex"
+	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
 // TestVectorRoots_WorktreeSharesProjectStore pins the provisioning seam: a
@@ -63,14 +64,18 @@ func filepathPrefix(s, prefix string) bool {
 
 // TestVectorRoots_FocusSwitchDoesNotCancelOtherRootsIndexing pins criterion
 // 4 together with the cross-manager single-flight: while root B's corpus
-// build is in flight (its embedder gated), a focus switch to root A attaches
-// A onto the SAME unpublished corpus — A waits on the build lease instead of
-// opening a parallel writer — and after the gate opens BOTH roots are ready
-// and searchable; B's pass was never cancelled by the focus move.
+// build is in flight (its embedder gated), a focus switch to root A builds
+// NOTHING — the focus move is a status-source change under the on-demand
+// model — and the ROUTED request for A (the agent-side search path) then
+// attaches A onto the SAME unpublished corpus, waiting on the build lease
+// instead of opening a parallel writer; after the gate opens BOTH roots are
+// ready and searchable, and B's pass was never cancelled by the focus move.
 func TestVectorRoots_FocusSwitchDoesNotCancelOtherRootsIndexing(t *testing.T) {
 	h := newVectorWorktreeHarness(t)
 	wtA := h.addManagedWorktree(t, "tree-a", "feat-a")
 	wtB := h.addManagedWorktree(t, "tree-b", "feat-b") // same commit as feat-a
+	// This test drives A through the routed request, not the deferred build.
+	h.roots.focusBuildDelay = time.Hour
 
 	// Gate the shared embedder: the FIRST embedding call announces that a
 	// corpus build is in flight and blocks until released. Every manager
@@ -110,24 +115,39 @@ func TestVectorRoots_FocusSwitchDoesNotCancelOtherRootsIndexing(t *testing.T) {
 		t.Fatal("watchdog: root B never entered its corpus build")
 	}
 
-	// Focus moves to A while B's build is in flight. A attaches the SAME
-	// unpublished corpus and must WAIT for B's build lease — ApplyFocus
-	// returns only after A's attach settles, which needs the gate open.
+	// Focus moves to A while B's build is in flight. The focus move must
+	// return at once with the gate still closed — it builds nothing — and
+	// A has no manager afterwards: only B is live.
 	focusDone := make(chan error, 1)
 	go func() { focusDone <- h.roots.ApplyFocus(ctx, wtA) }()
-	// No settle barrier before the release: A either parks on the lease or
-	// finds the published corpus, and both assertions below (one corpus on
-	// disk, both roots ready) hold in either interleaving — A can never
-	// become a second writer (single-flight lease).
-	close(release)
-
 	select {
 	case err := <-focusDone:
 		if err != nil {
 			t.Fatalf("ApplyFocus(A) mid-build of B: %v", err)
 		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("watchdog: ApplyFocus(A) blocked on B's in-flight build — a focus move must never build")
+	}
+	if got := h.roots.liveRootsForTest(); got != 1 {
+		t.Fatalf("live roots after the focus move = %d, want 1 (B only; the focus move built nothing)", got)
+	}
+
+	// The routed request for A — the agent-side search readiness path —
+	// attaches the SAME unpublished corpus and must WAIT for B's build
+	// lease: it settles only after the gate opens.
+	h.api.app.SetVectorRoots(h.roots)
+	_, waitFunc := h.api.app.buildVectorRouter(90 * time.Second)
+	routedDone := make(chan error, 1)
+	go func() { routedDone <- waitFunc(sdktools.WithWorkspacePathNoProbe(ctx, wtA)) }()
+	close(release)
+
+	select {
+	case err := <-routedDone:
+		if err != nil {
+			t.Fatalf("routed readiness wait for A mid-build of B: %v", err)
+		}
 	case <-time.After(90 * time.Second):
-		t.Fatal("watchdog: ApplyFocus(A) never settled after the gate opened")
+		t.Fatal("watchdog: A's routed attach never settled after the gate opened")
 	}
 
 	// Both roots are ready — B's indexing was not cancelled by the focus

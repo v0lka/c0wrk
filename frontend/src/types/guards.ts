@@ -31,7 +31,10 @@ import type {
     CommandDescriptor,
     ToolInfo,
     GPUDeviceResponse,
+    VectorGPUListResponse,
+    ExecutionProvider,
     VectorIndexDiagnosticsDump,
+    DiagnosticsDump,
     VectorStoreEntry,
 } from './models'
 
@@ -87,11 +90,18 @@ export function isProjectInfo(v: unknown): v is ProjectInfo {
     // `name` is rendered as a React child (ProjectSelector) and trimmed by the
     // app-root selectTitleScope selector; `id` drives the active-project
     // lookup — a present non-string must fail here, not in the shell render.
+    // `archived` is a REQUIRED boolean (ADR-169 D1): every consumer of the
+    // flag decides read-only-ness from it (the ARCHIVED section, the
+    // read-only banner, switch-target resolution), so a payload missing it
+    // must fail the guard instead of silently rendering an archived project
+    // as live — the guard fails closed, matching the declared required field
+    // (the Go struct always marshals the bool).
     return isObj(v)
-        && has(v, 'id', 'name', 'workspace_path')
+        && has(v, 'id', 'name', 'workspace_path', 'archived')
         && typeof v.id === 'string'
         && typeof v.name === 'string'
         && typeof v.workspace_path === 'string'
+        && typeof v.archived === 'boolean'
 }
 
 export function isProjectSwitchState(v: unknown): v is ProjectSwitchState {
@@ -193,11 +203,29 @@ export function isGPUDevice(v: unknown): v is GPUDeviceResponse {
         && (v.provider === undefined || typeof v.provider === 'string')
 }
 
+/** Shape guard for the ListVectorIndexGPUs payload: the devices array plus
+ *  the per-OS selectable-provider list the settings UI renders its provider
+ *  options from. An unexpected shape degrades to an empty payload — the UI
+ *  then keeps the controls muted rather than guessing. */
+export function isVectorGPUListResponse(v: unknown): v is VectorGPUListResponse {
+    return isObj(v) && isArrayOf(v.devices, isGPUDevice)
+        && isArrayOf(v.supported_providers, (p): p is ExecutionProvider =>
+            typeof p === 'string' && ['auto', 'cpu', 'cuda', 'openvino', 'coreml', 'directml'].includes(p))
+}
+
 /** Shape guard for the DumpVectorIndexDiagnostics result: the UI surfaces the
  *  path (string methods) and must not treat a malformed response as one. */
 export function isVectorIndexDiagnosticsDump(v: unknown): v is VectorIndexDiagnosticsDump {
     return isObj(v) && typeof v.path === 'string' && typeof v.bytes === 'number'
         && typeof v.truncated === 'boolean'
+}
+
+/** Shape guard for the DumpDiagnostics result: the Settings block renders the
+ *  path (string methods) and must not treat a malformed response as a bundle.
+ *  The trigger is checked as a plain string — the backend may add writers. */
+export function isDiagnosticsDump(v: unknown): v is DiagnosticsDump {
+    return isObj(v) && typeof v.path === 'string' && typeof v.bytes === 'number'
+        && typeof v.truncated === 'boolean' && typeof v.trigger === 'string'
 }
 
 /** Element guard for SearchVectorStore results: the results list calls string
@@ -322,6 +350,14 @@ export function isBlackboardState(v: unknown): v is BlackboardState {
 
 export function isProjectRenamed(v: unknown): v is { id: string; name: string } {
     return isObj(v) && typeof v.id === 'string' && typeof v.name === 'string'
+}
+
+/** Guard for the `project:archived` payload (ADR-169 D1): the project id and
+ *  the flag's new value. The flag feeds the project store's archived badge
+ *  and the ARCHIVED section membership, so a malformed value must be dropped
+ *  at ingestion instead of corrupting the list. */
+export function isProjectArchived(v: unknown): v is { id: string; archived: boolean } {
+    return isObj(v) && typeof v.id === 'string' && typeof v.archived === 'boolean'
 }
 
 export function isSessionRenamed(v: unknown): v is { id: string; name: string } {

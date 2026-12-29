@@ -332,6 +332,16 @@ func (l *loggingEmitter) GoalVerdict(data map[string]any) {
 	l.inner.GoalVerdict(data)
 }
 
+func (l *loggingEmitter) GoalPhase(data map[string]any) {
+	// A phase marker is loop-authored (phase/turn/attempt/mode are scalars
+	// the backend writes), but `condition` is the user's prose — shape only
+	// for the payload plus the non-prose discriminator fields (file policy).
+	l.logger.Debug("goal_phase", "phase", data["phase"], "turn", data["turn"],
+		"attempt", data["attempt"], "mode", data["mode"], "pass_mode", data["pass_mode"],
+		"resumed", data["resumed"], "payloadShape", payloadShape(data))
+	l.inner.GoalPhase(data)
+}
+
 // payloadShape renders an event payload map as "key(byteLength)" entries for
 // strings and "key(goType)" otherwise, sorted by key — the map form of this
 // file's bounded-logging policy (the maps can embed file contents or secrets).

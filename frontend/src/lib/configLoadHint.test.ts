@@ -11,11 +11,11 @@ const EMPTY_PROVIDER_ERROR =
 function makeLLM(partial: Partial<ConfigLLMResponse>): ConfigLLMResponse {
   return {
     default_model: '',
-    anthropic: { api_key: '', models: [] },
+    anthropic: { anthropic: { api_key: '', models: []  } },
     openai_compatible: {},
     anthropic_compatible: {},
-    chatgpt: { api_key: '', models: [] },
-    kimi: { api_key: '', models: [] },
+    chatgpt: { chatgpt: { api_key: '', models: []  } },
+    kimi: { kimi: { api_key: '', models: []  } },
     all_models: [],
     models_ready: false,
     auto_retry_max_seconds: 300,
@@ -47,7 +47,7 @@ describe('compositeDefaultModelHint', () => {
   it('offers a concrete suggestion for the half-composite when a provider serves the bare name', () => {
     const hint = compositeDefaultModelHint(
       [EMPTY_PROVIDER_ERROR],
-      makeLLM({ kimi: { api_key: '', models: ['model'] } })
+      makeLLM({ kimi: { kimi: { api_key: '', models: ['model']  } } })
     )
     expect(hint?.suggestions).toEqual(['kimi/model'])
   })
@@ -70,7 +70,7 @@ describe('compositeDefaultModelHint', () => {
   it('resolves a concrete suggestion from the anthropic provider', () => {
     const hint = compositeDefaultModelHint(
       [COMPOSITE_ERROR],
-      makeLLM({ anthropic: { api_key: '', models: ['claude-3-haiku'] } })
+      makeLLM({ anthropic: { anthropic: { api_key: '', models: ['claude-3-haiku']  } } })
     )
     expect(hint?.suggestions).toEqual(['anthropic/claude-3-haiku'])
   })
@@ -94,8 +94,8 @@ describe('compositeDefaultModelHint', () => {
     const hint = compositeDefaultModelHint(
       [COMPOSITE_ERROR],
       makeLLM({
-        anthropic: { api_key: '', models: ['claude-3-haiku'] },
-        kimi: { api_key: '', models: ['claude-3-haiku'] },
+        anthropic: { anthropic: { api_key: '', models: ['claude-3-haiku']  } },
+        kimi: { kimi: { api_key: '', models: ['claude-3-haiku']  } },
         openai_compatible: {
           proxy: { api_key: '', models: ['claude-3-haiku'] },
         },
@@ -112,8 +112,8 @@ describe('compositeDefaultModelHint', () => {
     const hint = compositeDefaultModelHint(
       [COMPOSITE_ERROR],
       makeLLM({
-        anthropic: { api_key: '', models: ['claude-sonnet-4'] },
-        chatgpt: { api_key: '', models: ['gpt-4o'] },
+        anthropic: { anthropic: { api_key: '', models: ['claude-sonnet-4']  } },
+        chatgpt: { chatgpt: { api_key: '', models: ['gpt-4o']  } },
       })
     )
     expect(hint?.suggestions).toEqual([])
@@ -122,7 +122,7 @@ describe('compositeDefaultModelHint', () => {
   it('returns the first matching error when several errors are present', () => {
     const hint = compositeDefaultModelHint(
       ['web_access bind 0.0.0.0 is not loopback', COMPOSITE_ERROR],
-      makeLLM({ anthropic: { api_key: '', models: ['claude-3-haiku'] } })
+      makeLLM({ anthropic: { anthropic: { api_key: '', models: ['claude-3-haiku']  } } })
     )
     expect(hint?.bareModel).toBe('claude-3-haiku')
     expect(hint?.suggestions).toEqual(['anthropic/claude-3-haiku'])

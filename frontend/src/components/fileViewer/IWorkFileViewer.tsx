@@ -89,7 +89,8 @@ export function IWorkFileViewer({ dataUrl, path }: IWorkFileViewerProps) {
           Pages, Numbers, and Keynote save a preview PDF inside the document only
           when “Include Preview in Document” is enabled — re-save the file with
           that option on (File → Advanced in the iWork app) to preview it here.
-          Documents from iWork ’09 or earlier never contained a preview.
+          Documents from iWork ’09 or earlier never contained a preview. A
+          preview PDF that exceeds the extractor's size limit is also skipped.
         </p>
       </div>
     )

@@ -69,7 +69,8 @@ func testWorkspacePath(t *testing.T) string {
 }
 
 // retryRemoveAll removes dir, absorbing a transient "directory not empty"
-// (ENOTEMPTY) error by retrying within a bounded budget.
+// (ENOTEMPTY) error by retrying within a bounded ATTEMPT budget — no wall-clock
+// wait.
 //
 // Go's testing package applies exactly this bounded retry to the Windows
 // "Access is denied." variant of the spurious teardown error (see
@@ -81,26 +82,20 @@ func testWorkspacePath(t *testing.T) string {
 // starvation to land, which is why it shows up on the few-vCPU macOS CI runner
 // and not on a local multi-core box.
 func retryRemoveAll(dir string) error {
-	// Mirror testing.removeAll's shape: a hard budget with an exponentially
-	// growing sleep between attempts.
-	const budget = 2 * time.Second
-	var (
-		start     time.Time
-		nextSleep = 1 * time.Millisecond
-	)
-	for {
-		err := os.RemoveAll(dir)
-		if err == nil || errors.Is(err, os.ErrNotExist) {
+	// A bounded ATTEMPT budget, never a wall-clock wait: the only thing a
+	// retry needs is for the concurrent writer goroutine to be scheduled, and
+	// the scheduler gets that chance between the syscalls of the next attempt.
+	// (The long-lived writers are the Manager's background goroutines, which
+	// Shutdown joins — testManager registers that cleanup after
+	// runtimeTempDir so the LIFO order stops them first.)
+	const attempts = 20
+	var err error
+	for range attempts {
+		if err = os.RemoveAll(dir); err == nil || errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		if start.IsZero() {
-			start = time.Now()
-		} else if d := time.Since(start) + nextSleep; d >= budget {
-			return err
-		}
-		time.Sleep(nextSleep)
-		nextSleep *= 2
 	}
+	return err
 }
 
 // runtimeTempDir creates a fresh directory under the OS temp root and registers
@@ -112,7 +107,8 @@ func retryRemoveAll(dir string) error {
 // not-yet-joined background goroutine appends during teardown fails the whole
 // test with "TempDir RemoveAll cleanup: ... directory not empty" (see
 // retryRemoveAll). Every directory created here is removed with the bounded
-// retry instead, so that benign temporal race cannot fail the test.
+// retry instead, so that benign temporal race cannot fail the test — and the
+// retry budget is attempts, not elapsed time.
 //
 // Cleanup order still matters: register the manager's Shutdown cleanup AFTER
 // the last runtimeTempDir call so the LIFO order stops the manager before its
@@ -675,29 +671,173 @@ func TestManager_DeleteSession_NoProjectRemovesWorkspace(t *testing.T) {
 	}
 }
 
-// TestManager_ArchiveSession_KeepsFiles verifies that archiving a session does
-// NOT remove its files — an archived session must remain restorable.
-func TestManager_ArchiveSession_KeepsFiles(t *testing.T) {
+// TestManager_ArchiveSession_PurgesArtifactsKeepsWorkspace verifies the
+// ADR-169 D6 disk contract of archival: the SessionDir ARTIFACTS (logs, dumps,
+// step dumps, images, plans, temp) are removed, while the per-session CHAT
+// workspace survives — the one disk state unarchive cannot rebuild from the
+// database. The session is seeded directly (bypassing CreateSession) because
+// the nil test orchestrator cannot satisfy SetNoProjectMode.
+func TestManager_ArchiveSession_PurgesArtifactsKeepsWorkspace(t *testing.T) {
 	manager, _, agentDir := testManager(t)
 
-	info, err := manager.CreateSession(testProjectID, testWorkspacePath(t))
-	if err != nil {
-		t.Fatalf("CreateSession failed: %v", err)
+	id := "no-project-archive-1"
+	ws := config.NoProjectSessionWorkspace(agentDir, id)
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatalf("mkdir workspace: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "scratch.txt"), []byte("keep me"), 0o644); err != nil {
+		t.Fatalf("write scratch file: %v", err)
+	}
+	logDir := config.SessionLogsDir(agentDir, project.NoProjectID, id)
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatalf("mkdir log dir: %v", err)
+	}
+	if err := os.MkdirAll(config.SessionTempDir(agentDir, project.NoProjectID, id), 0o755); err != nil {
+		t.Fatalf("mkdir temp dir: %v", err)
 	}
 
-	logFile := config.SessionLogPathFor(agentDir, testProjectID, info.ID,
-		config.DefaultSessionCompressionAlgorithm)
-	if _, err := os.Stat(logFile); err != nil {
-		t.Fatalf("log file should exist before archive: %v", err)
+	// Insert the session directly into the manager map.
+	manager.mu.Lock()
+	manager.sessions[id] = &Session{
+		ID:        id,
+		ProjectID: project.NoProjectID,
+		TempDir:   config.SessionTempDir(agentDir, project.NoProjectID, id),
 	}
+	manager.mu.Unlock()
 
-	if err := manager.ArchiveSession(info.ID); err != nil {
+	if err := manager.ArchiveSession(id); err != nil {
 		t.Fatalf("ArchiveSession failed: %v", err)
 	}
 
-	// Archived session's files must survive.
-	if _, err := os.Stat(logFile); err != nil {
-		t.Errorf("log file should survive archiving: %v", err)
+	// The SessionDir artifacts are gone...
+	if _, err := os.Stat(logDir); !os.IsNotExist(err) {
+		t.Errorf("session logs should be removed after archiving: %s (stat err=%v)", logDir, err)
+	}
+	if _, err := os.Stat(config.SessionTempDir(agentDir, project.NoProjectID, id)); !os.IsNotExist(err) {
+		t.Errorf("session temp should be removed after archiving: %v", err)
+	}
+	// ...the workspace survives with its content.
+	if data, err := os.ReadFile(filepath.Join(ws, "scratch.txt")); err != nil || string(data) != "keep me" {
+		t.Errorf("CHAT workspace content must survive archiving: %v %q", err, string(data))
+	}
+	// Archive is a teardown: the session leaves manager memory.
+	if manager.HasSession(id) {
+		t.Error("archiving must evict the session from manager memory")
+	}
+}
+
+// TestManager_EvictProjectSessions_PurgesArtifactsEvictsMemoryKeepsRows
+// pins the project-archive eviction primitive (ADR-169 D1): every LIVE
+// session of the project tears down through the archival path (task cancel,
+// handle close, memory eviction, SessionDir artifact purge — the per-session
+// workspace survives by the uniform session-archive rule, D6) while session
+// rows and their archived flags stay untouched, unfinished tasks are NOT
+// discarded (unarchive returns everything as it was), and OTHER projects'
+// sessions are unaffected.
+func TestManager_EvictProjectSessions_PurgesArtifactsEvictsMemoryKeepsRows(t *testing.T) {
+	manager, _, agentDir := testManager(t)
+
+	infoA, err := manager.CreateSession("proj-evict-a", testWorkspacePath(t))
+	if err != nil {
+		t.Fatalf("CreateSession A failed: %v", err)
+	}
+	infoB, err := manager.CreateSession("proj-evict-b", testWorkspacePath(t))
+	if err != nil {
+		t.Fatalf("CreateSession B failed: %v", err)
+	}
+
+	// Seed the project-A session's artifact state: a log dir, a temp dir,
+	// and a workspace entry (the uniform session-archive exception — real
+	// CODE sessions carry none, but the primitive must honor one whenever
+	// present).
+	logsA := config.SessionLogsDir(agentDir, "proj-evict-a", infoA.ID)
+	if err := os.MkdirAll(logsA, 0o755); err != nil {
+		t.Fatalf("mkdir logs A: %v", err)
+	}
+	tempA := config.SessionTempDir(agentDir, "proj-evict-a", infoA.ID)
+	if err := os.MkdirAll(tempA, 0o755); err != nil {
+		t.Fatalf("mkdir temp A: %v", err)
+	}
+	wsA := filepath.Join(config.SessionDir(agentDir, "proj-evict-a", infoA.ID), config.NoProjectWorkspaceSegment)
+	if err := os.MkdirAll(wsA, 0o755); err != nil {
+		t.Fatalf("mkdir workspace A: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsA, "scratch.txt"), []byte("keep"), 0o644); err != nil {
+		t.Fatalf("write workspace file: %v", err)
+	}
+	logsB := config.SessionLogsDir(agentDir, "proj-evict-b", infoB.ID)
+	if err := os.MkdirAll(logsB, 0o755); err != nil {
+		t.Fatalf("mkdir logs B: %v", err)
+	}
+
+	if err := manager.EvictProjectSessions("proj-evict-a"); err != nil {
+		t.Fatalf("EvictProjectSessions failed: %v", err)
+	}
+
+	// Project A's session left memory; project B's stayed.
+	if manager.HasSession(infoA.ID) {
+		t.Error("the evicted project's session must leave manager memory")
+	}
+	if !manager.HasSession(infoB.ID) {
+		t.Error("another project's session must stay in memory")
+	}
+
+	// Project A's artifacts are gone; the workspace entry survives; project
+	// B's artifacts are untouched.
+	if _, err := os.Stat(logsA); !os.IsNotExist(err) {
+		t.Errorf("session A logs must be purged: %v", err)
+	}
+	if _, err := os.Stat(tempA); !os.IsNotExist(err) {
+		t.Errorf("session A temp must be purged: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(wsA, "scratch.txt")); err != nil || string(data) != "keep" {
+		t.Errorf("session A workspace must survive eviction: %v %q", err, string(data))
+	}
+	if _, err := os.Stat(logsB); err != nil {
+		t.Errorf("session B logs must survive the eviction of another project: %v", err)
+	}
+}
+
+// TestManager_EvictProjectSessions_CancelAndJoinActiveTask verifies the
+// eviction's task discipline: a project session with a RUNNING task is
+// cancelled and joined before the eviction completes — an archived project
+// keeps nothing executing in the background (ADR-169 D5).
+func TestManager_EvictProjectSessions_CancelAndJoinActiveTask(t *testing.T) {
+	manager, _, _ := testManager(t)
+
+	info, err := manager.CreateSession("proj-evict-task", testWorkspacePath(t))
+	if err != nil {
+		t.Fatalf("CreateSession failed: %v", err)
+	}
+	sess, ok := manager.GetSession(info.ID)
+	if !ok {
+		t.Fatal("session should exist in memory")
+	}
+
+	cancelled := make(chan struct{})
+	done := make(chan struct{})
+	sess.mu.Lock()
+	sess.active = true
+	sess.cancel = func() { close(cancelled) }
+	sess.done = done
+	sess.mu.Unlock()
+	go func() {
+		<-cancelled
+		close(done)
+	}()
+
+	if err := manager.EvictProjectSessions("proj-evict-task"); err != nil {
+		t.Fatalf("EvictProjectSessions failed: %v", err)
+	}
+
+	select {
+	case <-done:
+		// done closes only after the task observed the cancel signal.
+	default:
+		t.Error("expected the running task to be cancelled and joined before eviction")
+	}
+	if manager.HasSession(info.ID) {
+		t.Error("the session must be evicted from memory")
 	}
 }
 
@@ -746,20 +886,24 @@ func TestManager_ArchiveSession_CancelsActiveTask(t *testing.T) {
 		t.Error("expected the running task to be cancelled before archiving")
 	}
 
-	sess, _ = manager.GetSession(info.ID)
-	if !sess.Archived {
-		t.Error("session should be archived")
-	}
-
-	// Simulate the task goroutine's epilogue (deactivateSessionTask): after the
-	// task finishes it resets active/cancel/done, so the test's manager.Shutdown
-	// cleanup does not re-cancel the already-finished task (which would panic on
-	// the closed signal channel).
+	// Archiving evicts the session: assert through the pointer captured
+	// before (GetSession would lazily restore, and the in-memory state is
+	// gone by design). The same critical section resets active/cancel/done —
+	// the task goroutine's epilogue (deactivateSessionTask) — so the test's
+	// manager.Shutdown cleanup does not re-cancel the already-finished task
+	// (which would panic on the closed signal channel).
 	sess.mu.Lock()
+	archived := sess.Archived
 	sess.active = false
 	sess.cancel = nil
 	sess.done = nil
 	sess.mu.Unlock()
+	if !archived {
+		t.Error("session should be archived")
+	}
+	if manager.HasSession(info.ID) {
+		t.Error("archiving must evict the session from manager memory")
+	}
 }
 
 // TestManager_ArchiveSession_CancelsUnfinishedTask verifies that archiving a
@@ -780,24 +924,30 @@ func TestManager_ArchiveSession_CancelsUnfinishedTask(t *testing.T) {
 	// orchestrator cannot wire a task store, and this test only exercises the
 	// archive-time discard path, not session creation.
 	id := "archive-unfinished-session"
-	manager.mu.Lock()
-	manager.sessions[id] = &Session{
+	sess := &Session{
 		ID:        id,
 		ProjectID: testProjectID,
 		TempDir:   config.SessionTempDir(agentDir, testProjectID, id),
 	}
+	manager.mu.Lock()
+	manager.sessions[id] = sess
 	manager.mu.Unlock()
 
 	if err := manager.ArchiveSession(id); err != nil {
 		t.Fatalf("ArchiveSession failed: %v", err)
 	}
 
-	sess, ok := manager.GetSession(id)
-	if !ok {
-		t.Fatal("session should still exist after archiving")
-	}
-	if !sess.Archived {
+	// Archiving evicts the session: assert through the seeded pointer
+	// (GetSession would lazily restore, and the in-memory state is gone by
+	// design).
+	sess.mu.Lock()
+	archived := sess.Archived
+	sess.mu.Unlock()
+	if !archived {
 		t.Error("session should be archived")
+	}
+	if manager.HasSession(id) {
+		t.Error("archiving must evict the session from manager memory")
 	}
 
 	store.mu.Lock()
@@ -868,7 +1018,7 @@ func TestManager_RenameSession(t *testing.T) {
 }
 
 func TestManager_ArchiveSession(t *testing.T) {
-	manager, eventChan, _ := testManager(t)
+	manager, eventChan, store := restoreTestManager(t)
 
 	// Archive non-existent session
 	err := manager.ArchiveSession("non-existent")
@@ -884,17 +1034,26 @@ func TestManager_ArchiveSession(t *testing.T) {
 	if info.Archived {
 		t.Error("New session should not be archived")
 	}
+	// The manager does not persist created rows (the RPC layer does): seed
+	// the row so the archive's flag write and the unarchive's lazy restore
+	// both see it.
+	seedSession(t, store, info.ID, testProjectID, "To Archive", false)
 
-	// Archive session
+	// Archive session — a teardown (ADR-169 D6): evicted from memory, the
+	// row carries archived=1.
 	err = manager.ArchiveSession(info.ID)
 	if err != nil {
 		t.Fatalf("ArchiveSession failed: %v", err)
 	}
 
-	// Verify archived
-	session, _ := manager.GetSession(info.ID)
-	if !session.Archived {
-		t.Error("Session should be archived")
+	// Verify archived through the surviving state: the store row. The
+	// session is evicted (GetSession would lazily restore it).
+	if manager.HasSession(info.ID) {
+		t.Error("archiving must evict the session from manager memory")
+	}
+	row, rerr := store.LoadSession(context.Background(), info.ID)
+	if rerr != nil || row == nil || !row.Archived {
+		t.Fatalf("row must be archived after ArchiveSession (err=%v row=%+v)", rerr, row)
 	}
 
 	// Verify event was emitted
@@ -907,14 +1066,18 @@ func TestManager_ArchiveSession(t *testing.T) {
 		t.Error("Timeout waiting for session_archived event")
 	}
 
-	// Unarchive session
+	// Unarchive session — the flag flip; the session lazily restores from
+	// the row.
 	err = manager.ArchiveSession(info.ID)
 	if err != nil {
 		t.Fatalf("ArchiveSession (unarchive) failed: %v", err)
 	}
 
 	// Verify unarchived
-	session, _ = manager.GetSession(info.ID)
+	session, ok := manager.GetSession(info.ID)
+	if !ok {
+		t.Fatal("unarchive must lazily restore the session")
+	}
 	if session.Archived {
 		t.Error("Session should be unarchived")
 	}
@@ -1047,15 +1210,20 @@ func TestManager_SendMessage_AlreadyActive(t *testing.T) {
 // server-side choke point that backs the ArchivedBanner UI (and defends any
 // other caller of SendMessage).
 func TestManager_SendMessage_ArchivedRejected(t *testing.T) {
-	manager, eventChan, _ := testManager(t)
+	manager, eventChan, store := restoreTestManager(t)
 
 	info, err := manager.CreateSession(testProjectID, testWorkspacePath(t))
 	if err != nil {
 		t.Fatalf("CreateSession failed: %v", err)
 	}
 	drainEvents(eventChan) // session_created
+	// Archiving evicts the session (ADR-169 D6): seed the row so the archive's
+	// flag write lands and the send's getOrRestoreSession lazily restores the
+	// ARCHIVED state — the exact production shape of a send into an archived
+	// session.
+	seedSession(t, store, info.ID, testProjectID, "Archived", false)
 
-	// Archive the session (toggles Archived=true in-memory and emits an event).
+	// Archive the session (a teardown: evicted, row archived=1, event).
 	if err := manager.ArchiveSession(info.ID); err != nil {
 		t.Fatalf("ArchiveSession failed: %v", err)
 	}
@@ -1591,12 +1759,10 @@ func TestEmitResumableIfUnfinished_NoEventWhenNoUnfinishedTask(t *testing.T) {
 	// Call the method under test.
 	manager.emitResumableIfUnfinished("sess-1", "", nil)
 
-	// No event should be emitted.
-	select {
-	case event := <-eventChan:
-		t.Errorf("expected no event, but got %s", event.Type)
-	case <-time.After(100 * time.Millisecond):
-		// OK — no event emitted.
+	// No event should be emitted. The emitter writes synchronously into the
+	// buffered channel, so an event would already be queued here.
+	if events := collectEvents(eventChan, 1); len(events) != 0 {
+		t.Errorf("expected no event, but got %s", events[0].Type)
 	}
 }
 
@@ -1611,11 +1777,9 @@ func TestEmitResumableIfUnfinished_NoEventWithoutTaskStore(t *testing.T) {
 
 	manager.emitResumableIfUnfinished("sess-1", "", nil)
 
-	select {
-	case event := <-eventChan:
-		t.Errorf("expected no event, but got %s", event.Type)
-	case <-time.After(100 * time.Millisecond):
-		// OK — no event emitted.
+	// The emission path is synchronous: any event would already be queued.
+	if events := collectEvents(eventChan, 1); len(events) != 0 {
+		t.Errorf("expected no event, but got %s", events[0].Type)
 	}
 }
 
@@ -1649,14 +1813,18 @@ func TestTaskCompletionInfo(t *testing.T) {
 	}
 }
 
-// collectEvents drains up to n events from ch, waiting briefly for each.
+// collectEvents removes up to n queued events from ch without blocking. The
+// test emitter (testManager) writes synchronously into the buffered channel,
+// so every event of a synchronous call is already queued when the call
+// returns — waiting on a wall-clock timeout to learn "there is no next event"
+// only samples the scheduler.
 func collectEvents(ch chan Event, n int) []Event {
 	var events []Event
 	for range n {
 		select {
 		case e := <-ch:
 			events = append(events, e)
-		case <-time.After(200 * time.Millisecond):
+		default:
 			return events
 		}
 	}
@@ -2522,7 +2690,16 @@ func (m *mockSessionStoreForRestore) ListSessionsByProject(_ context.Context, _ 
 	return []SessionInfo{}, nil
 }
 func (m *mockSessionStoreForRestore) DeleteSession(_ context.Context, _ string) error { return nil }
-func (m *mockSessionStoreForRestore) ArchiveSession(_ context.Context, _ string, _ bool) error {
+
+// ArchiveSession persists the flag like the SQLite UPDATE it mocks: the
+// manager's archive path relies on the row surviving the eviction with its
+// flag (the next restore reads it back).
+func (m *mockSessionStoreForRestore) ArchiveSession(_ context.Context, id string, archived bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if info, ok := m.sessions[id]; ok {
+		info.Archived = archived
+	}
 	return nil
 }
 func (m *mockSessionStoreForRestore) PinSession(_ context.Context, _ string, _ bool) error {

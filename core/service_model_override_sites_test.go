@@ -438,37 +438,6 @@ func TestServiceModelOverride_AnswerPresent_PinsRequestAndTelemetry(t *testing.T
 	assertSingleServiceLogModel(t, capture, "openai/gpt-4o")
 }
 
-// TestOrchestratorBuilder_ServiceModelPin verifies the backend-facing accessor:
-// it reads the SAME per-build set the call sites use (so the embedded service
-// gates can key the advisory warm on the effective target) and answers
-// ok=false — never a fabricated pin — for an unconfigured key, an
-// unknown-provider key that resolution dropped, and a builder without a set.
-func TestOrchestratorBuilder_ServiceModelPin(t *testing.T) {
-	set := serviceOverrideSetFor(t, "commit_message", "openai/gpt-4o")
-	b := &OrchestratorBuilder{mu: sync.RWMutex{}, serviceModels: set}
-
-	pin, ok := b.ServiceModelPin("commit_message")
-	if !ok {
-		t.Fatal("ServiceModelPin(commit_message) = ok=false, want the resolved pin")
-	}
-	if pin.Provider != "openai" || pin.Model != "gpt-4o" || pin.Composite != "openai/gpt-4o" {
-		t.Errorf("pin = %+v, want openai/gpt-4o", pin)
-	}
-
-	// An unconfigured key must report "no pin" (the default model serves), not
-	// an empty entry that a caller could mistake for a real target.
-	if _, ok := b.ServiceModelPin("title"); ok {
-		t.Error("ServiceModelPin(title) = ok=true on an unconfigured key")
-	}
-
-	// A builder without a resolved set (pre-build, or nothing configured)
-	// answers ok=false for everything.
-	bare := &OrchestratorBuilder{mu: sync.RWMutex{}}
-	if _, ok := bare.ServiceModelPin("commit_message"); ok {
-		t.Error("ServiceModelPin on a builder with no set must be ok=false")
-	}
-}
-
 // effortRecordingCaller wraps a capturing caller and records SetReasoningEffort
 // — the optional surface Orchestrator.SetReasoningEffort propagates the
 // session effort through (the direct caller), distinct from the pinned

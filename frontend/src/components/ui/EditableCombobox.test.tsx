@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { EditableCombobox } from './EditableCombobox'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 // Radix popper positioning (autoUpdate) observes the trigger/content with
 // ResizeObserver, which jsdom does not provide.
@@ -99,10 +100,9 @@ function press(key: string, alt = false): void {
 /** Radix's DropdownMenuTrigger toggles on `pointerdown`, not `click`. */
 async function openDropdown(): Promise<void> {
   const btn = chevron()
-  await act(async () => {
+  await withVirtualTimers(() => {
     btn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-    await new Promise((r) => setTimeout(r, 10))
-  })
+  }, 10)
 }
 
 function menu(): HTMLDivElement {
@@ -281,10 +281,9 @@ describe('EditableCombobox inside a modal Radix dialog', () => {
       'button[aria-label="UI scale presets"]',
     )
     expect(btn).not.toBeNull()
-    await act(async () => {
+    await withVirtualTimers(() => {
       btn!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-      await new Promise((r) => setTimeout(r, 10))
-    })
+    }, 10)
     // The modal dialog locks body pointer events; the menu layer must
     // re-enable them for itself (Radix DismissableLayer).
     expect(menu().style.pointerEvents).toBe('auto')

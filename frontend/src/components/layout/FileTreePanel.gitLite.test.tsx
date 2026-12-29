@@ -7,8 +7,7 @@ import { createRoot, type Root } from 'react-dom/client'
 // mount (list / watch / git status) is mocked here. This suite pins the
 // LITE status contract: the tree consumes GetGitStatusLite (untracked
 // directories collapsed) and inherits the untracked verdict down to the
-// entries it lists, and the workspace:ignore_ready delivery reloads the
-// listings without touching git status.
+// entries it lists.
 vi.mock('@/api/workspace', () => ({
   listDirectory: vi.fn(),
   getGitStatus: vi.fn(async () => ({})),
@@ -54,6 +53,7 @@ function makeProject(overrides: Partial<ProjectInfo> = {}): ProjectInfo {
     workspace_path: '/ws',
     is_external: true,
     is_no_project: false,
+    archived: false,
     created_at: new Date(0).toISOString(),
     last_active_at: new Date(0).toISOString(),
     ...overrides,
@@ -64,7 +64,7 @@ function entry(name: string, path: string, isDir: boolean): FileEntry {
   return { name, path, is_dir: isDir, hidden: false, gitignored: false, icon: '', icon_color: '' }
 }
 
-describe('FileTreePanel — lite git status and ignore_ready delivery', () => {
+describe('FileTreePanel — lite git status', () => {
   let container: HTMLDivElement
   let root: Root | null = null
 
@@ -196,30 +196,5 @@ describe('FileTreePanel — lite git status and ignore_ready delivery', () => {
     } finally {
       getSessionWorkspaceMock.mockResolvedValue('/ws')
     }
-  })
-
-  it('reloads listings (no git status) on workspace:ignore_ready for the active root', async () => {
-    listDirectoryMock.mockResolvedValue([entry('tracked.txt', '/ws/tracked.txt', false)])
-
-    await renderPanel()
-    await act(async () => {})
-    const callsAfterMount = listDirectoryMock.mock.calls.length
-    const statusCallsAfterMount = getGitStatusLiteMock.mock.calls.length
-    expect(eventHandlers.has('workspace:ignore_ready')).toBe(true)
-
-    await act(async () => {
-      eventHandlers.get('workspace:ignore_ready')!('/ws')
-    })
-    await act(async () => {})
-    expect(listDirectoryMock.mock.calls.length).toBeGreaterThan(callsAfterMount)
-    expect(getGitStatusLiteMock.mock.calls.length).toBe(statusCallsAfterMount)
-
-    // A stale delivery from another root must not refetch the current tree.
-    const callsBeforeStale = listDirectoryMock.mock.calls.length
-    await act(async () => {
-      eventHandlers.get('workspace:ignore_ready')!('/other-project')
-    })
-    await act(async () => {})
-    expect(listDirectoryMock.mock.calls.length).toBe(callsBeforeStale)
   })
 })

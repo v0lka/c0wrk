@@ -35,8 +35,10 @@ vi.mock('@/api/config', () => ({
 }))
 
 import { ProviderConfigForm } from './ProviderConfigForm'
+import type { ProviderSection } from '@/lib/llm-providers'
 import type { SubscriptionPresentation } from './providers/ProviderAccordion'
 import { useProxyDraftStore } from '@/stores/proxyDraftStore'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 const pin = 'k3J9vQ1Z0mF7hD2xS8pL4wR6tY5uI3oP1aE9cX0bN7g='
 const serverPin = 'Zm9vYmFyYmF6cXV1eDEyMzQ1Njc4OWFiY2RlZmdoaT0='
@@ -96,13 +98,18 @@ function render({
   autoRetryMax,
   expandAdvanced = true,
 }: RenderOpts = {}) {
+  // A fixed family name renders the typed section (no base URL / pin);
+  // any other provider is the compatible fixture.
+  const section: ProviderSection = (['anthropic', 'chatgpt', 'kimi'] as const).includes(provider as 'anthropic')
+    ? (provider as ProviderSection)
+    : 'openai_compatible'
   act(() => {
     useProxyDraftStore.setState({ active: proxyActive, bypassList })
     root.render(
       <ProviderConfigForm
         activeProvider={provider}
         subscription={subscription}
-        config={{ api_key: apiKey, base_url: baseUrl, tls_fingerprint: fingerprint, auto_retry_seconds: autoRetry }}
+        config={{ api_key: apiKey, base_url: baseUrl, models: [], section, tls_fingerprint: fingerprint, auto_retry_seconds: autoRetry }}
         apiKeyDirty={false}
         hasRequiredCredentials={true}
         modelsLoading={false}
@@ -458,10 +465,9 @@ describe('ProviderConfigForm auto-retry interval', () => {
   async function openRetryPresets(): Promise<void> {
     const btn = retryPresetsButton()
     if (!btn) throw new Error('presets button not found')
-    await act(async () => {
+    await withVirtualTimers(() => {
       btn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-      await new Promise((r) => setTimeout(r, 10))
-    })
+    }, 10)
   }
 
   it.each([
@@ -722,5 +728,37 @@ describe('ProviderConfigForm API-key explicit commit', () => {
     })
     expect(changes).toEqual([])
     expect(container.textContent).toContain('Configured')
+  })
+})
+
+describe('ProviderConfigForm API key commit semantics', () => {
+  it('a cleared field over a stored REAL key emits nothing: the backend keeps the persisted key, so the UI must not pretend it is gone', () => {
+    render({ apiKey: 'sk-stored-real' })
+    const input = apiKeyInput()
+    act(() => {
+      input.focus()
+    })
+    typeInto(input, '')
+    act(() => {
+      input.blur()
+    })
+    // The keep-on-empty backend contract makes a cleared commit a lie (badge
+    // gone, Fetch hidden, requests still authenticating with the old key) —
+    // the no-op keeps the stored key visible instead.
+    expect(changes).toEqual([])
+    expect(apiKeyInput()?.value).toBe('sk-stored-real')
+  })
+
+  it('overwriting a stored REAL key with a new one still commits', () => {
+    render({ apiKey: 'sk-stored-real' })
+    const input = apiKeyInput()
+    act(() => {
+      input.focus()
+    })
+    typeInto(input, 'sk-replacement')
+    act(() => {
+      input.blur()
+    })
+    expect(changes).toEqual([{ api_key: 'sk-replacement' }])
   })
 })

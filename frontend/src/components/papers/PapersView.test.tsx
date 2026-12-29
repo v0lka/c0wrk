@@ -26,6 +26,7 @@ import { usePaperStore } from '@/stores/paperStore'
 import { useProjectStore } from '@/stores/projectStore'
 import { useFileViewerStore } from '@/stores/fileViewerStore'
 import { PAPER_TAB_PREFIX } from '@/stores/paperStore'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 const { sendMock, isWebTransportMock } = vi.hoisted(() => ({
   sendMock: vi.fn(),
@@ -183,9 +184,8 @@ describe('PapersView — invocation surface', () => {
     })
     expect(study.disabled).toBe(false)
 
-    await act(async () => {
+    await withVirtualTimers(() => {
       study.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     expect(sendMock).toHaveBeenCalledTimes(1)
@@ -211,9 +211,8 @@ describe('PapersView — invocation surface', () => {
       setInputValue(container, 'Study paper', '10.1145/xyz')
     })
 
-    await act(async () => {
+    await withVirtualTimers(() => {
       container.querySelector<HTMLButtonElement>('[data-testid="papers-invoke-study"]')!.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     expect(sendMock).toHaveBeenCalledWith(
@@ -233,9 +232,8 @@ describe('PapersView — invocation surface', () => {
     await act(async () => {
       setInputValue(container, 'Study paper', '1706.03762')
     })
-    await act(async () => {
+    await withVirtualTimers(() => {
       container.querySelector<HTMLButtonElement>('[data-testid="papers-invoke-study"]')!.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     expect(usePaperStore.getState().error).toContain('Failed to dispatch')
@@ -249,9 +247,8 @@ describe('PapersView — invocation surface', () => {
     await act(async () => {
       setInputValue(container, 'Study paper', '10.1145/xyz')
     })
-    await act(async () => {
+    await withVirtualTimers(() => {
       container.querySelector<HTMLButtonElement>('[data-testid="papers-invoke-study"]')!.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     // The pasted reference is not silently discarded on the failure path.
@@ -282,9 +279,8 @@ describe('PapersView — invocation surface', () => {
       useProjectStore.setState({ activeProjectId: 'p2' })
       usePaperStore.getState().loadLibrary(makeLibrary([], 'p2'))
     })
-    await act(async () => {
+    await withVirtualTimers(() => {
       rejectSend(new Error('runtime not ready'))
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     // Guarded: the failure is NOT written into project p2's error slot.
@@ -315,9 +311,8 @@ describe('PapersView — invocation surface', () => {
       setInputValue(container, 'Study paper', '1706.03762')
     })
 
-    await act(async () => {
+    await withVirtualTimers(() => {
       pick.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     expect(sendMock).toHaveBeenCalledTimes(1)
@@ -340,9 +335,8 @@ describe('PapersView — invocation surface', () => {
     await act(async () => {
       await pickStudyMode('Review')
     })
-    await act(async () => {
+    await withVirtualTimers(() => {
       container.querySelector<HTMLButtonElement>('[data-testid="papers-invoke-pick"]')!.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     expect(sendMock).toHaveBeenCalledWith(
@@ -359,9 +353,8 @@ describe('PapersView — invocation surface', () => {
     vi.mocked(pickStudyDocument).mockResolvedValue(null)
     const container = await render()
 
-    await act(async () => {
+    await withVirtualTimers(() => {
       container.querySelector<HTMLButtonElement>('[data-testid="papers-invoke-pick"]')!.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     expect(sendMock).not.toHaveBeenCalled()
@@ -372,9 +365,8 @@ describe('PapersView — invocation surface', () => {
     vi.mocked(pickStudyDocument).mockRejectedValue(new Error('bindings not ready'))
     const container = await render()
 
-    await act(async () => {
+    await withVirtualTimers(() => {
       container.querySelector<HTMLButtonElement>('[data-testid="papers-invoke-pick"]')!.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     expect(sendMock).not.toHaveBeenCalled()
@@ -487,9 +479,8 @@ describe('PapersView — row actions', () => {
 
   it('clicking a paper opens its reader tab', async () => {
     const container = await render()
-    await act(async () => {
+    await withVirtualTimers(() => {
       row(container, 'P-001').querySelector<HTMLButtonElement>('[data-testid="paper-open"]')!.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     const viewer = useFileViewerStore.getState()
@@ -499,9 +490,8 @@ describe('PapersView — row actions', () => {
 
   it('the Open action opens the same reader tab', async () => {
     const container = await render()
-    await act(async () => {
+    await withVirtualTimers(() => {
       action(container, 'P-001', 'open').click()
-      await new Promise((r) => setTimeout(r, 0))
     })
     expect(useFileViewerStore.getState().openTabs).toContain(
       `${PAPER_TAB_PREFIX}vaswani-2017-attention`,
@@ -510,9 +500,8 @@ describe('PapersView — row actions', () => {
 
   it('Deepen dispatches the study-paper skill scoped to the card', async () => {
     const container = await render()
-    await act(async () => {
+    await withVirtualTimers(() => {
       action(container, 'P-001', 'deepen').click()
-      await new Promise((r) => setTimeout(r, 0))
     })
     expect(sendMock).toHaveBeenCalledWith(
       buildDeepenPrompt(makePaper()),
@@ -526,11 +515,10 @@ describe('PapersView — row actions', () => {
 
   it('Shift+Deepen dispatches into a new session', async () => {
     const container = await render()
-    await act(async () => {
+    await withVirtualTimers(() => {
       action(container, 'P-001', 'deepen').dispatchEvent(
         new MouseEvent('click', { bubbles: true, shiftKey: true }),
       )
-      await new Promise((r) => setTimeout(r, 0))
     })
     expect(sendMock).toHaveBeenCalledWith(
       buildDeepenPrompt(makePaper()),
@@ -544,9 +532,8 @@ describe('PapersView — row actions', () => {
 
   it('Compare dispatches the study-paper skill', async () => {
     const container = await render()
-    await act(async () => {
+    await withVirtualTimers(() => {
       action(container, 'P-001', 'compare').click()
-      await new Promise((r) => setTimeout(r, 0))
     })
     expect(sendMock).toHaveBeenCalledWith(
       buildComparePrompt(makePaper()),
@@ -560,9 +547,8 @@ describe('PapersView — row actions', () => {
 
   it('Propose hypothesis dispatches the research-hypothesis skill', async () => {
     const container = await render()
-    await act(async () => {
+    await withVirtualTimers(() => {
       action(container, 'P-001', 'propose').click()
-      await new Promise((r) => setTimeout(r, 0))
     })
     expect(sendMock).toHaveBeenCalledWith(
       buildProposeHypothesisPrompt(makePaper()),
@@ -579,9 +565,8 @@ describe('PapersView — row actions', () => {
       .getState()
       .loadPaper(makePaper({ uncertainties: [{ item: 'Number of seeds', detail: 'not reported' }] }))
     const container = await render()
-    await act(async () => {
+    await withVirtualTimers(() => {
       action(container, 'P-001', 'propose').click()
-      await new Promise((r) => setTimeout(r, 0))
     })
     const [prompt] = sendMock.mock.calls[0]!
     expect(String(prompt)).toContain('- Number of seeds — not reported')
@@ -589,9 +574,8 @@ describe('PapersView — row actions', () => {
 
   it('Go deeper dispatches one mode deeper (skim → review)', async () => {
     const container = await render()
-    await act(async () => {
+    await withVirtualTimers(() => {
       action(container, 'P-001', 'deepen').click()
-      await new Promise((r) => setTimeout(r, 0))
     })
     const [prompt] = sendMock.mock.calls[0]!
     expect(String(prompt)).toContain('use review mode')
@@ -600,9 +584,8 @@ describe('PapersView — row actions', () => {
 
   it('Suggest hypotheses from gaps auto-pins the paper as prior art', async () => {
     const container = await render()
-    await act(async () => {
+    await withVirtualTimers(() => {
       action(container, 'P-001', 'propose').click()
-      await new Promise((r) => setTimeout(r, 0))
     })
     expect(setPaperPinned).toHaveBeenCalledWith('p1', 'P-001', true)
     expect(usePaperStore.getState().pinned).toContain('papers/vaswani-2017-attention/paper.md')
@@ -611,9 +594,8 @@ describe('PapersView — row actions', () => {
   it('never re-pins an already-pinned paper (idempotent)', async () => {
     usePaperStore.getState().loadPaper(makePaper({ pinned: true }))
     const container = await render()
-    await act(async () => {
+    await withVirtualTimers(() => {
       action(container, 'P-001', 'propose').click()
-      await new Promise((r) => setTimeout(r, 0))
     })
     // No redundant RPC, and the pinned list still carries the card exactly once.
     expect(setPaperPinned).not.toHaveBeenCalled()
@@ -623,9 +605,8 @@ describe('PapersView — row actions', () => {
 
   it('Pin pins the paper and folds the pin into the store', async () => {
     const container = await render()
-    await act(async () => {
+    await withVirtualTimers(() => {
       action(container, 'P-001', 'pin').click()
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     expect(setPaperPinned).toHaveBeenCalledWith('p1', 'P-001', true)
@@ -686,9 +667,8 @@ describe('PapersView — multi-select comparison', () => {
     })
     expect(compareButton(container).disabled).toBe(false)
 
-    await act(async () => {
+    await withVirtualTimers(() => {
       compareButton(container).click()
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     expect(sendMock).toHaveBeenCalledTimes(1)
@@ -713,9 +693,8 @@ describe('PapersView — multi-select comparison', () => {
       checkbox(container, 'P-001').click()
       checkbox(container, 'P-002').click()
     })
-    await act(async () => {
+    await withVirtualTimers(() => {
       compareButton(container).dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }))
-      await new Promise((r) => setTimeout(r, 0))
     })
     expect(sendMock).toHaveBeenCalledWith(
       buildCompareSelectedPrompt([p1, p2], '/root/research'),
@@ -790,9 +769,8 @@ describe('PapersView — multi-select comparison', () => {
       checkbox(container, 'P-001').click()
       checkbox(container, 'P-002').click()
     })
-    await act(async () => {
+    await withVirtualTimers(() => {
       compareButton(container).click()
-      await new Promise((r) => setTimeout(r, 0))
     })
     // The ticked papers are not deselected when the dispatch is rejected.
     expect(container.querySelector('[data-testid="papers-selection-count"]')!.textContent).toBe(

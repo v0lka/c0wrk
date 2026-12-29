@@ -8,7 +8,8 @@ Owns the in-app self-update: discovering a newer GitHub release for the running 
 
 - `core/updater/checker.go` — `Checker`/`Config`/`Result`: the GitHub `releases/latest` query, semver comparison, skip gate, and asset selection; `NewCheckerWithProxy` builds the proxy-aware client and every client is wrapped with `securehttp.SecureHTTPClient`
 - `core/updater/assets.go` — the supported platform/flavor matrix (`AssetNameFor`, `SelectAsset`, `CurrentPlatform`), kept in step with the release workflow by a matrix-sync test
-- `core/updater/flavor.go` — `CurrentFlavor`: the packaging flavor is read from marker libraries beside the executable at check time (never persisted)
+- `core/updater/flavor.go` — `CurrentFlavor`: the packaging flavor is read from marker libraries beside the executable at check time (never persisted), through per-OS marker branches — linux/amd64 probes the CUDA/OpenVINO libraries, windows/amd64 probes `DirectML.dll`; macOS has no separate flavor (the stock archive bundles CoreML)
+- `core/vectorindex/embedding/coreml_probe_test.go` — env-gated probe proving the pinned macOS ONNX Runtime archive carries the CoreML execution provider (the evidence for the single macOS flavor)
 - `core/updater/checksums.go` — `SHA256SUMS` parsing (`ParseChecksums`, `FindChecksum`)
 - `core/updater/verifier.go` — the `Verifier` seam and `SHA256Verifier` (constant-time, case-insensitive digest comparison, `ErrChecksumMismatch`)
 - `core/updater/downloader.go` — staged download of the asset plus its `SHA256SUMS`, progress throttling, atomic per-file writes, and the fail-closed "remove on any verification failure" rule
@@ -45,7 +46,7 @@ type State struct {
 }
 
 // The packaging flavor read from the install tree at check time.
-type Flavor string // "cpu" (default) | "cuda13" | "openvino"
+type Flavor string // "cpu" (default) | "cuda13" | "openvino" | "directml"
 ```
 
 ## Flow
@@ -93,7 +94,7 @@ Availability is a three-way conjunction:
 2. **Skip** — the latest tag compared on canonical semver form must differ from `skipped_version`; `1.2.0` and `v1.2.0` are the same skip. An empty or missing skip suppresses nothing.
 3. **Asset** — the release must carry the archive for the running GOOS/GOARCH and packaging flavor; a missing asset is an error, not "no update".
 
-The platform matrix is `darwin/arm64`, `linux/amd64` (cpu, cuda13, openvino), `linux/arm64`, and `windows/amd64`, with the canonical archive name per entry. The flavor is detected at check time from the install tree beside the executable (`libonnxruntime_providers_cuda.so` → cuda13, `libonnxruntime_providers_openvino_plugin.so` → openvino); GPU flavors exist only on `linux/amd64`, CUDA wins if both markers are present, and every error or unknown platform degrades to `cpu`.
+The platform matrix is `darwin/arm64`, `linux/amd64` (cpu, cuda13, openvino), `linux/arm64`, and `windows/amd64` (cpu, directml), with the canonical archive name per entry. The flavor is detected at check time from the install tree beside the executable through per-OS marker branches (`flavorFor`): linux/amd64 probes `libonnxruntime_providers_cuda.so` → cuda13 and `libonnxruntime_providers_openvino_plugin.so` → openvino (CUDA wins deterministically when both are present — unreachable through the Makefile's mutual exclusion); windows/amd64 probes `DirectML.dll` → directml (the DirectML EP is compiled into `onnxruntime.dll` itself — no provider plugin exists, so Microsoft's shipped DirectML.dll is the only install-time signal of the flavor); every other platform probes nothing. A marker is only ever consulted by its owning platform's branch — a foreign marker library (a linux library set on windows, any marker set on arm64) is invisible and reports `cpu` — and the fail-closed rule is uniform: an empty executable path or any error resolving or stat-ing it degrades to `cpu` on every platform, never breaks the update flow. GPU/DML flavors exist only where their branches exist (`linux/amd64`, `windows/amd64`), and every error or unknown platform degrades to `cpu`. macOS has no separate flavor: the stock `darwin/arm64` archive (onnxruntime-osx-arm64-1.28.1) already bundles the CoreML execution provider, so a single macOS entry serves the matrix (evidence: `core/vectorindex/embedding/coreml_probe_test.go`).
 
 ### Download and Integrity
 
@@ -107,7 +108,7 @@ Verification is fail-closed: a missing per-asset entry (`ErrChecksumNotFound`) o
 
 `DiscoverInstallRoot` refuses an install root inside an OS temp directory or a Downloads folder, a root or parent that is not writable (the swap renames in both), and a directory that carries no install marker — a bare development binary is never "validated" into having its folder swapped out. Failures are `ErrNonStandardLocation` and leave the tree untouched.
 
-`PrepareSelfUpdate` copies the running executable into a fresh staging directory and launches **that copy** as `--self-update --pid <pid> --stage <dir> --target <root>`, so the running process never overwrites its own executable. Launch is platform-specific and deliberately detached: a minimal `LSUIElement` bundle started through LaunchServices on macOS (a bare child keeps the dying app as its responsible process and is killed at teardown), a setsid-detached child on Linux, and a plain detached child on Windows (which has no Unix session to detach from). On macOS the staged executable is re-signed ad hoc because AMFI rejects a copied Mach-O whose signature is sealed to the original bundle.
+`PrepareSelfUpdate` copies the running executable into a fresh staging directory and launches **that copy** as `--self-update --pid <pid> --stage <dir> --target <root>`, so the running process never overwrites its own executable. Launch is platform-specific and deliberately detached: a minimal `LSUIElement` bundle started through LaunchServices on macOS (a bare child keeps the dying app as its responsible process and is killed at teardown), a setsid-detached child on Linux, and a plain detached child on Windows (which has no Unix session to detach from). On Windows the staged updater is additionally launched in the OS temp directory (`updaterWorkingDir`) rather than the inherited working directory: a directory that is the working directory of any live process cannot be renamed there, and the app normally runs from its install folder, so an inherited working directory would fail the swap's `install` → `.old` rename with a sharing violation after the app had already quit; the relaunched app is started in the install root (`relaunchCommand`), not in the updater's temp directory. On macOS the staged executable is re-signed ad hoc because AMFI rejects a copied Mach-O whose signature is sealed to the original bundle.
 
 The updater's stdio is captured in `<staging>/updater-output.log`, and `ApplyUpdate` runs a **bounded liveness probe** before committing to the quit: on Linux and Windows a 1-second post-start window in which an immediate exit proves the child died before doing anything; on macOS a LaunchServices poll — the updater process must appear within 5 seconds and stay observable for 1.5 seconds, inside a 15-second launch budget — because `open` returning success only means LaunchServices accepted the launch. A dead updater aborts the quit with `update:error` instead of closing the app on a no-op update. Only after a live updater is confirmed does the app perform a **coordinated graceful quit** (the Wails quit path, never `os.Exit`), so the shutdown hooks the waiting updater relies on actually run.
 
@@ -135,6 +136,7 @@ Events are catalogued in [../contracts/event-catalog.md](../contracts/event-cata
 - The update check, the archive fetch, and the checksum fetch are HTTPS-only, and no redirect hop can downgrade them.
 - An archive is never applied before a successful digest verification; every verification failure removes the artifact.
 - The running application never overwrites its own executable: staging plus a second process performs every swap.
+- On Windows the staged updater is launched in the OS temp directory — never with the install root as its working directory — so the swap's `install` → `.old` rename is never blocked by an inherited working directory; the relaunched app starts in the install root.
 - The app commits to quitting only after the staged updater has provably started; a dead updater leaves the app running with an actionable `update:error`.
 - The install root is swapped only when it is a writable, standard, marker-bearing installation; every other location is refused without modification.
 - `<root>.old` survives a successful swap until the next attempt, and a failed new-tree move restores the previous tree.
@@ -155,13 +157,14 @@ Runtime state lives in `~/.c0wrk/update_state.json` (`skipped_version`, `last_ch
 
 ## Extension Points
 
-- **A new platform or packaging flavor** — extend `supportedPlatforms` in `core/updater/assets.go` together with the release workflow's build matrix; the matrix-sync test fails when the two drift, and `flavorFor` needs the marker-library rule for a new GPU flavor.
+- **A new platform or packaging flavor** — extend `supportedPlatforms` in `core/updater/assets.go` together with the release workflow's build matrix; the matrix-sync test fails when the two drift, and `flavorFor` needs the new flavor's per-OS marker-library branch (a marker is consulted only by the platform branch that owns it) plus, for a flavor that replaces the CPU library like CUDA/DirectML do, the stamp-value entry that makes `make build` deliberately restore the CPU flavor.
 - **A stronger integrity scheme** — implement `updater.Verifier` and pass it to `NewDownloader`; the interface exists so a signature check can replace SHA256 without touching the download or apply stages. Any change here is a supply-chain decision and needs an ADR.
 - **A new update surface** — go through `checkAndCache`/`DownloadUpdate` rather than calling `Checker` directly, so result caching, proxy awareness, and event emission stay single-sourced.
 
 ## Related Specs
 
 - [../decisions/023-auto-update.md](../decisions/023-auto-update.md) — the self-update decision: threat model, SHA256-only integrity, unsigned artifacts, and the rejected signature/notarization alternatives
+- [../decisions/174-coreml-directml-gpu-flavors.md](../decisions/174-coreml-directml-gpu-flavors.md) — the CoreML/DirectML flavor extension this spec documents at the updater level: per-OS marker branches, the DirectML.dll marker, the windows/amd64 directml asset, and the npm-harvested distribution channel
 - [../contracts/desktop-frontend.md](../contracts/desktop-frontend.md) — the updater RPC rows
 - [../contracts/event-catalog.md](../contracts/event-catalog.md) — the `update:*` events
 - [frontend/stores.md](frontend/stores.md), [frontend/events.md](frontend/events.md) — `updateStore` and its event wiring

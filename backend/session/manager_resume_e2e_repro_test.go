@@ -104,15 +104,16 @@ func TestRepro_E2E_FailThenResume_ContextPreserved(t *testing.T) {
 
 	// File-backed SQLite: the manager's task goroutines query the store
 	// concurrently with the test goroutine, and a pooled second :memory:
-	// connection would see an empty database.
+	// connection would see an empty database. The DSN carries the SAME
+	// per-connection PRAGMAs production's OpenDatabase applies
+	// (backend/database.go): without busy_timeout a concurrent writer gets an
+	// immediate SQLITE_BUSY, which silently drops the best-effort trajectory
+	// write — the failed run then leaves no resumed checkpoint and the
+	// continued task restarts without its prior trajectory.
 	dbPath := filepath.Join(runtimeTempDir(t), "repro.db")
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)")
 	if err != nil {
 		t.Fatalf("failed to open test db: %v", err)
-	}
-	if _, err := db.ExecContext(context.Background(), "PRAGMA foreign_keys=ON"); err != nil {
-		_ = db.Close()
-		t.Fatalf("failed to enable foreign keys: %v", err)
 	}
 	createProjectsTable(t, db)
 	insertTestProject(t, db, testProjectID)
@@ -164,6 +165,21 @@ func TestRepro_E2E_FailThenResume_ContextPreserved(t *testing.T) {
 					sawComplete = true
 				}
 				if e.Type == "agent_metrics" {
+					// agent_metrics is the settle signal ONLY if the session is
+					// already free: deactivateSessionTask must precede every
+					// terminal event (specs/domains/session-lifecycle.md).
+					// Otherwise the next send lands as a live interjection of
+					// the run that just ended — and on the failure path is
+					// stranded with no follow-up — which is the flake this
+					// test used to surface on loaded runners.
+					if sess, ok := mgr.sessionByID(info.ID); ok {
+						sess.mu.Lock()
+						active := sess.active
+						sess.mu.Unlock()
+						if active {
+							t.Fatalf("agent_metrics (finish=%v) observed while the session is still active: the settle signal is not trustworthy", e.Data)
+						}
+					}
 					if wantError != sawError {
 						t.Fatalf("settled with sawError=%v, want %v", sawError, wantError)
 					}
@@ -186,25 +202,18 @@ func TestRepro_E2E_FailThenResume_ContextPreserved(t *testing.T) {
 	send("вторая задача")
 	waitSettled(true)
 
-	// Diagnostics: what did the store record for the failed task?
-	ctx := context.Background()
-	func() {
-		rows, qerr := db.QueryContext(ctx, `SELECT id, session_id, status, original_request FROM tasks`)
-		if qerr != nil {
-			t.Logf("tasks query error: %v", qerr)
-			return
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var id, sid, status, req string
-			if err := rows.Scan(&id, &sid, &status, &req); err == nil {
-				t.Logf("task row: id=%s status=%s request=%q", id, status, req)
-				if traj, terr := store.LoadTrajectory(ctx, id); terr == nil {
-					t.Logf("  trajectory bytes: %d", len(traj))
-				}
-			}
-		}
-	}()
+	var taskID string
+	var failed int
+	if err := db.QueryRowContext(t.Context(), `SELECT count(*), coalesce(min(id), '') FROM tasks
+		WHERE session_id = ? AND status = 'failed'`, info.ID).Scan(&failed, &taskID); err != nil {
+		t.Fatalf("query failed task: %v", err)
+	}
+	if failed != 1 {
+		t.Fatalf("failed tasks = %d, want 1 before resume", failed)
+	}
+	if traj, err := store.LoadTrajectory(t.Context(), taskID); err != nil || len(traj) == 0 {
+		t.Fatalf("LoadTrajectory(%s): got %d bytes, err=%v, want saved trajectory", taskID, len(traj), err)
+	}
 
 	// Continue with a user message.
 	send("продолжай")
@@ -215,12 +224,18 @@ func TestRepro_E2E_FailThenResume_ContextPreserved(t *testing.T) {
 		t.Fatalf("expected at least 6 LLM requests, got %d", len(reqs))
 	}
 	resumed := reqs[len(reqs)-1]
-	for i, m := range resumed.Messages {
-		preview := m.Content
-		if len(preview) > 160 {
-			preview = preview[:160] + "…"
+	var failures, observations int
+	for _, m := range resumed.Messages {
+		if m.Role == "assistant" && strings.Contains(m.Content, "Task failed before completion: llm: unrecoverable provider failure (500)") {
+			failures++
 		}
-		t.Logf("resumed msg[%d] role=%s content=%.160s", i, m.Role, preview)
+		// The fixture's empty registry produces this tool observation.
+		if m.Role == "tool" && strings.Contains(m.Content, "tool not found: read_file") {
+			observations++
+		}
+	}
+	if failures != 1 || observations != 1 {
+		t.Errorf("resumed request: provider failures=%d, tool observations=%d, want one of each", failures, observations)
 	}
 	text := requestText(resumed)
 
@@ -237,5 +252,4 @@ func TestRepro_E2E_FailThenResume_ContextPreserved(t *testing.T) {
 	if !strings.Contains(text, "первая задача") || !strings.Contains(text, "task-one-done") {
 		t.Errorf("resumed request missing the cross-task conversation history (task 1's exchange)")
 	}
-	t.Logf("resumed request message count: %d, total requests: %d", len(resumed.Messages), len(reqs))
 }

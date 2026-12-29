@@ -182,7 +182,11 @@ type snapshotTable struct {
 	UniqueChunks int    `json:"unique_chunks"`
 	ChunkBytes   int64  `json:"chunk_bytes"`
 	Collection   string `json:"collection,omitempty"` // v1-fallback identity (migration provenance)
-	CreatedAt    string `json:"created_at"`
+	// DeltaFrom names the base snapshot a DELTA build carried rows from
+	// (ADR-166); absent for a full build. Provenance only — the table is
+	// complete and verified by the same gate either way.
+	DeltaFrom string `json:"delta_from,omitempty"`
+	CreatedAt string `json:"created_at"`
 }
 
 // rootViewState is the per-root view record (view.json): the snapshot the

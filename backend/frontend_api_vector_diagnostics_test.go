@@ -141,6 +141,40 @@ func TestDumpVectorIndexDiagnostics_WritesBundle(t *testing.T) {
 	}
 }
 
+// TestDumpVectorIndexDiagnostics_IdleRootWritesWithoutBuilding pins finding
+// 64: on an idle focus root the diagnostics RPC is lookup-only — it writes
+// the bundle recording the idle state and says so in the header, and never
+// builds the manager/index the click meant to observe.
+func TestDumpVectorIndexDiagnostics_IdleRootWritesWithoutBuilding(t *testing.T) {
+	h := newVectorWorktreeHarness(t)
+	if err := h.api.SetGitPanelFocus(""); err != nil {
+		t.Fatalf("SetGitPanelFocus reset: %v", err)
+	}
+	root := canonicalRoot(h.proj.WorkspacePath)
+	if h.roots.LiveManager(root) != nil {
+		t.Fatal("precondition: an idle focus root must have no live manager")
+	}
+
+	res, err := h.api.DumpVectorIndexDiagnostics()
+	if err != nil {
+		t.Fatalf("DumpVectorIndexDiagnostics: %v", err)
+	}
+	if h.roots.LiveManager(root) != nil {
+		t.Fatal("the diagnostics read built the focus root's manager")
+	}
+	raw, err := os.ReadFile(res.Path)
+	if err != nil {
+		t.Fatalf("read bundle: %v", err)
+	}
+	content := string(raw)
+	if !strings.Contains(content, "the focus root is idle") {
+		t.Error("bundle header does not explain the absent manager")
+	}
+	if !strings.Contains(content, `"state": "idle"`) {
+		t.Errorf("bundle status section does not carry the idle state: %s", content)
+	}
+}
+
 // TestRootCallbacks_OnStallChangeEmitsFocusedFullSnapshot pins the event
 // half of the sub-status: a stall transition reaches the wire as a FULL
 // status snapshot read back from the manager (so the push stream and

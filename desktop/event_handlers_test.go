@@ -321,24 +321,25 @@ func TestHandleToolJudgeRequest_NoApplication(t *testing.T) {
 
 	var mu sync.Mutex
 	var emitted []session.Event
+	emittedCh := make(chan struct{}, 1)
 	uiEmit := func(e session.Event) {
 		mu.Lock()
 		emitted = append(emitted, e)
 		mu.Unlock()
+		select {
+		case emittedCh <- struct{}{}:
+		default:
+		}
 	}
 
 	a.handleToolJudgeRequest(map[string]any{"confirm_id": "cid-1"}, uiEmit, silentLogger())
 
-	// The handler spawns a goroutine; wait briefly for it to finish.
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		mu.Lock()
-		n := len(emitted)
-		mu.Unlock()
-		if n > 0 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
+	// The handler spawns a goroutine: wait for its emission (watchdog bounds
+	// the hang, no polling).
+	select {
+	case <-emittedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected 1 emitted event (error response), got none")
 	}
 
 	mu.Lock()

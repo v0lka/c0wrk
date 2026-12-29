@@ -44,7 +44,7 @@ func (a *App) SaveMessageAsMarkdown(content string) (string, error) {
 		options.DefaultDirectory = dir
 	}
 
-	path, err := wailsRuntime.SaveFileDialog(a.wailsCtx(), options)
+	path, err := showNativeDialog(a, wailsRuntime.SaveFileDialog, options, "")
 	if err != nil {
 		return "", fmt.Errorf("save dialog failed: %w", err)
 	}
@@ -114,7 +114,7 @@ func (a *App) SaveAnswerArtifactExport(format, content string) (string, error) {
 		options.DefaultDirectory = dir
 	}
 
-	path, err := wailsRuntime.SaveFileDialog(a.wailsCtx(), options)
+	path, err := showNativeDialog(a, wailsRuntime.SaveFileDialog, options, "")
 	if err != nil {
 		return "", fmt.Errorf("save dialog failed: %w", err)
 	}
@@ -186,7 +186,7 @@ func (a *App) SaveAnswerArtifactHTML(answerID, themeID string) (string, error) {
 	if dir := savedialog.PickSaveDialogDir(a.ActiveProjectDir(), backend.LoadDialogState(a.agentDir()).LastDirectory); dir != "" {
 		options.DefaultDirectory = dir
 	}
-	path, err := wailsRuntime.SaveFileDialog(a.wailsCtx(), options)
+	path, err := showNativeDialog(a, wailsRuntime.SaveFileDialog, options, "")
 	if err != nil {
 		return "", fmt.Errorf("save dialog failed: %w", err)
 	}

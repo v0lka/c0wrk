@@ -148,7 +148,7 @@ func TestReleaseMatrix_SyncsWithWorkflow(t *testing.T) {
 			needs[strings.TrimSpace(dep)] = true
 		}
 	}
-	for _, flavorJob := range []string{"build-linux-cuda", "build-linux-openvino"} {
+	for _, flavorJob := range []string{"build-linux-cuda", "build-linux-openvino", "build-windows-directml"} {
 		if !needs[flavorJob] {
 			t.Errorf("release job does not depend on %q — a broken flavor build would not block the release", flavorJob)
 		}
@@ -157,11 +157,14 @@ func TestReleaseMatrix_SyncsWithWorkflow(t *testing.T) {
 		}
 	}
 
-	// The flavor jobs must run their make fetch targets (the recipe smoke
-	// that keeps the pinned URLs/digests honest at release time).
+	// The flavor jobs must run their flavor fetch recipes (the smoke that
+	// keeps the pinned URLs/digests honest at release time): the Linux jobs
+	// via their make targets, the Windows job via the dedicated PowerShell
+	// script (Windows release builds do not go through make).
 	for job, target := range map[string]string{
-		"build-linux-cuda":     "make fetch-onnx-gpu",
-		"build-linux-openvino": "make fetch-onnx-openvino",
+		"build-linux-cuda":       "make fetch-onnx-gpu",
+		"build-linux-openvino":   "make fetch-onnx-openvino",
+		"build-windows-directml": "scripts/fetch-onnx-directml.ps1",
 	} {
 		body, ok := jobs[job]
 		if !ok {

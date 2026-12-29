@@ -23,7 +23,7 @@ func TestSubscriptionAuthEntrySupportsKimiWithoutForcingStreaming(t *testing.T) 
 
 	chatEntry := providerEntryFromConfig("chatgpt",
 		BuilderProviderConfig{ProviderType: "openai", SubscriptionAuth: true},
-		shared, nil, proxy.BypassMatcher{}, BuilderEmbeddedLLMConfig{}, llmBudgetWiring{}, seam, identityExpand, nil, nil)
+		shared, nil, proxy.BypassMatcher{}, llmBudgetWiring{}, seam, identityExpand, nil, nil)
 	if !chatEntry.RequireStreaming {
 		t.Error("ChatGPT RequireStreaming = false, want Codex streaming-only behavior")
 	}
@@ -33,7 +33,7 @@ func TestSubscriptionAuthEntrySupportsKimiWithoutForcingStreaming(t *testing.T) 
 
 	kimiEntry := providerEntryFromConfig("kimi",
 		BuilderProviderConfig{ProviderType: "openai", SubscriptionAuth: true},
-		shared, nil, proxy.BypassMatcher{}, BuilderEmbeddedLLMConfig{}, llmBudgetWiring{}, seam, identityExpand, nil, nil)
+		shared, nil, proxy.BypassMatcher{}, llmBudgetWiring{}, seam, identityExpand, nil, nil)
 	if _, err := kimiEntry.TokenSource.Token(t.Context()); err != nil {
 		t.Fatalf("Kimi dynamic source did not delegate to its explicit source: %v", err)
 	}
@@ -137,7 +137,7 @@ func TestSubscriptionEntryDynamicSourceTracksBuilderSignOutAndSignIn(t *testing.
 			b.SetSubscriptionTokenSource(BuilderSubscriptionAuthConfig{ProviderName: providerName, TokenSource: source})
 			entry := providerEntryFromConfig(providerName,
 				BuilderProviderConfig{ProviderType: "openai", SubscriptionAuth: true},
-				&http.Client{}, nil, proxy.BypassMatcher{}, BuilderEmbeddedLLMConfig{}, llmBudgetWiring{},
+				&http.Client{}, nil, proxy.BypassMatcher{}, llmBudgetWiring{},
 				b.subscriptionAuthSeam(&BuilderConfig{}), identityExpand, nil, b)
 			dynamic, ok := entry.TokenSource.(*dynamicSubscriptionSource)
 			if !ok || !dynamic.builderDefault {
@@ -190,7 +190,7 @@ func TestSubscriptionAuthExplicitMapNeverFallsBackToBuilderDefaults(t *testing.T
 			}
 			entry := providerEntryFromConfig("kimi",
 				BuilderProviderConfig{ProviderType: "openai", SubscriptionAuth: true},
-				&http.Client{}, nil, proxy.BypassMatcher{}, BuilderEmbeddedLLMConfig{}, llmBudgetWiring{}, seam, identityExpand, nil, b)
+				&http.Client{}, nil, proxy.BypassMatcher{}, llmBudgetWiring{}, seam, identityExpand, nil, b)
 			_, err := entry.TokenSource.Token(t.Context())
 			if err == nil || !strings.Contains(err.Error(), "sign in with Kimi") {
 				t.Fatalf("explicit-map Kimi error = %v, want sign-in guidance", err)

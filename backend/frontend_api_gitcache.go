@@ -629,7 +629,7 @@ func (f *FrontendAPI) trackGitBg(fn func()) bool {
 }
 
 // JoinGitBackground waits up to budget for in-flight background git work
-// (stale-while-revalidate refreshes and ignore-ready deliveries) on api, then
+// (stale-while-revalidate refreshes) on api, then
 // stops admitting new ones. The bounded wait keeps a wedged git from stalling
 // teardown past the shutdown watchdog's patience. Package-level on purpose:
 // an exported FrontendAPI METHOD would be promoted onto the Wails binding

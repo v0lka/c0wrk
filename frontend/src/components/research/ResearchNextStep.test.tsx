@@ -9,6 +9,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { ResearchNextStep } from './ResearchNextStep'
 import { useResearchStore } from '@/stores/researchStore'
 import type { ResearchNextStep as NextStep } from '@/types/models'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 const sendMock = vi.fn<(text: string, skills?: string[]) => Promise<void>>()
 vi.mock('@/hooks/useMessageSender', () => ({
@@ -61,9 +62,8 @@ describe('ResearchNextStep — Execute failure surfacing ([22]a)', () => {
       'button[title*="Execute"]',
     )!
 
-    await act(async () => {
+    await withVirtualTimers(() => {
       execute.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     const error = useResearchStore.getState().error

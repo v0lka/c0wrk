@@ -11,6 +11,7 @@ import {
   isErrorData,
   isGoalStatusData,
   isGoalVerdictData,
+  isGoalPhaseData,
   isPlanData,
   isPlanStepStartData,
   isReflectionData,
@@ -621,5 +622,50 @@ describe('isGoalVerdictData (ADR-139 persistent verdict message)', () => {
     expect(isGoalVerdictData({ ...base, attempt: 'two' })).toBe(false)
     expect(isGoalVerdictData({ ...base, evidence: 'lots' })).toBe(false)
     expect(isGoalVerdictData({ ...base, evidence: [{ type: 'file', ref: 'a.go' }] })).toBe(false)
+  })
+})
+
+describe('isGoalPhaseData (ADR-161 D6 goal-loop phase marker)', () => {
+  const base = {
+    kind: 'goal_phase',
+    phase: 'verification_started',
+    turn: 1,
+    created_at: 1724073600000,
+    condition: 'ship it',
+    attempt: 1,
+    mode: 'executable',
+    pass_mode: 're_derivation',
+    resumed: false,
+  }
+
+  it('accepts a canonical payload for every phase, with and without the phase-specific fields', () => {
+    expect(isGoalPhaseData(base)).toBe(true)
+    expect(isGoalPhaseData({ kind: 'goal_phase', phase: 'derivation_started', turn: 0, created_at: 1724073600000, condition: '' })).toBe(true)
+    expect(isGoalPhaseData({ kind: 'goal_phase', phase: 'turn_started', turn: 2, remediation: true })).toBe(true)
+    expect(isGoalPhaseData({ kind: 'goal_phase', phase: 'goal_paused', turn: 2 })).toBe(true)
+    // kind is a backend-written identity key; absent is tolerated, a
+    // different value is not.
+    expect(isGoalPhaseData({ phase: 'goal_resumed', turn: 2 })).toBe(true)
+    expect(isGoalPhaseData({ ...base, kind: 'service' })).toBe(false)
+  })
+
+  it('accepts an unknown phase name (forward compatibility — the marker renders a fallback label)', () => {
+    expect(isGoalPhaseData({ ...base, phase: 'some_future_phase' })).toBe(true)
+    expect(isGoalPhaseData({ ...base, phase: '' })).toBe(false)
+    expect(isGoalPhaseData({ ...base, phase: 7 })).toBe(false)
+  })
+
+  it('rejects a missing/non-number turn and malformed optional fields', () => {
+    expect(isGoalPhaseData({ kind: 'goal_phase', phase: 'goal_paused' })).toBe(false)
+    expect(isGoalPhaseData({ ...base, turn: '1' })).toBe(false)
+    expect(isGoalPhaseData({ ...base, created_at: '1724073600000' })).toBe(false)
+    expect(isGoalPhaseData({ ...base, condition: 3 })).toBe(false)
+    expect(isGoalPhaseData({ ...base, remediation: 'yes' })).toBe(false)
+    expect(isGoalPhaseData({ ...base, attempt: 'one' })).toBe(false)
+    expect(isGoalPhaseData({ ...base, mode: 1 })).toBe(false)
+    expect(isGoalPhaseData({ ...base, pass_mode: null })).toBe(false)
+    expect(isGoalPhaseData({ ...base, resumed: 'true' })).toBe(false)
+    expect(isGoalPhaseData(null)).toBe(false)
+    expect(isGoalPhaseData('goal_phase')).toBe(false)
   })
 })

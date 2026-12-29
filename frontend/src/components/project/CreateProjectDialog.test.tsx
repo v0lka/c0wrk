@@ -5,7 +5,7 @@
 // must be the final segment, not the whole path — a plain split('/') leaves the
 // entire string in the field. The picked path is additionally rendered with the
 // `truncate` overflow guard so long paths never stretch the dialog.
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
@@ -54,10 +54,73 @@ describe('CreateProjectDialog', () => {
     root = createRoot(container)
   })
 
+  afterEach(() => {
+    act(() => root.unmount())
+    container.remove()
+  })
+
   const renderOpen = () =>
     act(async () => {
       root.render(<CreateProjectDialog open onOpenChange={() => {}} />)
     })
+
+  it('accepts only one directory request even before React commits the disabled button', async () => {
+    let finish!: (path: string) => void
+    const pending = new Promise<string>((resolve) => { finish = resolve })
+    pickDirectoryMock.mockReturnValueOnce(pending).mockResolvedValue('')
+    await renderOpen()
+    const button = findButton('Choose directory')!
+    await act(async () => {
+      button.click()
+      button.click()
+    })
+    const disabledWhilePicking = button.disabled
+    await act(async () => {
+      finish('C:\\work\\project')
+      await pending
+    })
+
+    expect(pickDirectoryMock).toHaveBeenCalledTimes(1)
+    expect(disabledWhilePicking).toBe(true)
+    expect(nameInput()?.value).toBe('project')
+    expect(findButton('Change directory')?.disabled).toBe(false)
+  })
+
+  it('blocks submission of the old directory until the change dialog closes', async () => {
+    let cancel!: (path: string) => void
+    const pending = new Promise<string>((resolve) => { cancel = resolve })
+    pickDirectoryMock.mockResolvedValueOnce('/work/original').mockReturnValueOnce(pending)
+    await renderOpen()
+    await act(async () => findButton('Choose directory')!.click())
+    const create = findButton('Create')!
+    expect(create.disabled).toBe(false)
+    await act(async () => {
+      findButton('Change directory')!.click()
+      nameInput()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    const disabledWhilePicking = create.disabled
+    await act(async () => {
+      cancel('')
+      await pending
+    })
+
+    expect(disabledWhilePicking).toBe(true)
+    expect(createProjectMock).not.toHaveBeenCalled()
+    expect(create.disabled).toBe(false)
+    expect(dialogEl()?.querySelector('p[title]')?.getAttribute('title')).toBe('/work/original')
+  })
+
+  it('allows another pick after cancellation or failure', async () => {
+    pickDirectoryMock.mockResolvedValueOnce('').mockRejectedValueOnce(new Error('picker unavailable'))
+      .mockResolvedValueOnce('/work/retry')
+    await renderOpen()
+    for (let i = 0; i < 3; i++) {
+      const button = findButton('Choose directory')!
+      expect(button.disabled).toBe(false)
+      await act(async () => button.click())
+    }
+    expect(nameInput()?.value).toBe('retry')
+  })
 
   it('derives the project name from the final segment of a Windows path', async () => {
     pickDirectoryMock.mockResolvedValue('C:\\Users\\tomsk\\Downloads\\imap_chrome_extension')

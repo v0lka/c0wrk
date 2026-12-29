@@ -1,7 +1,7 @@
 // Service-model override section of the Settings "LLM" tab (ADR-131).
 //
-// One collapsed-by-default collapsible shell — the provider accordions' /
-// EmbeddedLLMSettings header anatomy — listing every fixed one-shot service
+// One collapsed-by-default collapsible shell — the provider accordions'
+// header anatomy — listing every fixed one-shot service
 // call `llm.service_models` can re-route onto a dedicated composite
 // "provider/model": the tool-call judge (assisted/silent confirmations), the
 // routing classifier, the ReAct reflector, and the seven ServiceKind calls
@@ -9,7 +9,7 @@
 // compaction summarizer, goal suggestions, follow-up suggestions).
 //
 // Each row is a ModelPickerMenu over the DRAFT's enabled models (the same
-// list the global default picker above uses, embedded models included) with
+// list the global default picker above uses) with
 // an explicit "Not set" entry (onSelect(null)) that clears the pin. The unset
 // wording names each consumer's ACTUAL fallback — they are not all the same:
 // the in-loop consumers (judge, router, reflector, compaction summarizer,
@@ -20,7 +20,7 @@
 // default model ("Not set (same as default)").
 //
 // GATED: LLMSettings mounts this block only while the experimental switch is
-// on — mirroring the embedded section. The gate is honest end-to-end: the
+// on. The gate is honest end-to-end: the
 // backend adapter (serviceModelsWithExperimentalGate) drops the persisted
 // llm.service_models section from every BuilderConfig while the switch is
 // off, so a block rendered then would advertise pins that resolve nothing.
@@ -141,7 +141,7 @@ export function ServiceModelsSettings({
   onChange,
 }: {
   /** Enabled models across the draft's providers — the same list the global
-   *  default picker consumes; the embedded entry appears whenever installed. */
+   *  default picker consumes. */
   models: readonly ModelRef[]
   /** The draft's global default (composite id) — marks the default entry in
    *  each menu; unset rows are labeled by their fallback class, so the
@@ -152,8 +152,8 @@ export function ServiceModelsSettings({
   /** Set (composite id) or clear (null) one pin. */
   onChange: (key: string, model: string | null) => void
 }) {
-  // The collapsible shell: collapsed by default like the embedded block — an
-  // advanced, gated surface the operator opens deliberately.
+  // The collapsible shell: collapsed by default — an advanced, gated
+  // surface the operator opens deliberately.
   const [expanded, setExpanded] = useState(false)
 
   return (
@@ -176,8 +176,8 @@ export function ServiceModelsSettings({
           )}
           <ArrowRightLeft className="h-4 w-4 text-muted-foreground" />
           <HighlightedText text="Service models" />
-          {/* Experimental-surface marker: the block rides the SAME master
-              experimental switch as the embedded one above.
+          {/* Experimental-surface marker: the block rides the experimental
+              master switch.
               Superscript-styled — small, raised, theme green — so it reads
               as an annotation on the title, not a block icon. */}
           <FlaskConical className="h-3 w-3 -ml-1.5 self-start text-success" />

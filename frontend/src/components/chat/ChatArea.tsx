@@ -21,9 +21,11 @@ import { BlackboardPanel } from './BlackboardPanel'
 import { BookmarksPanel } from './BookmarksPanel'
 import { ChatInput } from './ChatInput'
 import { ArchivedBanner } from './ArchivedBanner'
+import { ArchivedProjectBanner } from './ArchivedProjectBanner'
 import { ChatAreaPlaceholder } from './ChatAreaPlaceholder'
 import { ScrollProvider } from './ScrollContext'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
+import { useProjectStore } from '@/stores/projectStore'
 import { logger } from '@/lib/logger'
 
 export function ChatArea() {
@@ -33,6 +35,14 @@ export function ChatArea() {
   // primitive boolean for referential stability (no object allocation).
   const isArchived = useSessionStore(s =>
     s.sessions?.find(sess => sess.id === s.activeSessionId)?.archived ?? false
+  )
+  // Whether the ACTIVE project is archived (ADR-169 D5). An archived project
+  // is read-only for every one of its sessions — the input shell is replaced
+  // by the project-level "Archived" banner (which takes priority over the
+  // session-level one: restoring the project is the actionable gesture).
+  // Primitive boolean for referential stability (no object allocation).
+  const isProjectArchived = useProjectStore(s =>
+    s.projects?.find(p => p.id === s.activeProjectId)?.archived ?? false
   )
   // Input mode is selected here (not just inside ChatInput) so the input
   // shell's error boundary can reset when the user flips chat↔terminal: a
@@ -173,7 +183,14 @@ export function ChatArea() {
   useAnswerPresentationsSync(activeSessionId)
 
   if (!activeSessionId) {
-    return <ChatAreaPlaceholder sessionId={null} historyInFlight={false} inputMode={inputMode} isArchived={false} />
+    // The archived-project read-only gate must hold with NO session
+    // selected too (ADR-169 D5): archiving the active project can leave the
+    // session list without a selection (the active session deleted, or the
+    // archive landing before a session restore) — a live input there would
+    // auto-create a session that CreateSession then refuses with a generic
+    // "no active project" error. The placeholder renders the project banner
+    // instead (isArchived is impossible without a session).
+    return <ChatAreaPlaceholder sessionId={null} historyInFlight={false} inputMode={inputMode} isArchived={false} projectArchived={isProjectArchived} />
   }
 
   const hasContent = messages.length > 0 || !!streamingText
@@ -185,14 +202,19 @@ export function ChatArea() {
         historyInFlight={!historyLoaded}
         inputMode={inputMode}
         isArchived={isArchived}
+        projectArchived={isProjectArchived}
       />
     )
   }
 
-  // Archived sessions are read-only: swap the input shell for an "Archived"
-  // banner. activeSessionId is guaranteed non-null past the early return
-  // above, so no extra null check is needed.
-  const inputShell = isArchived ? <ArchivedBanner sessionId={activeSessionId} /> : <ChatInput />
+  // Read-only input shells: an archived project gates EVERY session (the
+  // project banner takes priority — restoring the project is the actionable
+  // gesture); an archived session gates itself. activeSessionId is
+  // guaranteed non-null past the early return above, so no extra null check
+  // is needed.
+  const inputShell = isProjectArchived
+    ? <ArchivedProjectBanner />
+    : isArchived ? <ArchivedBanner sessionId={activeSessionId} /> : <ChatInput />
 
   return (
     <ScrollProvider>
@@ -216,7 +238,7 @@ export function ChatArea() {
               <BookmarksPanel displayItems={displayItems} />
             </ErrorBoundary>
             <ErrorBoundary
-              resetKeys={[activeSessionId, inputMode, isArchived]}
+              resetKeys={[activeSessionId, inputMode, isArchived, isProjectArchived]}
               fallback={<div className="text-xs text-destructive p-2">Input error</div>}
             >
               {inputShell}

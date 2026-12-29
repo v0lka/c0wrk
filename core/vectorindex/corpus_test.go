@@ -324,7 +324,7 @@ func TestHybridRRF_VectorLegDedup_CorpusWins(t *testing.T) {
 	// retirement leaves behind: both stores visibly serve one ID.
 	svc.mu.RLock()
 	resolver := newContentResolver(svc.maxFileSize, svc.maxChunkSize)
-	corpusHit, err := svc.corpusVectorCandidates(context.Background(), "alpha marker one", hybridFanout(10, svc.hybridConfig), "", []string{"alpha marker"}, resolver)
+	corpusHit, err := svc.corpusVectorCandidates(context.Background(), "alpha marker one", hybridFanout(10, svc.hybridConfig), "", []string{"alpha marker"}, resolver, nil)
 	svc.mu.RUnlock()
 	if err != nil {
 		t.Fatalf("corpus candidates: %v", err)

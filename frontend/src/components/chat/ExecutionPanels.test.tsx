@@ -11,12 +11,15 @@ import { createRoot, type Root } from 'react-dom/client'
 import type { ReactElement } from 'react'
 
 import { ExecutionPanels } from './ExecutionPanels'
+import { ScrollProvider } from './ScrollContext'
+import { buildEdgePath } from './dagEdgePath'
 import { usePlanStore } from '@/stores/planStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useUIStore } from '@/stores/uiStore'
 import { useE2SStore } from '@/stores/e2sStore'
+import { computeDAGLayout } from '@/lib/dagLayout'
 import type { AgentMetricsData } from '@/types/events'
-import type { PlanGroup } from '@/types/models'
+import type { PlanGroup, PlanItem } from '@/types/models'
 
 const metrics: AgentMetricsData = {
   finish: 'full',
@@ -187,5 +190,105 @@ describe('ExecutionPanels E2S mode (plan view replacement)', () => {
     })
     expect(container.textContent).not.toContain('Execution state')
     expect(container.textContent).toContain('Execution plan')
+  })
+})
+
+describe('ExecutionPanels plan DAG (issue #338 regression: graph agrees with the scheduler)', () => {
+  // The issue's screenshot-1 shape: group 3 is DECLARED first but depends on
+  // the later-declared groups 1 and 2. The declare_plan contract guarantees
+  // resolvable acyclic depends_on, not declaration order — the scheduler
+  // (backend waves) honors every edge, so the panel must too: rows follow the
+  // wave order and every declared edge is drawn.
+  const forwardDeclared: PlanItem[] = [
+    { id: 's31', title: 's31', status: 'running', dependsOn: [] },
+    { id: 's32', title: 's32', status: 'pending', dependsOn: ['s31', 's21'] },
+    { id: 's33', title: 's33', status: 'pending', dependsOn: ['s31', 's22'] },
+    { id: 's11', title: 's11', status: 'running', dependsOn: [] },
+    { id: 's12', title: 's12', status: 'pending', dependsOn: ['s11'] },
+    { id: 's13', title: 's13', status: 'pending', dependsOn: ['s12'] },
+    { id: 's21', title: 's21', status: 'running', dependsOn: [] },
+    { id: 's22', title: 's22', status: 'pending', dependsOn: ['s21'] },
+    { id: 's23', title: 's23', status: 'pending', dependsOn: ['s22'] },
+  ]
+  // Wave layering (backend planExecutionWaves semantics): wave 1 = roots
+  // [s31, s11, s21], wave 2 = [s32, s12, s22], wave 3 = [s33, s13, s23].
+  const expectedWaveOrder = ['s31', 's11', 's21', 's32', 's12', 's22', 's33', 's13', 's23']
+
+  const laneX = (lane: number) => lane * 14 + 6 + 14 / 2
+  const rowY = (row: number) => row * 24 + 12
+
+  function renderPlan(): HTMLElement {
+    usePlanStore.setState({
+      planGroups: [{
+        id: 'plan-338',
+        items: forwardDeclared,
+        completedCount: 0,
+        totalCount: forwardDeclared.length,
+      }],
+    })
+    // The panel body renders only when expanded; PlanView needs the scroll
+    // provider (click-to-scroll rows).
+    const container = render(
+      <ScrollProvider>
+        <ExecutionPanels />
+      </ScrollProvider>,
+    )
+    const toggle = container.querySelector('button[title="Expand execution plan panel"]')
+    expect(toggle, 'expandable Execution plan header').not.toBeNull()
+    act(() => {
+      (toggle as HTMLButtonElement).click()
+    })
+    return container
+  }
+
+  beforeEach(() => {
+    document.body.innerHTML = ''
+    root = null
+    usePlanStore.setState({ planGroups: [], sessionStats: {} })
+    useSessionStore.setState({ activeSessionId: 's1' })
+    useUIStore.setState({ showSessionStats: false })
+    useE2SStore.getState().clearAll()
+  })
+
+  afterEach(() => {
+    act(() => {
+      root?.unmount()
+    })
+    root = null
+  })
+
+  it('orders the step rows in the scheduler wave order (dependencies declared later run first)', () => {
+    const container = renderPlan()
+    // PlanView renders one 24px row per step inside its own min-w-0 root,
+    // nested in the panel's flex-1 min-w-0 wrapper; the DOM order is the
+    // display order.
+    const rowsRoot = container.querySelector('.flex-1.min-w-0 > .min-w-0')
+    expect(rowsRoot, 'PlanView rows root').not.toBeNull()
+    const titles = [...rowsRoot!.children].map(row => row.textContent)
+    expect(titles).toEqual(expectedWaveOrder)
+  })
+
+  it('draws every declared depends_on edge regardless of declaration order', () => {
+    const container = renderPlan()
+    const svg = container.querySelector('svg')
+    expect(svg, 'plan DAG gutter svg').not.toBeNull()
+
+    // The gutter is a pure function of its input: with the panel ordering
+    // fixed, the rendered paths are exactly buildEdgePath over the layout of
+    // the wave-ordered items — which contains all 8 declared edges (the two
+    // forward references s21→s32 and s22→s33 included).
+    const ordered = expectedWaveOrder.map(
+      id => forwardDeclared.find(item => item.id === id)!,
+    )
+    const layout = computeDAGLayout(ordered)
+    // Scope to the gutter svg itself (`flex-shrink-0` is DAGGraph's own
+    // class) — the step rows' lucide status icons render `<path>` elements
+    // that a bare `svg path` would wrongly count.
+    const gutterPaths = container.querySelectorAll('svg.flex-shrink-0 path')
+    const paths = [...gutterPaths]
+    expect(paths).toHaveLength(layout.connectors.length)
+    paths.forEach((path, i) => {
+      expect(path.getAttribute('d')).toBe(buildEdgePath(layout.connectors[i]!, laneX, rowY))
+    })
   })
 })

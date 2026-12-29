@@ -80,6 +80,7 @@ func (s *spyEmitter) ServiceWithMeta(c string, m map[string]any) { s.record("Ser
 func (s *spyEmitter) GoalStatus(m map[string]any)                { s.record("GoalStatus", m) }
 func (s *spyEmitter) GoalVerdict(m map[string]any)               { s.record("GoalVerdict", m) }
 func (s *spyEmitter) GoalProgress(m map[string]any)              { s.record("GoalProgress", m) }
+func (s *spyEmitter) GoalPhase(m map[string]any)                 { s.record("GoalPhase", m) }
 func (s *spyEmitter) E2SState(m map[string]any)                  { s.record("E2SState", m) }
 func (s *spyEmitter) ReplanFailed(e error)                       { s.record("ReplanFailed", e) }
 func (s *spyEmitter) SkillsActivated(skills []string)            { s.record("SkillsActivated", skills) }

@@ -153,6 +153,18 @@ rows. Names survive pause, continuation and restart; legacy tasks with no rows
 load successfully as an empty set. Only names are persisted, not tool catalogs
 or effective permissions; an in-memory cache is not authorization authority.
 
+`TaskPersistence.PersistAgentMentions(ctx, taskID, names)` REPLACES the
+subagents the task's latest request /-mentioned (after the
+`mentionedAgentsForTask` filter; empty clears them) and
+`LoadAgentMentions(ctx, taskID)` returns them ordered by name; `TaskStoreAdapter`
+forwards to `TaskStore.SaveAgentMentions` / `LoadAgentMentions` over the
+`task_agent_mentions` table (task/agent primary key, task FK cascade, not copied
+by fork). `HandleMessage` persists them on every send; `Resume` reloads them,
+re-filters them against the fresh capability snapshot and re-renders the
+"Requested Subagents" directive with the roster. Unlike MCP mentions this is
+advisory prompt state, not authorization: both calls are fail-soft (logged),
+never block a send or a resume.
+
 `prepareTaskMCP` uses the blackboard's actual task ID on both `HandleMessage`
 and `Resume`: load intent, transactionally union accepted additions, reload the
 committed union, then replace both mention and gate context values even when
@@ -200,7 +212,7 @@ main.go → desktop.NewApp() → wails.Run{OnStartup: app.Startup}
   │    Phase 3  database + terminal manager           (initDatabase, initTerminalManager)
   │    Phase 4  stores + project/session preload      (initStores)
   │    Phase 5  callbacks + Application + FrontendAPI (backend.NewApplication, then
-  │             initEmbeddedLLM / initChatGPTAuth / initKimiAuth (backend) and
+  │             initChatGPTAuth / initKimiAuth (backend) and
   │             initWebAccess (desktop))
   │    Phase 6  macOS power-state wake recovery, then the background starters
   │             (startMCPReadyNotifier (desktop), startUpdateCheckerBackground /
@@ -240,6 +252,7 @@ Config Adapter exception).
 | Review mode            | backend → core | `HandleOptions.ReviewMode` (renders Code Review prompt section) |
 | Goal mode              | backend → core | `HandleOptions.Goal` (dispatches to the goal loop) |
 | Goal budget override   | backend → core | `HandleOptions.GoalBudgetOverride`       |
+| Goal state on resume   | backend → core | `Resume(..., goalState *goal.GoalState, ...)` — the persisted `GoalState` the backend loads and passes through OPAQUELY (it never interprets the loop's fields). Its `PendingVerification` phase marker ([ADR-160](../decisions/160-pause-resume-continuity-execution-tree.md) §3) is what routes a resumed goal into the verifier continuation instead of the generator; the verifier's own trajectory lives in the task's unit ledger (`goal_verification` container), not on the state. Additive and omitted-when-nil, so a pre-ADR persisted state decodes unchanged and keeps the generator re-entry. |
 | E2S mode              | backend → core | `HandleOptions.E2S` (dispatches to the E2S explicit-state loop instead of the route→Conductor flow; mutually exclusive with `Goal`, rejected explicitly when both are set) |
 | Task ID (continuation) | backend → core | `HandleOptions.TaskID`                   |
 | Pending attachments    | backend → core | `HandleOptions.PendingAttachments` (user-attached documents converted to markdown via `core/markitdown`; flushed into the blackboard once before execution — see [../domains/session-lifecycle.md](../domains/session-lifecycle.md)) |

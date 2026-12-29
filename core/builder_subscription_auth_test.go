@@ -16,8 +16,7 @@ import (
 )
 
 // This file pins the subscription-auth seam (BuilderSubscriptionAuthConfig,
-// SetSubscriptionTokenSource) — the ChatGPT oauth counterpart of the embedded
-// seam pinned in builder_embedded_gate_test.go. The three guarantees:
+// SetSubscriptionTokenSource). The three guarantees:
 //
 //  1. api_key mode (no SubscriptionAuth marker) is byte-for-byte historical:
 //     no TokenSource, no RequireStreaming, whatever the seam carries.
@@ -101,7 +100,7 @@ func TestProviderEntryFromConfig_APIKeyModeIsHistorical(t *testing.T) {
 
 	entry := providerEntryFromConfig("chatgpt",
 		BuilderProviderConfig{ProviderType: "openai", APIKey: "sk-static", Models: []string{"gpt-test"}},
-		shared, nil, proxy.BypassMatcher{}, BuilderEmbeddedLLMConfig{}, llmBudgetWiring{}, seam, identityExpand, nil, nil)
+		shared, nil, proxy.BypassMatcher{}, llmBudgetWiring{}, seam, identityExpand, nil, nil)
 
 	if entry.TokenSource != nil {
 		t.Errorf("TokenSource = %T, want nil — api_key mode must never carry credentials", entry.TokenSource)
@@ -124,7 +123,7 @@ func TestProviderEntryFromConfig_SubscriptionEntryCarriesTheSeamSource(t *testin
 
 	entry := providerEntryFromConfig("chatgpt",
 		BuilderProviderConfig{ProviderType: "openai", APIKey: "sk-static", Models: []string{"gpt-test"}, SubscriptionAuth: true},
-		shared, nil, proxy.BypassMatcher{}, BuilderEmbeddedLLMConfig{}, llmBudgetWiring{}, seam, identityExpand, nil, nil)
+		shared, nil, proxy.BypassMatcher{}, llmBudgetWiring{}, seam, identityExpand, nil, nil)
 
 	if entry.TokenSource == nil {
 		t.Fatal("TokenSource = nil, want the seam's live source")
@@ -156,7 +155,7 @@ func TestProviderEntryFromConfig_SignedOutEntryFailsActionably(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			entry := providerEntryFromConfig("chatgpt",
 				BuilderProviderConfig{ProviderType: "openai", APIKey: "sk-static", Models: []string{"gpt-test"}, SubscriptionAuth: true},
-				shared, nil, proxy.BypassMatcher{}, BuilderEmbeddedLLMConfig{}, llmBudgetWiring{}, seam, identityExpand, nil, nil)
+				shared, nil, proxy.BypassMatcher{}, llmBudgetWiring{}, seam, identityExpand, nil, nil)
 
 			if entry.TokenSource == nil {
 				t.Fatal("TokenSource = nil, want the signed-out stand-in (the entry must survive)")
@@ -178,8 +177,8 @@ func TestProviderEntryFromConfig_SignedOutEntryFailsActionably(t *testing.T) {
 	}
 }
 
-// TestSubscriptionAuthSeamPrecedence pins the resolution rule (the mirror of
-// TestEmbeddedSeamPrecedence): an explicit per-build TokenSource wins, the
+// TestSubscriptionAuthSeamPrecedence pins the resolution rule: an explicit
+// per-build TokenSource wins, the
 // builder-level default fills in only when the config carries none, a
 // half-populated per-config seam must not shadow the default, and a withdrawn
 // default serves nothing.

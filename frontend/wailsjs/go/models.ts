@@ -524,11 +524,11 @@ export namespace backend {
 	}
 	export class ConfigLLMResponse {
 	    default_model: string;
-	    anthropic: ConfigProviderFull;
+	    anthropic: Record<string, ConfigProviderFull>;
 	    openai_compatible: Record<string, ConfigProviderFull>;
 	    anthropic_compatible: Record<string, ConfigProviderFull>;
-	    chatgpt: ConfigProviderFull;
-	    kimi: ConfigProviderFull;
+	    chatgpt: Record<string, ConfigProviderFull>;
+	    kimi: Record<string, ConfigProviderFull>;
 	    all_models: ModelInfo[];
 	    models_ready: boolean;
 	    service_models?: Record<string, string>;
@@ -541,11 +541,11 @@ export namespace backend {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.default_model = source["default_model"];
-	        this.anthropic = this.convertValues(source["anthropic"], ConfigProviderFull);
+	        this.anthropic = this.convertValues(source["anthropic"], ConfigProviderFull, true);
 	        this.openai_compatible = this.convertValues(source["openai_compatible"], ConfigProviderFull, true);
 	        this.anthropic_compatible = this.convertValues(source["anthropic_compatible"], ConfigProviderFull, true);
-	        this.chatgpt = this.convertValues(source["chatgpt"], ConfigProviderFull);
-	        this.kimi = this.convertValues(source["kimi"], ConfigProviderFull);
+	        this.chatgpt = this.convertValues(source["chatgpt"], ConfigProviderFull, true);
+	        this.kimi = this.convertValues(source["kimi"], ConfigProviderFull, true);
 	        this.all_models = this.convertValues(source["all_models"], ModelInfo);
 	        this.models_ready = source["models_ready"];
 	        this.service_models = source["service_models"];
@@ -740,423 +740,23 @@ export namespace backend {
 		}
 	}
 	
-	export class EmbeddedLLMContextTuningDTO {
-	    mode?: string;
-	    tokens?: number;
+	export class DiagnosticsDump {
+	    path: string;
+	    bytes: number;
+	    truncated: boolean;
+	    trigger: string;
 	
 	    static createFrom(source: any = {}) {
-	        return new EmbeddedLLMContextTuningDTO(source);
+	        return new DiagnosticsDump(source);
 	    }
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.mode = source["mode"];
-	        this.tokens = source["tokens"];
+	        this.path = source["path"];
+	        this.bytes = source["bytes"];
+	        this.truncated = source["truncated"];
+	        this.trigger = source["trigger"];
 	    }
-	}
-	export class EmbeddedLLMContextTuningRequest {
-	    mode?: string;
-	    tokens?: number;
-	
-	    static createFrom(source: any = {}) {
-	        return new EmbeddedLLMContextTuningRequest(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.mode = source["mode"];
-	        this.tokens = source["tokens"];
-	    }
-	}
-	export class EmbeddedLLMDevice {
-	    name: string;
-	    description: string;
-	    total_mib: number;
-	    free_mib: number;
-	
-	    static createFrom(source: any = {}) {
-	        return new EmbeddedLLMDevice(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.name = source["name"];
-	        this.description = source["description"];
-	        this.total_mib = source["total_mib"];
-	        this.free_mib = source["free_mib"];
-	    }
-	}
-	export class EmbeddedLLMDevicesDTO {
-	    devices: EmbeddedLLMDevice[];
-	    unified: boolean;
-	    host_ram_gib: number;
-	    device_budget_mib: number;
-	    host_budget_mib: number;
-	    probed_at: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new EmbeddedLLMDevicesDTO(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.devices = this.convertValues(source["devices"], EmbeddedLLMDevice);
-	        this.unified = source["unified"];
-	        this.host_ram_gib = source["host_ram_gib"];
-	        this.device_budget_mib = source["device_budget_mib"];
-	        this.host_budget_mib = source["host_budget_mib"];
-	        this.probed_at = source["probed_at"];
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class EmbeddedLLMGuard {
-	    guard: string;
-	    action: string;
-	    reason: string;
-	    severity: string;
-	    issue: string;
-	    applied: boolean;
-	    backend: string;
-	    packing: string;
-	    guidance: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new EmbeddedLLMGuard(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.guard = source["guard"];
-	        this.action = source["action"];
-	        this.reason = source["reason"];
-	        this.severity = source["severity"];
-	        this.issue = source["issue"];
-	        this.applied = source["applied"];
-	        this.backend = source["backend"];
-	        this.packing = source["packing"];
-	        this.guidance = source["guidance"];
-	    }
-	}
-	export class EmbeddedLLMOffloadTuningDTO {
-	    mode?: string;
-	    layers?: number;
-	
-	    static createFrom(source: any = {}) {
-	        return new EmbeddedLLMOffloadTuningDTO(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.mode = source["mode"];
-	        this.layers = source["layers"];
-	    }
-	}
-	export class EmbeddedLLMOffloadTuningRequest {
-	    mode?: string;
-	    layers?: number;
-	
-	    static createFrom(source: any = {}) {
-	        return new EmbeddedLLMOffloadTuningRequest(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.mode = source["mode"];
-	        this.layers = source["layers"];
-	    }
-	}
-	export class EmbeddedLLMPlan {
-	    recorded: boolean;
-	    packing: string;
-	    kv_type: string;
-	    context_size: number;
-	    fit: boolean;
-	    fit_arg: string;
-	    fit_target_mib: number;
-	    fit_min_context: number;
-	    offload_mode: string;
-	    layers: number;
-	    kv_offload: boolean;
-	    mmproj_offload: boolean;
-	    parallel: number;
-	    cache_ram_mib: number;
-	    devices: string[];
-	    split_mode: string;
-	    gpu_family: string;
-	    device_budget_mib: number;
-	    host_budget_mib: number;
-	    expected_device_mib: number;
-	    expected_host_mib: number;
-	    notes: string[];
-	
-	    static createFrom(source: any = {}) {
-	        return new EmbeddedLLMPlan(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.recorded = source["recorded"];
-	        this.packing = source["packing"];
-	        this.kv_type = source["kv_type"];
-	        this.context_size = source["context_size"];
-	        this.fit = source["fit"];
-	        this.fit_arg = source["fit_arg"];
-	        this.fit_target_mib = source["fit_target_mib"];
-	        this.fit_min_context = source["fit_min_context"];
-	        this.offload_mode = source["offload_mode"];
-	        this.layers = source["layers"];
-	        this.kv_offload = source["kv_offload"];
-	        this.mmproj_offload = source["mmproj_offload"];
-	        this.parallel = source["parallel"];
-	        this.cache_ram_mib = source["cache_ram_mib"];
-	        this.devices = source["devices"];
-	        this.split_mode = source["split_mode"];
-	        this.gpu_family = source["gpu_family"];
-	        this.device_budget_mib = source["device_budget_mib"];
-	        this.host_budget_mib = source["host_budget_mib"];
-	        this.expected_device_mib = source["expected_device_mib"];
-	        this.expected_host_mib = source["expected_host_mib"];
-	        this.notes = source["notes"];
-	    }
-	}
-	export class EmbeddedLLMStatus {
-	    state: string;
-	    installed: boolean;
-	    installing: boolean;
-	    loading: boolean;
-	    loaded: boolean;
-	    engine: string;
-	    python_version: string;
-	    pack_revision: string;
-	    packing: string;
-	    backend: string;
-	    port: number;
-	    context_size: number;
-	    auto_unload_enabled: boolean;
-	    auto_unload_minutes: number;
-	    idle_remaining_seconds: number;
-	    base_url: string;
-	    model_id: string;
-	    model_name: string;
-	    runtime_version: string;
-	    installed_at: string;
-	    model_file: string;
-	    packing_reason: string;
-	    gpu_family: string;
-	    guards: EmbeddedLLMGuard[];
-	    devices: EmbeddedLLMDevice[];
-	    unified: boolean;
-	    host_ram_gib: number;
-	    device_budget_mib: number;
-	    host_budget_mib: number;
-	    topology_probed_at: string;
-	    plan: EmbeddedLLMPlan;
-	    reload_required: boolean;
-	    pid: number;
-	    fit_warning?: string;
-	    error: string;
-	    install_error: string;
-	    available: boolean;
-	    leftover_runtime: boolean;
-	    leftover_weights: boolean;
-	    leftover_projection: boolean;
-	
-	    static createFrom(source: any = {}) {
-	        return new EmbeddedLLMStatus(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.state = source["state"];
-	        this.installed = source["installed"];
-	        this.installing = source["installing"];
-	        this.loading = source["loading"];
-	        this.loaded = source["loaded"];
-	        this.engine = source["engine"];
-	        this.python_version = source["python_version"];
-	        this.pack_revision = source["pack_revision"];
-	        this.packing = source["packing"];
-	        this.backend = source["backend"];
-	        this.port = source["port"];
-	        this.context_size = source["context_size"];
-	        this.auto_unload_enabled = source["auto_unload_enabled"];
-	        this.auto_unload_minutes = source["auto_unload_minutes"];
-	        this.idle_remaining_seconds = source["idle_remaining_seconds"];
-	        this.base_url = source["base_url"];
-	        this.model_id = source["model_id"];
-	        this.model_name = source["model_name"];
-	        this.runtime_version = source["runtime_version"];
-	        this.installed_at = source["installed_at"];
-	        this.model_file = source["model_file"];
-	        this.packing_reason = source["packing_reason"];
-	        this.gpu_family = source["gpu_family"];
-	        this.guards = this.convertValues(source["guards"], EmbeddedLLMGuard);
-	        this.devices = this.convertValues(source["devices"], EmbeddedLLMDevice);
-	        this.unified = source["unified"];
-	        this.host_ram_gib = source["host_ram_gib"];
-	        this.device_budget_mib = source["device_budget_mib"];
-	        this.host_budget_mib = source["host_budget_mib"];
-	        this.topology_probed_at = source["topology_probed_at"];
-	        this.plan = this.convertValues(source["plan"], EmbeddedLLMPlan);
-	        this.reload_required = source["reload_required"];
-	        this.pid = source["pid"];
-	        this.fit_warning = source["fit_warning"];
-	        this.error = source["error"];
-	        this.install_error = source["install_error"];
-	        this.available = source["available"];
-	        this.leftover_runtime = source["leftover_runtime"];
-	        this.leftover_weights = source["leftover_weights"];
-	        this.leftover_projection = source["leftover_projection"];
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class EmbeddedLLMTuningDTO {
-	    context: EmbeddedLLMContextTuningDTO;
-	    kv_cache_type?: string;
-	    offload: EmbeddedLLMOffloadTuningDTO;
-	    fit?: boolean;
-	    fit_target_mib?: number;
-	    fit_min_context?: number;
-	    kv_offload?: boolean;
-	    mmproj_offload?: boolean;
-	    packing?: string;
-	    parallel?: number;
-	    cache_ram_mib?: number;
-	    host_reserve_gib?: number;
-	    devices: string[];
-	    split_mode?: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new EmbeddedLLMTuningDTO(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.context = this.convertValues(source["context"], EmbeddedLLMContextTuningDTO);
-	        this.kv_cache_type = source["kv_cache_type"];
-	        this.offload = this.convertValues(source["offload"], EmbeddedLLMOffloadTuningDTO);
-	        this.fit = source["fit"];
-	        this.fit_target_mib = source["fit_target_mib"];
-	        this.fit_min_context = source["fit_min_context"];
-	        this.kv_offload = source["kv_offload"];
-	        this.mmproj_offload = source["mmproj_offload"];
-	        this.packing = source["packing"];
-	        this.parallel = source["parallel"];
-	        this.cache_ram_mib = source["cache_ram_mib"];
-	        this.host_reserve_gib = source["host_reserve_gib"];
-	        this.devices = source["devices"];
-	        this.split_mode = source["split_mode"];
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class EmbeddedLLMTuningRequest {
-	    reset: string[];
-	    context?: EmbeddedLLMContextTuningRequest;
-	    kv_cache_type?: string;
-	    offload?: EmbeddedLLMOffloadTuningRequest;
-	    fit?: boolean;
-	    fit_target_mib?: number;
-	    fit_min_context?: number;
-	    kv_offload?: boolean;
-	    mmproj_offload?: boolean;
-	    packing?: string;
-	    parallel?: number;
-	    cache_ram_mib?: number;
-	    host_reserve_gib?: number;
-	    devices: string[];
-	    split_mode?: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new EmbeddedLLMTuningRequest(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.reset = source["reset"];
-	        this.context = this.convertValues(source["context"], EmbeddedLLMContextTuningRequest);
-	        this.kv_cache_type = source["kv_cache_type"];
-	        this.offload = this.convertValues(source["offload"], EmbeddedLLMOffloadTuningRequest);
-	        this.fit = source["fit"];
-	        this.fit_target_mib = source["fit_target_mib"];
-	        this.fit_min_context = source["fit_min_context"];
-	        this.kv_offload = source["kv_offload"];
-	        this.mmproj_offload = source["mmproj_offload"];
-	        this.packing = source["packing"];
-	        this.parallel = source["parallel"];
-	        this.cache_ram_mib = source["cache_ram_mib"];
-	        this.host_reserve_gib = source["host_reserve_gib"];
-	        this.devices = source["devices"];
-	        this.split_mode = source["split_mode"];
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
 	}
 	
 	export class FileIconResponse {
@@ -1475,11 +1075,11 @@ export namespace backend {
 	}
 	export class LLMFullConfigRequest {
 	    default_model: string;
-	    anthropic?: ProviderConfigRequest;
+	    anthropic?: Record<string, ProviderConfigRequest>;
 	    openai_compatible?: Record<string, ProviderConfigRequest>;
 	    anthropic_compatible?: Record<string, ProviderConfigRequest>;
-	    chatgpt?: ProviderConfigRequest;
-	    kimi?: ProviderConfigRequest;
+	    chatgpt?: Record<string, ProviderConfigRequest>;
+	    kimi?: Record<string, ProviderConfigRequest>;
 	    service_models: Record<string, string>;
 	
 	    static createFrom(source: any = {}) {
@@ -1489,11 +1089,11 @@ export namespace backend {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.default_model = source["default_model"];
-	        this.anthropic = this.convertValues(source["anthropic"], ProviderConfigRequest);
+	        this.anthropic = this.convertValues(source["anthropic"], ProviderConfigRequest, true);
 	        this.openai_compatible = this.convertValues(source["openai_compatible"], ProviderConfigRequest, true);
 	        this.anthropic_compatible = this.convertValues(source["anthropic_compatible"], ProviderConfigRequest, true);
-	        this.chatgpt = this.convertValues(source["chatgpt"], ProviderConfigRequest);
-	        this.kimi = this.convertValues(source["kimi"], ProviderConfigRequest);
+	        this.chatgpt = this.convertValues(source["chatgpt"], ProviderConfigRequest, true);
+	        this.kimi = this.convertValues(source["kimi"], ProviderConfigRequest, true);
 	        this.service_models = source["service_models"];
 	    }
 	
@@ -1514,6 +1114,72 @@ export namespace backend {
 		    }
 		    return a;
 		}
+	}
+	export class LegacyArchiveMigrationFailure {
+	    session_id: string;
+	    name: string;
+	    path: string;
+	    error: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new LegacyArchiveMigrationFailure(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.session_id = source["session_id"];
+	        this.name = source["name"];
+	        this.path = source["path"];
+	        this.error = source["error"];
+	    }
+	}
+	export class LegacyArchiveMigrationResult {
+	    migrated: number;
+	    blocked: number;
+	    failed: number;
+	    failures: LegacyArchiveMigrationFailure[];
+	
+	    static createFrom(source: any = {}) {
+	        return new LegacyArchiveMigrationResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.migrated = source["migrated"];
+	        this.blocked = source["blocked"];
+	        this.failed = source["failed"];
+	        this.failures = this.convertValues(source["failures"], LegacyArchiveMigrationFailure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class LegacyArchiveMigrationStatus {
+	    candidates: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new LegacyArchiveMigrationStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.candidates = source["candidates"];
+	    }
 	}
 	export class ListProviderModelsRequest {
 	    provider: string;
@@ -3023,6 +2689,7 @@ export namespace backend {
 	export class SessionImportResult {
 	    session_id: string;
 	    warnings?: string[];
+	    renamed_files?: sessionexport.RenamedFile[];
 	
 	    static createFrom(source: any = {}) {
 	        return new SessionImportResult(source);
@@ -3032,7 +2699,26 @@ export namespace backend {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.session_id = source["session_id"];
 	        this.warnings = source["warnings"];
+	        this.renamed_files = this.convertValues(source["renamed_files"], sessionexport.RenamedFile);
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class SessionTokensResponse {
 	    total_input_tokens: number;
@@ -3416,6 +3102,38 @@ export namespace backend {
 	        this.operator_enabled = source["operator_enabled"];
 	    }
 	}
+	export class VectorGPUListResponse {
+	    devices: GPUDeviceResponse[];
+	    supported_providers: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new VectorGPUListResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.devices = this.convertValues(source["devices"], GPUDeviceResponse);
+	        this.supported_providers = source["supported_providers"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class VectorIndexDiagnosticsDump {
 	    path: string;
 	    bytes: number;
@@ -3560,6 +3278,8 @@ export namespace backend {
 	    fallback?: WebviewGpuAutoFallback;
 	    restart_required: boolean;
 	    linux_only: boolean;
+	    available: boolean;
+	    binary_only: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new WebviewGpuPolicyInfo(source);
@@ -3573,6 +3293,8 @@ export namespace backend {
 	        this.fallback = this.convertValues(source["fallback"], WebviewGpuAutoFallback);
 	        this.restart_required = source["restart_required"];
 	        this.linux_only = source["linux_only"];
+	        this.available = source["available"];
+	        this.binary_only = source["binary_only"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -4064,6 +3786,7 @@ export namespace project {
 	    workspace_path: string;
 	    is_external: boolean;
 	    is_no_project: boolean;
+	    archived: boolean;
 	    research_pins: ResearchPins;
 	    created_at: string;
 	    last_active_at: string;
@@ -4079,6 +3802,7 @@ export namespace project {
 	        this.workspace_path = source["workspace_path"];
 	        this.is_external = source["is_external"];
 	        this.is_no_project = source["is_no_project"];
+	        this.archived = source["archived"];
 	        this.research_pins = this.convertValues(source["research_pins"], ResearchPins);
 	        this.created_at = source["created_at"];
 	        this.last_active_at = source["last_active_at"];
@@ -4834,6 +4558,22 @@ export namespace sessionexport {
 	        this.include_plans = source["include_plans"];
 	        this.include_logs = source["include_logs"];
 	        this.include_workspace = source["include_workspace"];
+	    }
+	}
+	export class RenamedFile {
+	    original: string;
+	    restored: string;
+	    reason: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new RenamedFile(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.original = source["original"];
+	        this.restored = source["restored"];
+	        this.reason = source["reason"];
 	    }
 	}
 

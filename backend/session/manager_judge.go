@@ -12,7 +12,18 @@ import (
 // unresolvable session returns ctx unchanged: the judge is advisory, so a
 // missing session degrades rather than failing. Callers must not hold the
 // manager or session locks (work directories are loaded from the stores).
-func (m *Manager) JudgeContext(ctx context.Context, sessionID string) context.Context {
+//
+// escalationRoots, when non-empty, is the escalation-time session scope
+// captured with the pending confirmation (sdktools.SessionRoots of the live
+// task context at the moment the confirmation fired): it REPLACES the
+// reconstructed allowed roots, so the judge evaluates against the exact
+// containment scope the live task used — including the directories of the
+// skills active on that task (attached host-side by attachActiveSkills and
+// invisible to the store-based reconstruction below) and the auxiliary
+// work-directory set as of that task. Empty/nil keeps the reconstruction
+// (workspace, temp, env, work dirs + implicit temp roots) — the fallback for
+// callers that cannot capture the live scope.
+func (m *Manager) JudgeContext(ctx context.Context, sessionID string, escalationRoots ...string) context.Context {
 	// Memory-only lookup (sessionByID, not the restoring GetSession): a
 	// pending-confirmation session is live by construction, and lazily
 	// restoring a just-deleted one would rebuild an orchestrator and reopen
@@ -39,6 +50,14 @@ func (m *Manager) JudgeContext(ctx context.Context, sessionID string) context.Co
 		ctx = sdktools.WithEnvInfo(ctx, envInfo)
 	}
 
+	if len(escalationRoots) > 0 {
+		// The captured scope already carries the auxiliary work directories
+		// and the implicit temp roots as the live task saw them (plus the
+		// active-skill directories the reconstruction cannot know), so the
+		// store reload below would only race a concurrent workdir edit —
+		// replace, don't merge.
+		return sdktools.WithAllowedRoots(ctx, escalationRoots)
+	}
 	dirs := m.loadWorkDirectories(session)
 	return m.injectWorkDirectories(ctx, dirs)
 }

@@ -47,9 +47,12 @@ export function SessionActionConfirmDialog({ pending, onConfirm, onCancel }: Ses
                 isArchive ? (
                   // Conditionally-neutral claim: a multi-member group confirms
                   // even when nobody is busy (blast radius), so the copy must
-                  // not assert that a task IS in progress.
+                  // not assert that a task IS in progress. The loss inventory
+                  // is ADR-169 D6's honest archive contract: disk-only
+                  // artifacts go, database rows and the surviving workspaces
+                  // stay.
                   <>
-                    Branch "<PathWithBreaks path={pending.sessionName} />" groups {groupSize} {noun}. Archiving will cancel any tasks in progress and make the {noun} read-only.
+                    Branch "<PathWithBreaks path={pending.sessionName} />" groups {groupSize} {noun}. Archiving will cancel any tasks in progress, make the {noun} read-only and purge their disk artifacts: images, dumps, step dumps and logs are lost, and managed worktrees are released. The chat history stays in the database and the {groupSize === 1 ? 'session' : 'sessions'}' workspaces survive — restoring recreates a released tree from its branch.
                   </>
                 ) : (
                   <>
@@ -58,7 +61,7 @@ export function SessionActionConfirmDialog({ pending, onConfirm, onCancel }: Ses
                 )
               ) : isArchive ? (
                 <>
-                  "<PathWithBreaks path={pending.sessionName} />" has a task in progress or unfinished. Archiving will cancel it and make the session read-only.
+                  "<PathWithBreaks path={pending.sessionName} />" has a task in progress or unfinished. Archiving will cancel it, make the session read-only and purge its disk artifacts: images, dumps, step dumps and logs are lost, and a managed worktree is released. The chat history stays in the database and the session's workspace survives — restoring recreates the tree from its branch.
                 </>
               ) : (
                 <>

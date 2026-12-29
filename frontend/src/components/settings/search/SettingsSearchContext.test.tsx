@@ -17,8 +17,8 @@ const UNITS: readonly SettingsSearchUnit[] = [
     gates: { webTransport: false },
   },
 ]
-const DESKTOP_FLAGS: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: false }
-const BROWSER_FLAGS: SettingsSearchFlags = { experimentalEnabled: true, webTransport: true, autonomyModeSilent: false, indexingEnabled: true, linuxHost: false, modelProfilesEnabled: false }
+const DESKTOP_FLAGS: SettingsSearchFlags = { experimentalEnabled: true, webTransport: false, autonomyModeSilent: false, indexingEnabled: true, webviewGpuAvailable: false, modelProfilesEnabled: false }
+const BROWSER_FLAGS: SettingsSearchFlags = { experimentalEnabled: true, webTransport: true, autonomyModeSilent: false, indexingEnabled: true, webviewGpuAvailable: false, modelProfilesEnabled: false }
 
 // Projects the whole hook value into attributes so each test asserts the
 // exact context shape, not a rendering derived from it.

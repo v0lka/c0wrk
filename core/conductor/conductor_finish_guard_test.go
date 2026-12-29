@@ -2,6 +2,7 @@ package conductor
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -82,5 +83,102 @@ func TestConductor_Run_FinishGuardNudgeNamesWaitTools(t *testing.T) {
 		if !strings.Contains(nudge, want) {
 			t.Errorf("finish-guard nudge missing %q:\n%s", want, nudge)
 		}
+	}
+}
+
+// TestComposeFinishGuard pins the composition contract (ConductorConfig.
+// FinishGuard): the pending-async join check runs FIRST and its recipe wins
+// while delegations are in flight (the host predicate is not even consulted);
+// once nothing is pending the host's predicate decides; a nil host leaves the
+// guard exactly the pre-composition join check.
+func TestComposeFinishGuard(t *testing.T) {
+	hostErr := errors.New("declare a verdict through declare_verification before finishing")
+	pending := WithDelegationRegistry(context.Background(), pendingRegistry{ids: []string{"sub-1"}})
+	none := WithDelegationRegistry(context.Background(), pendingRegistry{})
+
+	t.Run("nil host, nothing pending → accepted", func(t *testing.T) {
+		if err := composeFinishGuard(nil)(none); err != nil {
+			t.Fatalf("guard = %v, want nil", err)
+		}
+	})
+	t.Run("nil host, pending → the join recipe", func(t *testing.T) {
+		err := composeFinishGuard(nil)(pending)
+		if err == nil || !strings.Contains(err.Error(), "1 pending async delegation(s)") {
+			t.Fatalf("guard = %v, want the pending-delegations recipe", err)
+		}
+	})
+	t.Run("host rejects, nothing pending → the host's error is the nudge", func(t *testing.T) {
+		err := composeFinishGuard(func(context.Context) error { return hostErr })(none)
+		if !errors.Is(err, hostErr) {
+			t.Fatalf("guard = %v, want the host predicate's error", err)
+		}
+	})
+	t.Run("host passes, nothing pending → accepted", func(t *testing.T) {
+		err := composeFinishGuard(func(context.Context) error { return nil })(none)
+		if err != nil {
+			t.Fatalf("guard = %v, want nil", err)
+		}
+	})
+	t.Run("pending → the join recipe wins and the host predicate is not consulted", func(t *testing.T) {
+		consulted := false
+		host := func(context.Context) error { consulted = true; return hostErr }
+		err := composeFinishGuard(host)(pending)
+		if err == nil || !strings.Contains(err.Error(), "pending async delegation") {
+			t.Fatalf("guard = %v, want the pending-delegations recipe ahead of the host predicate", err)
+		}
+		if consulted {
+			t.Fatal("the host predicate ran while delegations were pending — the join recipe must be the nudge then")
+		}
+	})
+}
+
+// TestConductor_Run_HostFinishGuardNudgeReachesTheModel drives the real
+// wiring end to end: a host predicate configured through
+// ConductorConfig.FinishGuard rejects the first finish, the executor injects
+// the host's message as a nudge step, and the run accepts the second finish
+// once the predicate passes — the host gate is a nudge-and-retry exactly like
+// the join guard it is composed with.
+func TestConductor_Run_HostFinishGuardNudgeReachesTheModel(t *testing.T) {
+	fakeCM := newCondFakeCM()
+	cfg := ConductorConfig{
+		LLM: &condMockLLM{responses: []*llm.ChatResponse{
+			condFinishResponse("all done", "the answer"),
+			condFinishResponse("all done", "the answer"),
+		}},
+		Tools: condMockTools{},
+		ContextFactory: func(_ string, _ llm.ModelMetadata, _ string, _ ...PruningOverride) agent.ContextManager {
+			return fakeCM
+		},
+		SystemPrompt: func(_ context.Context, _ string, _ llm.ModelMetadata) string { return "system prompt" },
+		MaxSteps:     10,
+	}
+	var finishes int
+	cfg.FinishGuard = func(context.Context) error {
+		finishes++
+		if finishes == 1 {
+			return errors.New("declare a verdict through declare_verification — confirmed, rejected, or blocked — before finishing")
+		}
+		return nil
+	}
+	cond := NewConductor(cfg)
+
+	result, err := cond.Run(context.Background(), "do something", NewMapBlackboard(), nil, &agent.NoopEvents{}, "sliding_window")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result == nil || result.Status != ExecutionStatusSuccess {
+		t.Fatalf("result = %+v, want a successful finish once the host predicate passed", result)
+	}
+	if finishes != 2 {
+		t.Fatalf("finish guard consulted %d times, want 2 (rejected, then accepted)", finishes)
+	}
+	var nudges int
+	for _, s := range result.Steps {
+		if strings.Contains(s.UserNudge, "declare a verdict through declare_verification") {
+			nudges++
+		}
+	}
+	if nudges != 1 {
+		t.Fatalf("expected exactly one host-guard nudge step, got %d (steps=%+v)", nudges, result.Steps)
 	}
 }

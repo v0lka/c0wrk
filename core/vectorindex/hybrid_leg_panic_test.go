@@ -210,7 +210,7 @@ func TestHybridSearchRRF_PanickingLexicalLegDegradesToError(t *testing.T) {
 
 	hits, err := s.hybridSearchRRF(
 		context.Background(), col, s.current.lexical, false, "needle", 5, "", nil,
-		newContentResolver(s.maxFileSize, s.maxChunkSize),
+		newContentResolver(s.maxFileSize, s.maxChunkSize), nil,
 	)
 
 	if err == nil {
@@ -382,6 +382,7 @@ func TestHybridSearchRRF_PanickingAggregateTailDegradesToError(t *testing.T) {
 	hits, err := s.hybridSearchRRF(
 		context.Background(), col, nil, false, "needle", 5, "", nil,
 		nil, // (*contentResolver)(nil): the hydration deref panics mid-tail
+		nil,
 	)
 
 	assertAggregateLegDegrade(t, err, rec)
@@ -404,6 +405,7 @@ func TestVectorOnlySearch_PanickingHydrationTailDegradesToError(t *testing.T) {
 	hits, err := s.vectorOnlySearch(
 		context.Background(), col, "needle", 5, "", nil,
 		nil, // (*contentResolver)(nil): the hydration deref panics mid-tail
+		nil,
 	)
 
 	assertAggregateLegDegrade(t, err, rec)

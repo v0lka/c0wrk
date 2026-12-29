@@ -387,6 +387,15 @@ func (f *FrontendAPI) autoFetchLoop(ctx context.Context, done chan<- struct{}) {
 // autoFetchTick dispatches one periodic fetch into the shared autoFetchOnce
 // funnel; autoFetchTickFn is a test seam (nil in production) letting
 // ticker-loop tests observe ticks without git or network access.
+// launchAutoFetch announces the launch point to the test-only
+// autoFetchLaunchHook and returns. Called synchronously, before the
+// fire-and-forget goroutine starts. No-op in production.
+func (f *FrontendAPI) launchAutoFetch(trigger string) {
+	if f.autoFetchLaunchHook != nil {
+		f.autoFetchLaunchHook(trigger)
+	}
+}
+
 func (f *FrontendAPI) autoFetchTick(trigger string) {
 	if fn := f.autoFetchTickFn; fn != nil {
 		fn(trigger)

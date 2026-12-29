@@ -100,6 +100,15 @@ func ApplyDefaults(cfg *Config) {
 		cfg.Skills.Dirs = append([]string(nil), defaultSkillDirs...)
 	}
 
+	// skills.allow_resource_roots master switch: ON by default (reading an
+	// activated skill's resources without a confirmation card is the
+	// documented default posture); seeded explicitly so a saved config
+	// carries the switch a user can flip. Mirrors the mcp.mrtr contract.
+	if cfg.Skills.AllowResourceRoots == nil {
+		resourceRoots := true
+		cfg.Skills.AllowResourceRoots = &resourceRoots
+	}
+
 	// Subagent Profile discovery defaults (nil => apply defaults; empty slice
 	// => user explicitly opted out of base dirs, keep it empty). Mirrors skills.
 	if cfg.Agents.Dirs == nil {
@@ -142,32 +151,24 @@ func ApplyDefaults(cfg *Config) {
 
 	// ChatGPT auth mode defaults to the static API key; consumers also read
 	// empty as "api_key" — this just makes the persisted value explicit.
-	if cfg.LLM.ChatGPT.Auth.Mode == "" {
-		cfg.LLM.ChatGPT.Auth.Mode = ChatGPTAuthModeAPIKey
+	// Seeded per EXISTING instance only: an absent section seeds nothing
+	// (a typed instance appears only when the operator writes one or the
+	// legacy singleton migration created it).
+	for name, inst := range cfg.LLM.ChatGPT {
+		if inst.Auth.Mode == "" {
+			inst.Auth.Mode = ChatGPTAuthModeAPIKey
+			cfg.LLM.ChatGPT[name] = inst
+		}
 	}
-	if cfg.LLM.Kimi.Auth.Mode == "" {
-		cfg.LLM.Kimi.Auth.Mode = KimiAuthModeAPIKey
+	for name, inst := range cfg.LLM.Kimi {
+		if inst.Auth.Mode == "" {
+			inst.Auth.Mode = KimiAuthModeAPIKey
+		}
+		if inst.Auth.Region == "" {
+			inst.Auth.Region = KimiRegionGlobal
+		}
+		cfg.LLM.Kimi[name] = inst
 	}
-	if cfg.LLM.Kimi.Auth.Region == "" {
-		cfg.LLM.Kimi.Auth.Region = KimiRegionGlobal
-	}
-
-	// Embedded LLM idle-unload defaults; pointers so explicit YAML is
-	// respected. The rest of the section is app-written install state (its
-	// zero values ARE the not-installed defaults).
-	if cfg.EmbeddedLLM.AutoUnload.Enabled == nil {
-		autoUnload := true
-		cfg.EmbeddedLLM.AutoUnload.Enabled = &autoUnload
-	}
-	if cfg.EmbeddedLLM.AutoUnload.Minutes == nil {
-		minutes := EmbeddedLLMDefaultAutoUnloadMinutes
-		cfg.EmbeddedLLM.AutoUnload.Minutes = &minutes
-	}
-
-	// embedded_llm.tuning is deliberately NOT seeded: pointer knobs keep
-	// "never wrote this" distinct from "wrote auto" (and from an explicit
-	// 0/false); materializing defaults would collapse that on the first save.
-	// The zero TuningConfig IS the all-Auto default. See TuningConfig.
 
 	// Executor defaults
 	if cfg.Executor.MaxRetries == 0 {
@@ -456,7 +457,8 @@ func ApplyDefaults(cfg *Config) {
 	}
 
 	// Shutdown hard-teardown watchdog — the last-resort exit bound; 60 s sits
-	// above the embedded model's ~46 s worst-case stop ceiling.
+	// well above the cumulative teardown ceiling the shutdown sequence
+	// recomputes from its bounded steps (core/shutdown/shutdown.go).
 	if cfg.Shutdown.HardDeadline == 0 {
 		cfg.Shutdown.HardDeadline = 60
 	}

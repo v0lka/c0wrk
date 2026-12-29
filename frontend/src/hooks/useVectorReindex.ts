@@ -88,6 +88,18 @@ export function useVectorReindex() {
   // the registry is parked (every reindex RPC fails fast), and only Settings
   // can change it. Disabled without the spinner, with its own tooltip.
   const isIndexDisabled = indexState === 'disabled'
+  // The backend's on-demand `idle` (ADR-164 follow-up): a focused, routable
+  // root with no manager yet. Nothing is running, so the action is enabled
+  // like `unavailable`'s — but its promise is a first BUILD, not a rebuild
+  // of something broken and not a forced pass over an existing index: the
+  // RPC resolves the focus manager through the registry, which creates and
+  // initializes it. The store's pre-RPC default is `idle` too, without a
+  // focus generation: it is the "no status yet" it always was, so the
+  // discriminator keeps it off the idle title (the same generation check
+  // `vectorSearchUsable` and the status pill apply) and the action stays on
+  // the ordinary force-reindex label until the first status arrives.
+  const focusGeneration = useVectorIndexStore((s) => s.status.focus_generation)
+  const isIdle = indexState === 'idle' && focusGeneration !== undefined
   const isBusy = isPassRunning || isOpening || isAttaching
   const reindexUnavailable = isNoProject || !activeProjectId
 
@@ -150,7 +162,9 @@ export function useVectorReindex() {
       ? 'Resume indexing — rerun the pass and re-arm file changes'
       : isIndexUnavailable
         ? 'Rebuild index — recreate the broken index from source'
-        : 'Force full project reindex'
+        : isIdle
+          ? 'Build index — create the index for the focused workspace'
+          : 'Force full project reindex'
 
   const handleReindex = useCallback(() => {
     if (reindexDisabled || reindexUnavailable || requestInFlight.current) return
@@ -162,10 +176,11 @@ export function useVectorReindex() {
         // The request never reached a running pass — release the latch so a
         // retry is possible, and surface the refusal through the app-wide
         // runtime_error toast: a click that only logs to the console reads
-        // as a broken repair action. The backend error carries the routing
-        // cause (embedder, shutdown, no target), which names the real
-        // remedy. The wording is neutral because the click may have been
-        // either repair title — the rebuild or the ADR-124 resume — and the
+        // as a broken action. The backend error carries the routing cause
+        // (embedder, shutdown, no target), which names the real remedy. The
+        // prefix is state-neutral because the click may have been any of the
+        // four action titles — the ADR-124 resume, the rebuild, the forced
+        // full reindex, or the first build from the on-demand idle — and the
         // toast must not contradict the action the user actually took.
         const message = err instanceof Error ? err.message : String(err)
         // generateUUID, never the raw crypto.randomUUID: this UI is also
@@ -174,7 +189,7 @@ export function useVectorReindex() {
         // would throw INSIDE the catch — no toast, an unhandled rejection.
         emit('runtime_error', {
           id: generateUUID(),
-          message: `Index repair failed: ${message}`,
+          message: `Index request failed: ${message}`,
         })
       })
       .finally(() => {

@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +13,7 @@ import (
 
 // TestSearchVectorStore_NoFocusRootErrors verifies the pre-focus surface: no
 // project switch has pointed the Git panel anywhere yet, so the focus-routed
-// search fails with the legacy "not available" message.
+// search fails with the wrapped routing cause instead of a bare refusal.
 func TestSearchVectorStore_NoFocusRootErrors(t *testing.T) {
 	f := &FrontendAPI{
 		appCtx: context.Background,
@@ -24,8 +25,8 @@ func TestSearchVectorStore_NoFocusRootErrors(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when no focus root is set")
 	}
-	if err.Error() != "vector search not available" {
-		t.Errorf("unexpected error message: %v", err)
+	if !strings.HasPrefix(err.Error(), "vector search: ") || !strings.Contains(err.Error(), "not available") {
+		t.Errorf("expected the wrapped routing cause, got %v", err)
 	}
 }
 
@@ -382,24 +383,63 @@ func TestReindexVectorIndex_NoActiveIndexer(t *testing.T) {
 // TestListVectorIndexGPUs_DevicesCarryProvider verifies the device-picker
 // RPC surface: the merged multi-vendor enumeration must tag every entry
 // with its execution provider ("cuda" for nvidia-smi devices, "openvino"
-// for Intel vulkaninfo devices), and Intel entries always carry index 0 —
-// the only device_id the plugin-based OpenVINO surface accepts. On a
-// machine without any GPU tooling the list is simply empty (nil error) —
-// the assertions hold trivially there; on Intel hardware (the reference
-// Arrow Lake iGPU machine) the Arc entry must appear with the openvino
-// provider.
+// for Intel vulkaninfo devices, "coreml" for the macOS entry), Intel entries
+// always carry index 0 — the only device_id the plugin-based OpenVINO
+// surface accepts — and the response carries the per-OS selectable-provider
+// list the UI renders its options from. On a
+// machine without any GPU tooling the device list is simply empty (nil
+// error) — the assertions hold trivially there; on Intel hardware (the
+// reference Arrow Lake iGPU machine) the Arc entry must appear with the
+// openvino provider. On windows no enumeration source runs at all —
+// ListGPUDevices gates the probes off where the per-OS ladder carries no
+// rung — so the device list is empty there and the
+// devices ⊆ supported_providers assertion below holds by construction
+// instead of contradicting the payload.
 func TestListVectorIndexGPUs_DevicesCarryProvider(t *testing.T) {
 	f := &FrontendAPI{
 		appCtx: context.Background,
 	}
 	f.seedPublished.Store(true)
 
-	devices, err := f.ListVectorIndexGPUs()
+	resp, err := f.ListVectorIndexGPUs()
 	if err != nil {
 		t.Fatalf("ListVectorIndexGPUs() error = %v, want nil on a healthy machine or one without GPU tooling", err)
 	}
+
+	// supported_providers: auto and cpu are selectable everywhere; the
+	// hardware rungs follow the per-OS ladder.
+	supported := map[string]bool{}
+	for _, p := range resp.SupportedProviders {
+		supported[p] = true
+	}
+	if !supported["auto"] || !supported["cpu"] {
+		t.Errorf("SupportedProviders = %v, want auto and cpu selectable on every host", resp.SupportedProviders)
+	}
+	var wantHardware []string
+	switch runtime.GOOS {
+	case "darwin":
+		wantHardware = []string{"coreml"}
+	case "linux":
+		wantHardware = []string{"cuda", "openvino"}
+	case "windows":
+		wantHardware = []string{"directml"}
+	default:
+		wantHardware = nil
+	}
+	if got, want := len(resp.SupportedProviders), 2+len(wantHardware); got != want {
+		t.Errorf("len(SupportedProviders) = %d, want %d (%v)", got, want, resp.SupportedProviders)
+	}
+	for _, p := range wantHardware {
+		if !supported[p] {
+			t.Errorf("SupportedProviders = %v, want the %s hardware rung selectable on %s", resp.SupportedProviders, p, runtime.GOOS)
+		}
+	}
+
 	sawOpenVINO := false
-	for _, d := range devices {
+	for _, d := range resp.Devices {
+		if !supported[d.Provider] {
+			t.Errorf("device %q carries provider %q, which supported_providers does not offer", d.Name, d.Provider)
+		}
 		switch d.Provider {
 		case "cuda":
 			// NVIDIA entry: the driver ordinal is the device id.
@@ -411,9 +451,35 @@ func TestListVectorIndexGPUs_DevicesCarryProvider(t *testing.T) {
 			if d.Name == "" {
 				t.Error("openvino device carries an empty name")
 			}
+		case "coreml":
+			if runtime.GOOS != "darwin" {
+				t.Errorf("coreml device %q reported on %s, want darwin only", d.Name, runtime.GOOS)
+			}
+			if d.Index != 0 {
+				t.Errorf("coreml device %q carries index %d, want 0 (CoreML has no device selection)", d.Name, d.Index)
+			}
+			if d.Name == "" {
+				t.Error("coreml device carries an empty name")
+			}
+		case "directml":
+			// The windows rung: adapters enumerated through the
+			// Win32_VideoController probe — on a VM that is the virtual
+			// display adapter, a legitimate DirectML-capable device. The
+			// ordinal is a best-effort DeviceID parse (never negative) and
+			// the name is best-effort too (it may be empty — see
+			// gpu_list_directml_test.go).
+			if runtime.GOOS != "windows" {
+				t.Errorf("directml device %q reported on %s, want windows only", d.Name, runtime.GOOS)
+			}
+			if d.Index < 0 {
+				t.Errorf("directml device %q carries negative index %d", d.Name, d.Index)
+			}
 		default:
 			t.Errorf("device %q carries unknown provider %q", d.Name, d.Provider)
 		}
 	}
-	t.Logf("ListVectorIndexGPUs() = %d devices (openvino present: %v)", len(devices), sawOpenVINO)
+	if runtime.GOOS == "darwin" && len(resp.Devices) == 0 {
+		t.Error("ListVectorIndexGPUs() devices empty on darwin, want the CoreML entry")
+	}
+	t.Logf("ListVectorIndexGPUs() = %d devices (openvino present: %v), supported: %v", len(resp.Devices), sawOpenVINO, resp.SupportedProviders)
 }

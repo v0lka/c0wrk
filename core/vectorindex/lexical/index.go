@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"os"
+	"path/filepath"
 	"sync"
 
 	"github.com/blevesearch/bleve/v2"
@@ -59,68 +59,12 @@ type Index interface {
 // panic. The index may be recovered by rebuilding it from scratch.
 var ErrSegmentDamaged = errors.New("lexical index segment damaged")
 
-// scorchAsyncErrorCallbackName keys this package's entry in scorch's
-// process-global async-error callback registry; every writer open below
-// passes it so scorch routes background errors to reportScorchAsyncError.
-const scorchAsyncErrorCallbackName = "c0wrk-lexical"
-
-// init registers the async-error sink before any open: scorch's registry
-// contract requires init-time registration (the name lookup at construction
-// silently yields nil otherwise).
-func init() {
-	scorch.RegistryAsyncErrorCallbacks[scorchAsyncErrorCallbackName] = reportScorchAsyncError
-}
-
-// asyncErrMu guards asyncErrSink: scorch fires the callback from its own
-// background goroutines, so the test-installed swap must synchronize with
-// them. A nil sink means the default slog reporting.
-var (
-	asyncErrMu   sync.RWMutex
-	asyncErrSink func(err error, path string)
-)
-
-// reportScorchAsyncError is the sink scorch background loops report through:
-// without a registered callback their panics and persistent errors vanish
-// into stats counters, and a dead background loop is undiagnosable from a
-// dump alone (specs/decisions/130-lexical-scorch-persister-deadlock.md).
-func reportScorchAsyncError(err error, path string) {
-	asyncErrMu.RLock()
-	sink := asyncErrSink
-	asyncErrMu.RUnlock()
-	if sink != nil {
-		sink(err, path)
-		return
-	}
-	logScorchAsyncError(slog.Default(), err, path)
-}
-
-// logScorchAsyncError is the default reporting: a background-loop panic kills
-// its goroutine outright, so it logs at Error; other background errors
-// (persist retries, cleanup failures) log at Warn.
-func logScorchAsyncError(log *slog.Logger, err error, path string) {
-	level := slog.LevelWarn
-	if errors.Is(err, scorch.ErrAsyncPanic) {
-		level = slog.LevelError
-	}
-	log.Log(context.Background(), level, "scorch background error",
-		"path", path, "error", err)
-}
-
-// scorchOptions returns the runtime options every writer open carries. The
-// persister options disable scorch's merger-catch-up pause entirely — the
-// pause is the one wait in scorch with no termination guarantee, and a dead
-// mergerLoop goroutine turns it into a permanent write hang
-// (specs/decisions/130-lexical-scorch-persister-deadlock.md). Keys must match
-// scorch's persisterOptions field names: bleve JSON-round-trips the value.
-func scorchOptions() map[string]interface{} {
-	return map[string]interface{}{
-		"scorchPersisterOptions": map[string]interface{}{
-			"PersisterNapTimeMSec":      0,
-			"PersisterNapUnderNumFiles": math.MaxInt,
-		},
-		"asyncErrorCallbackName": scorchAsyncErrorCallbackName,
-	}
-}
+// ErrIndexTerminated reports an operation on a handle the scorch error-storm
+// terminal state closed (ADR-167) — or on one its owner already closed. It
+// wraps ErrSegmentDamaged: a store its own background loops abandoned is
+// damage the ADR-140 heal ladder may quarantine and rebuild, never a
+// transient fault to retry.
+var ErrIndexTerminated = fmt.Errorf("%w: index closed after a scorch background error storm", ErrSegmentDamaged)
 
 // Open returns an Index backed by bleve at the given directory. The directory
 // is created (with the index) if it does not already exist. The open runs
@@ -128,59 +72,77 @@ func scorchOptions() map[string]interface{} {
 // opener on this index, in this or another process — refuses with
 // ErrLockBusy within gateWait instead of hanging on bbolt's unbounded file
 // lock. The gate stays held until Close.
+//
+// A directory the error-storm terminal state marked (ADR-167) is QUARANTINED
+// under that gate — its store removed, the gate sentinel kept — and rebuilt
+// from scratch in place: the lexical index is a derived cache, so the
+// rebuild is a fresh index the next indexing pass repopulates, never a
+// reopen of the store its own background loops abandoned. Read-only opens
+// are exempt: scorch starts no background loops there, so no storm can mark
+// a directory on their account.
 func Open(dir string) (Index, error) {
 	if dir == "" {
 		return nil, errors.New("lexical index dir must not be empty")
 	}
-	if _, err := os.Stat(dir); err == nil {
-		gate, gateErr := acquireGate(dir, true)
-		if gateErr != nil {
-			return nil, fmt.Errorf("opening lexical index at %s: %w", dir, gateErr)
-		}
-		b := &bleveIndex{dir: dir, gate: gate, log: slog.Default()}
-		idx, err := b.openExisting(scorchOptions())
-		if err != nil {
-			_ = gate.release()
-			return nil, fmt.Errorf("opening lexical index at %s: %w", dir, err)
-		}
-		b.idx = idx
-		return b, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("stat lexical index dir %s: %w", dir, err)
+	key := filepath.Clean(dir)
+	_, statErr := os.Stat(dir)
+	exists := statErr == nil
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return nil, fmt.Errorf("stat lexical index dir %s: %w", dir, statErr)
 	}
-
-	// The gate sentinel lives inside the directory, so the directory must
-	// exist before the gate is taken (bleve.New would create it later).
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return nil, fmt.Errorf("creating lexical index dir %s: %w", dir, err)
+	if !exists {
+		// The gate sentinel lives inside the directory, so the directory must
+		// exist before the gate is taken (bleve.New would create it later).
+		// A mark without a directory is stale — some other repair (the
+		// ADR-140 heal) already removed the store — and dies here.
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			return nil, fmt.Errorf("creating lexical index dir %s: %w", dir, err)
+		}
+		storms.clear(key)
 	}
 	gate, gateErr := acquireGate(dir, true)
 	if gateErr != nil {
-		return nil, fmt.Errorf("creating lexical index at %s: %w", dir, gateErr)
+		return nil, fmt.Errorf("%s lexical index at %s: %w", openVerb(exists), dir, gateErr)
 	}
-	idxMapping, err := buildMapping()
-	if err != nil {
-		_ = gate.release()
-		return nil, fmt.Errorf("building bleve mapping: %w", err)
-	}
-	// kvstore is scorch-ignored bookkeeping, but it lands in the persisted
-	// index meta — keep boltdb.Name so the meta stays identical to what
-	// bleve.New wrote for every pre-existing index. The meta carries NO
-	// persister options: every open re-reads them through a float64
-	// round-trip that cannot carry math.MaxInt, so scorchOptions() is
-	// applied per writer open instead (the runtime merge always wins).
-	// The constructor runs under the same recover pattern the opens carry
-	// (see the existing-dir branch above).
 	b := &bleveIndex{dir: dir, gate: gate, log: slog.Default()}
-	idx, err := openBleveGuarded(b, func() (bleve.Index, error) {
-		return bleve.NewUsing(dir, idxMapping, scorch.Name, boltdb.Name, nil)
-	})
+	if exists && storms.marked(key) {
+		// Under the exclusive gate no other opener holds this directory.
+		if qErr := quarantineStormDamaged(dir); qErr != nil {
+			_ = gate.release()
+			return nil, fmt.Errorf("quarantining the storm-damaged lexical index at %s: %w", dir, qErr)
+		}
+		storms.clear(key)
+		asyncErrLogger().Warn("quarantined a storm-damaged lexical index; rebuilding it from scratch", "path", dir)
+		exists = false // the store is gone: what remains of the open is a create
+	}
+	idx, err := b.openOrCreate(exists)
 	if err != nil {
 		_ = gate.release()
-		return nil, fmt.Errorf("creating lexical index at %s: %w", dir, err)
+		return nil, fmt.Errorf("%s lexical index at %s: %w", openVerb(exists), dir, err)
 	}
+	b.idxMu.Lock()
 	b.idx = idx
+	b.idxMu.Unlock()
+	if storms.attach(key, b) {
+		// A storm tripped while this open was still constructing the index
+		// (scorch starts its loops inside the constructor, before the handle
+		// could be attached for the sink to close). The Error line is spent
+		// and the mark stands: finish the terminal action here, on the
+		// opener's goroutine, and refuse the handle. The close releases the
+		// gate and keeps the mark for the next open's rebuild.
+		_ = b.closeTerminated()
+		return nil, fmt.Errorf("%s lexical index at %s: %w", openVerb(exists), dir, ErrIndexTerminated)
+	}
 	return b, nil
+}
+
+// openVerb names the open in its error: "opening" an existing store,
+// "creating" a fresh one.
+func openVerb(exists bool) string {
+	if exists {
+		return "opening"
+	}
+	return "creating"
 }
 
 // OpenReadOnly returns an Index over an EXISTING directory opened
@@ -279,12 +241,43 @@ func buildMapping() (mapping.IndexMapping, error) {
 // bounded replica of bbolt's own lock, so its lifetime must match the
 // index's.
 type bleveIndex struct {
-	idx  bleve.Index
-	dir  string
-	gate *lockGate
+	// idxMu guards idx and gate: the storm terminal state closes the handle
+	// from its own goroutine (ADR-167), concurrently with the owner's Close
+	// and with in-flight operations, so every read and the close's swap go
+	// through it. No engine call is made under the lock.
+	idxMu sync.RWMutex
+	idx   bleve.Index
+	gate  *lockGate
+	dir   string
 	// log reports recovered engine panics (segmentPanicError); nil falls
 	// back to slog.Default(), mirroring the async-error default above.
 	log *slog.Logger
+}
+
+// engine returns the live bleve handle, or nil once the index is closed —
+// by its owner or by the storm terminal state. The nil check is what turns
+// an operation racing that close into a typed error instead of a
+// nil-pointer panic.
+func (b *bleveIndex) engine() bleve.Index {
+	b.idxMu.RLock()
+	defer b.idxMu.RUnlock()
+	return b.idx
+}
+
+// logger returns the index's logger, defaulting to slog.Default().
+func (b *bleveIndex) logger() *slog.Logger {
+	if b.log == nil {
+		return slog.Default()
+	}
+	return b.log
+}
+
+// terminatedError is the typed verdict of an operation on a closed handle.
+// It wraps ErrSegmentDamaged so the ADR-140 heal ladder treats a
+// storm-terminated leg as proven store damage (quarantine + rebuild), and
+// it logs nothing — the terminal state already produced its one Error line.
+func (b *bleveIndex) terminatedError(op string) error {
+	return fmt.Errorf("lexical %s at %s: %w", op, b.dir, ErrIndexTerminated)
 }
 
 func (b *bleveIndex) openExisting(options map[string]interface{}) (bleve.Index, error) {
@@ -293,6 +286,32 @@ func (b *bleveIndex) openExisting(options map[string]interface{}) (bleve.Index, 
 	}
 	return openBleveGuarded(b, func() (bleve.Index, error) {
 		return bleve.OpenUsing(b.dir, options)
+	})
+}
+
+// openOrCreate opens the existing store or creates a fresh index in the
+// (empty) directory — the create the storm quarantine rebuilds into.
+func (b *bleveIndex) openOrCreate(exists bool) (bleve.Index, error) {
+	if exists {
+		return b.openExisting(scorchOptions())
+	}
+	idxMapping, err := buildMapping()
+	if err != nil {
+		return nil, fmt.Errorf("building bleve mapping: %w", err)
+	}
+	// kvstore is scorch-ignored bookkeeping, but it lands in the persisted
+	// index meta — keep boltdb.Name so the meta keeps the storage name
+	// bleve.New wrote for every pre-existing index. The meta carries NO
+	// persister options: every open re-reads them through a float64
+	// round-trip that cannot carry math.MaxInt, so scorchOptions() is
+	// applied per writer open instead (the runtime merge always wins).
+	// The async-error callback name DOES ride the create config
+	// (createScorchOptions): a plain string, so it round-trips the meta
+	// losslessly, and without it a freshly created — or storm-rebuilt
+	// (ADR-167) — index would run with no background-error sink at all.
+	// The constructor runs under the same recover pattern the opens carry.
+	return openBleveGuarded(b, func() (bleve.Index, error) {
+		return bleve.NewUsing(b.dir, idxMapping, scorch.Name, boltdb.Name, createScorchOptions())
 	})
 }
 
@@ -305,11 +324,7 @@ func (b *bleveIndex) openExisting(options map[string]interface{}) (bleve.Index, 
 // the caller gets an error instead of a dead process, and can recover by
 // deleting the index directory and re-indexing.
 func (b *bleveIndex) segmentPanicError(op string, r any) error {
-	log := b.log
-	if log == nil {
-		log = slog.Default()
-	}
-	log.Error("lexical index panic recovered", "dir", b.dir, "op", op, "panic", r)
+	b.logger().Error("lexical index panic recovered", "dir", b.dir, "op", op, "panic", r)
 	return fmt.Errorf("lexical %s at %s: %w: %v", op, b.dir, ErrSegmentDamaged, r)
 }
 
@@ -328,7 +343,11 @@ func (b *bleveIndex) Upsert(ctx context.Context, docs []Doc) (err error) {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("lexical upsert cancelled: %w", err)
 	}
-	batch := b.idx.NewBatch()
+	idx := b.engine()
+	if idx == nil {
+		return b.terminatedError("upsert")
+	}
+	batch := idx.NewBatch()
 	for _, d := range docs {
 		if d.ID == "" {
 			continue
@@ -342,7 +361,7 @@ func (b *bleveIndex) Upsert(ctx context.Context, docs []Doc) (err error) {
 			return fmt.Errorf("batching lexical doc %s: %w", d.ID, err)
 		}
 	}
-	if err := b.idx.Batch(batch); err != nil {
+	if err := idx.Batch(batch); err != nil {
 		return fmt.Errorf("committing lexical batch (%d docs): %w", len(docs), err)
 	}
 	return nil
@@ -361,14 +380,18 @@ func (b *bleveIndex) Delete(ctx context.Context, ids []string) (err error) {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("lexical delete cancelled: %w", err)
 	}
-	batch := b.idx.NewBatch()
+	idx := b.engine()
+	if idx == nil {
+		return b.terminatedError("delete")
+	}
+	batch := idx.NewBatch()
 	for _, id := range ids {
 		if id == "" {
 			continue
 		}
 		batch.Delete(id)
 	}
-	if err := b.idx.Batch(batch); err != nil {
+	if err := idx.Batch(batch); err != nil {
 		return fmt.Errorf("committing lexical delete batch (%d ids): %w", len(ids), err)
 	}
 	return nil
@@ -389,6 +412,10 @@ func (b *bleveIndex) Query(ctx context.Context, q string, topK int) (hits []Hit,
 	if q == "" {
 		return nil, nil
 	}
+	idx := b.engine()
+	if idx == nil {
+		return nil, b.terminatedError("query")
+	}
 	mq := bleve.NewMatchQuery(q)
 	mq.SetField(FieldContent)
 	mq.Analyzer = AnalyzerName
@@ -399,7 +426,7 @@ func (b *bleveIndex) Query(ctx context.Context, q string, topK int) (hits []Hit,
 	req.IncludeLocations = false
 	req.Fields = nil
 
-	res, err := b.idx.SearchInContext(ctx, req)
+	res, err := idx.SearchInContext(ctx, req)
 	if err != nil {
 		return nil, fmt.Errorf("lexical search: %w", err)
 	}
@@ -422,17 +449,36 @@ func (b *bleveIndex) Count() (n uint64, err error) {
 			n, err = 0, b.segmentPanicError("count", r)
 		}
 	}()
-	n, err = b.idx.DocCount()
+	idx := b.engine()
+	if idx == nil {
+		return 0, b.terminatedError("count")
+	}
+	n, err = idx.DocCount()
 	if err != nil {
 		return 0, fmt.Errorf("lexical doc count: %w", err)
 	}
 	return n, nil
 }
 
-// Close releases the underlying bleve index and the lock gate. Not safe for
-// concurrent use; after it returns, b.idx is nil and further operations must
-// not be called.
-func (b *bleveIndex) Close() (err error) {
+// Close releases the underlying bleve index and the lock gate. Idempotent
+// and safe to race with the storm terminal state's own close (ADR-167): the
+// handle swap under idxMu decides the one caller that closes the engine,
+// every other caller finds nil and returns. Operations racing the close get
+// ErrIndexTerminated instead of a nil-pointer panic. After it returns,
+// further operations must not be called.
+func (b *bleveIndex) Close() error {
+	return b.close(false)
+}
+
+// closeTerminated is Close for a writer the storm terminal state ended: the
+// same teardown, but a panic out of the engine is reported at Warn — the
+// storm already produced its one Error line and marked the dir for the
+// rebuild, so a teardown panic here adds evidence, not a second incident.
+func (b *bleveIndex) closeTerminated() error {
+	return b.close(true)
+}
+
+func (b *bleveIndex) close(terminated bool) (err error) {
 	// Panic guard — see Upsert. Close walks the same on-disk segments the
 	// queries do (scorch unpublishes, refcounts and unlocks them), so a
 	// segment damaged enough to panic a query can panic the teardown too —
@@ -441,25 +487,37 @@ func (b *bleveIndex) Close() (err error) {
 	// the recover nils it and releases the gate under the same rule the
 	// plain-error path below applies, so a half-closed index cannot keep
 	// the directory locked forever.
+	var gate *lockGate
 	defer func() {
 		if r := recover(); r != nil {
-			b.idx = nil
-			if b.gate != nil {
-				_ = b.gate.release()
-				b.gate = nil
+			if gate != nil {
+				_ = gate.release()
+				gate = nil
+			}
+			if terminated {
+				b.logger().Warn("lexical index panic recovered while closing a storm-terminated index",
+					"dir", b.dir, "op", "close", "panic", r)
+				err = fmt.Errorf("lexical close at %s: %w: %v", b.dir, ErrSegmentDamaged, r)
+				return
 			}
 			err = b.segmentPanicError("close", r)
 		}
 	}()
-	if b.idx == nil {
+	// The swap is the idempotency point: whichever caller takes the handle
+	// closes it; the others find nil and return.
+	b.idxMu.Lock()
+	idx := b.idx
+	gate = b.gate
+	b.idx, b.gate = nil, nil
+	b.idxMu.Unlock()
+	if idx == nil {
+		gate = nil
 		return nil
 	}
-	err = b.idx.Close()
-	b.idx = nil
-	// The gate is released even when the bleve close failed: a half-closed
-	// index must not keep the directory locked forever.
-	gateErr := b.gate.release()
-	b.gate = nil
+	storms.detach(filepath.Clean(b.dir), b)
+	err = idx.Close()
+	gateErr := gate.release()
+	gate = nil
 	if err != nil {
 		return fmt.Errorf("closing lexical index: %w", err)
 	}

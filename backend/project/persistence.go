@@ -36,6 +36,7 @@ func (s *SQLiteProjectStore) createTables() error {
 		name TEXT NOT NULL,
 		workspace_path TEXT NOT NULL,
 		is_external BOOLEAN NOT NULL DEFAULT 0,
+		archived BOOLEAN NOT NULL DEFAULT 0,
 		created_at TIMESTAMP NOT NULL,
 		last_active_at TIMESTAMP
 	);
@@ -79,6 +80,16 @@ func (s *SQLiteProjectStore) createTables() error {
 		if _, err := s.db.ExecContext(context.Background(),
 			`ALTER TABLE projects ADD COLUMN research_pins TEXT`); err != nil {
 			return fmt.Errorf("failed to migrate projects.research_pins: %w", err)
+		}
+	}
+
+	// Migration: archived column (the project-level archive flag, ADR-169
+	// D1); idempotent, and a fresh DB already carries it from the CREATE
+	// TABLE above.
+	if !s.columnExists("projects", "archived") {
+		if _, err := s.db.ExecContext(context.Background(),
+			`ALTER TABLE projects ADD COLUMN archived BOOLEAN NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("failed to migrate projects.archived: %w", err)
 		}
 	}
 
@@ -132,7 +143,11 @@ func parseResearchPins(value string) (ResearchPins, error) {
 	return pins, nil
 }
 
-// SaveProject inserts or updates a project (upsert).
+// SaveProject inserts or updates a project (upsert). The archived column is
+// written on INSERT only: the conflict-update deliberately never touches it,
+// so a full-row save from a stale snapshot cannot resurrect or un-archive a
+// project — the targeted ArchiveProject UPDATE is the flag's only writer
+// (ADR-169 D1).
 func (s *SQLiteProjectStore) SaveProject(ctx context.Context, info ProjectInfo) error {
 	lastActiveAt := info.LastActiveAt
 	if lastActiveAt == "" {
@@ -143,8 +158,8 @@ func (s *SQLiteProjectStore) SaveProject(ctx context.Context, info ProjectInfo) 
 		return err
 	}
 	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO projects (id, name, workspace_path, is_external, research_pins, created_at, last_active_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO projects (id, name, workspace_path, is_external, archived, research_pins, created_at, last_active_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			workspace_path = excluded.workspace_path,
@@ -152,6 +167,7 @@ func (s *SQLiteProjectStore) SaveProject(ctx context.Context, info ProjectInfo) 
 			research_pins = excluded.research_pins,
 			last_active_at = excluded.last_active_at`,
 		info.ID, info.Name, info.WorkspacePath, info.IsExternal,
+		info.Archived,
 		pinsJSON,
 		info.CreatedAt, lastActiveAt,
 	)
@@ -166,10 +182,10 @@ func (s *SQLiteProjectStore) LoadProject(ctx context.Context, id string) (*Proje
 	var info ProjectInfo
 	var researchPinsJSON string
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, name, workspace_path, is_external, COALESCE(research_pins, ''), created_at, COALESCE(last_active_at, created_at)
+		SELECT id, name, workspace_path, is_external, archived, COALESCE(research_pins, ''), created_at, COALESCE(last_active_at, created_at)
 		FROM projects WHERE id = ?`,
 		id,
-	).Scan(&info.ID, &info.Name, &info.WorkspacePath, &info.IsExternal, &researchPinsJSON, &info.CreatedAt, &info.LastActiveAt)
+	).Scan(&info.ID, &info.Name, &info.WorkspacePath, &info.IsExternal, &info.Archived, &researchPinsJSON, &info.CreatedAt, &info.LastActiveAt)
 
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -189,7 +205,7 @@ func (s *SQLiteProjectStore) LoadProject(ctx context.Context, id string) (*Proje
 // ListProjects returns all projects ordered by last activity (newest first).
 func (s *SQLiteProjectStore) ListProjects(ctx context.Context) ([]ProjectInfo, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, workspace_path, is_external, COALESCE(research_pins, ''), created_at, COALESCE(last_active_at, created_at)
+		SELECT id, name, workspace_path, is_external, archived, COALESCE(research_pins, ''), created_at, COALESCE(last_active_at, created_at)
 		FROM projects
 		ORDER BY COALESCE(last_active_at, created_at) DESC`)
 	if err != nil {
@@ -201,7 +217,7 @@ func (s *SQLiteProjectStore) ListProjects(ctx context.Context) ([]ProjectInfo, e
 	for rows.Next() {
 		var info ProjectInfo
 		var researchPinsJSON string
-		if err := rows.Scan(&info.ID, &info.Name, &info.WorkspacePath, &info.IsExternal, &researchPinsJSON, &info.CreatedAt, &info.LastActiveAt); err != nil {
+		if err := rows.Scan(&info.ID, &info.Name, &info.WorkspacePath, &info.IsExternal, &info.Archived, &researchPinsJSON, &info.CreatedAt, &info.LastActiveAt); err != nil {
 			return nil, fmt.Errorf("failed to scan project: %w", err)
 		}
 		pins, err := parseResearchPins(researchPinsJSON)
@@ -237,6 +253,19 @@ func (s *SQLiteProjectStore) RenameProject(ctx context.Context, id, name string)
 	_, err := s.db.ExecContext(ctx, `UPDATE projects SET name = ? WHERE id = ?`, name, id)
 	if err != nil {
 		return fmt.Errorf("failed to rename project: %w", err)
+	}
+	return nil
+}
+
+// ArchiveProject sets the project's archived flag (ADR-169 D1). The targeted
+// UPDATE is the column's only writer — SaveProject's conflict-update never
+// touches it — so full-row saves from stale snapshots cannot resurrect or
+// un-archive a project. Unknown IDs update nothing and report success; the
+// manager layer owns the not-found refusal.
+func (s *SQLiteProjectStore) ArchiveProject(ctx context.Context, id string, archived bool) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE projects SET archived = ? WHERE id = ?`, archived, id)
+	if err != nil {
+		return fmt.Errorf("failed to archive project: %w", err)
 	}
 	return nil
 }

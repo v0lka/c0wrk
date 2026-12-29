@@ -84,6 +84,7 @@ vi.mock('@/hooks/useBackgroundSessionWatcher', () => ({ useBackgroundSessionWatc
 vi.mock('@/hooks/useShallowResync', () => ({ useShallowResync: () => {} }))
 vi.mock('@/hooks/useNotificationClicks', () => ({ useNotificationClicks: () => {} }))
 vi.mock('@/hooks/useAutonomyLoader', () => ({ useAutonomyLoader: () => {} }))
+vi.mock('@/hooks/useWebviewGpuLoader', () => ({ useWebviewGpuLoader: () => {} }))
 vi.mock('@/stores/activeSessionsStore', () => ({ useActiveSessionsRefresh: () => {} }))
 vi.mock('@/lib/sound', () => ({ initSoundUnlock: () => {} }))
 vi.mock('@/lib/systemNotifications', () => ({ initSystemNotifications: () => {} }))
@@ -113,6 +114,9 @@ const runtimeEvents = vi.hoisted(() => {
   }
 })
 vi.mock('@/api/runtime', () => ({
+  getApp: () => ({
+    GetLegacyArchiveMigrationStatus: async () => ({ candidates: 0 }),
+  }),
   subscribe: vi.fn(runtimeEvents.subscribe),
   onGlobalEvent: vi.fn(() => () => {}),
   isWailsReady: vi.fn(() => false),

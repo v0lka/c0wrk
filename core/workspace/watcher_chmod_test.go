@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -21,8 +20,7 @@ import (
 // a self-sustaining loop; see watcher.go eventLoop for the full picture).
 
 // TestWatcher_SkipsPureChmodEvents asserts that attribute-only events neither
-// trigger onChange nor extend the debounce window: after a Chmod storm a
-// subsequent real Write still flushes within the normal debounce interval.
+// reach onChange nor extend the debounce window.
 func TestWatcher_SkipsPureChmodEvents(t *testing.T) {
 	dir := t.TempDir()
 	probe := filepath.Join(dir, "probe.txt")
@@ -36,47 +34,33 @@ func TestWatcher_SkipsPureChmodEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var called atomic.Int32
-	w, err := NewWatcher(dir, func(paths []string) {
-		called.Add(1)
-		for _, p := range paths {
-			if strings.HasSuffix(p, "chmod-only.txt") {
-				t.Errorf("onChange received suppressed pure-Chmod path %q", p)
-			}
-		}
-	})
+	events, onChange := newEventChan()
+	w, err := NewWatcherWithDebounce(dir, onChange, 50*time.Millisecond)
 	if err != nil {
-		t.Fatalf("NewWatcher: %v", err)
+		t.Fatalf("NewWatcherWithDebounce: %v", err)
 	}
 	defer func() { _ = w.Close() }()
 
-	// Settle: flush whatever setup produced, then reset the counter.
-	time.Sleep(defaultDebounce + 150*time.Millisecond)
-	called.Store(0)
-
-	// Storm: many attribute-only changes on a file. os.Chmod raises
-	// NOTE_ATTRIB on kqueue and IN_ATTRIB on inotify without any content
-	// change (verified: the raw event op is exactly CHMOD on macOS).
+	// Storm: many attribute-only changes on a file. os.Chmod raises NOTE_ATTRIB
+	// on kqueue and IN_ATTRIB on inotify without any content change (verified:
+	// the raw event op is exactly CHMOD on macOS). A skipped event enters
+	// neither the pending set nor the debounce timer, so the batch the real
+	// write below flushes names probe.txt only — a flush the storm produced, or
+	// a window it extended, would have carried chmod-only.txt with it.
 	for i := 0; i < 5; i++ {
 		if err := os.Chmod(chmodFile, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(20 * time.Millisecond)
-	}
-
-	// Past the debounce window: the Chmod storm must have produced no flush.
-	time.Sleep(defaultDebounce + 150*time.Millisecond)
-	if c := called.Load(); c != 0 {
-		t.Errorf("onChange fired %d times for pure-Chmod events, want 0", c)
 	}
 
 	// A real write after the storm still flushes promptly.
 	if err := os.WriteFile(probe, []byte("two"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(defaultDebounce + 150*time.Millisecond)
-	if c := called.Load(); c == 0 {
-		t.Error("onChange never fired for a real Write after Chmod suppression")
+	for _, p := range awaitFlush(t, events, probe) {
+		if strings.HasSuffix(p, "chmod-only.txt") {
+			t.Errorf("onChange received suppressed pure-Chmod path %q", p)
+		}
 	}
 }
 
@@ -86,23 +70,39 @@ func TestWatcher_SkipsPureChmodEvents(t *testing.T) {
 func TestWatcher_ChmodWithWriteStillFires(t *testing.T) {
 	dir := t.TempDir()
 
-	var fired atomic.Int32
-	w, err := NewWatcher(dir, func(_ []string) { fired.Add(1) })
+	events, onChange := newEventChan()
+	w, err := NewWatcherWithDebounce(dir, onChange, 50*time.Millisecond)
 	if err != nil {
-		t.Fatalf("NewWatcher: %v", err)
+		t.Fatalf("NewWatcherWithDebounce: %v", err)
 	}
 	defer func() { _ = w.Close() }()
 
 	// os.WriteFile on an existing file: on kqueue this surfaces as
 	// Write|Chmod (NOTE_WRITE|NOTE_ATTRIB); on inotify as Write. Both must
-	// pass the filter.
-	if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("a"), 0o644); err != nil {
+	// pass the filter, so the batch names the path.
+	file := filepath.Join(dir, "f.txt")
+	if err := os.WriteFile(file, []byte("a"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(defaultDebounce + 150*time.Millisecond)
-	if c := fired.Load(); c == 0 {
-		t.Error("onChange did not fire for a real content write")
-	}
+	awaitFlush(t, events, file)
+}
+
+// watcherTrace protects the snapshot because Close signals but does not join the event loop.
+type watcherTrace struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (w *watcherTrace) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.Write(p)
+}
+
+func (w *watcherTrace) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
 }
 
 // TestWatcher_GitReadDoesNotTriggerOnChange is the end-to-end regression test
@@ -124,24 +124,30 @@ func TestWatcher_GitReadDoesNotTriggerOnChange(t *testing.T) {
 	runGitPlain(t, dir, "add", "a.txt")
 	runGitPlain(t, dir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "init")
 
-	var fired atomic.Int32
 	var firedMu sync.Mutex
 	var firedPaths []string
-	debugLogger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	w, err := NewWatcher(dir, func(paths []string) {
+	var trace watcherTrace
+	debugLogger := slog.New(slog.NewTextHandler(&trace, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	events, send := newEventChan()
+	w, err := NewWatcherWithDebounce(dir, func(paths []string) {
 		firedMu.Lock()
 		firedPaths = append(firedPaths, paths...)
 		firedMu.Unlock()
-		fired.Add(1)
-	}, debugLogger)
+		send(paths)
+	}, 50*time.Millisecond, debugLogger)
 	if err != nil {
-		t.Fatalf("NewWatcher: %v", err)
+		t.Fatalf("NewWatcherWithDebounce: %v", err)
 	}
-	defer func() { _ = w.Close() }()
-
-	// Drain watcher startup + repo creation noise.
-	time.Sleep(defaultDebounce + 200*time.Millisecond)
-	fired.Store(0)
+	t.Cleanup(func() {
+		if err := w.Close(); err != nil {
+			t.Errorf("watcher close: %v", err)
+		}
+		for line := range strings.SplitSeq(trace.String(), "\n") {
+			if line != "" && (t.Failed() || !strings.Contains(line, `level=DEBUG msg="fsnotify event"`)) {
+				t.Log(line)
+			}
+		}
+	})
 
 	// The exact read commands the frontend refresh paths run: git status,
 	// git diff HEAD, git ls-files --others, git diff --numstat HEAD.
@@ -153,22 +159,23 @@ func TestWatcher_GitReadDoesNotTriggerOnChange(t *testing.T) {
 			t.Fatalf("BuildReviewDiff: %v", err)
 		}
 	}
-	time.Sleep(defaultDebounce + 200*time.Millisecond)
 
-	if c := fired.Load(); c != 0 {
-		firedMu.Lock()
-		paths := append([]string(nil), firedPaths...)
-		firedMu.Unlock()
-		t.Errorf("onChange fired %d times for read-only git commands, want 0 (loop regression); paths: %q", c, paths)
-	}
-
-	// Control: a real working-tree edit must still fire.
-	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("changed\n"), 0o644); err != nil {
+	// Read-only git commands must produce no onChange at all. Observed
+	// deterministically through the next real write: anything the reads queued
+	// sits in the same pending set and is flushed with it, so the batch may
+	// name that write and nothing else. A control write proves the watcher is
+	// alive in the same step.
+	control := filepath.Join(dir, "a.txt")
+	if err := os.WriteFile(control, []byte("changed\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(defaultDebounce + 200*time.Millisecond)
-	if c := fired.Load(); c == 0 {
-		t.Error("onChange did not fire for a real working-tree edit")
+	for _, p := range awaitFlush(t, events, control) {
+		if p != control {
+			firedMu.Lock()
+			paths := append([]string(nil), firedPaths...)
+			firedMu.Unlock()
+			t.Errorf("onChange fired for %q after read-only git commands (loop regression); paths: %q", p, paths)
+		}
 	}
 }
 

@@ -23,6 +23,7 @@ import {
   useAutonomyStore,
 } from '@/stores/autonomyStore'
 import type { SecuritySettingsResponse } from '@/types/models'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 /** Minimal GetSecuritySettings response; the hook reads the autonomy posture. */
 function makeSettings(
@@ -63,8 +64,7 @@ function renderHook(): void {
 
 /** Let the fire-and-forget promise chain settle past the store writes. */
 async function flush(): Promise<void> {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0))
+  await withVirtualTimers(() => {
   })
 }
 

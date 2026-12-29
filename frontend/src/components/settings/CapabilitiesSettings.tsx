@@ -8,8 +8,16 @@ import { logger } from '@/lib/logger'
 import { CapabilityCard } from './CapabilityCard'
 import { MCPSettings } from './MCPSettings'
 import { HighlightedText } from './search/HighlightedText'
+import { CAPABILITIES_MCP_PATH_UNIT } from './search/settingsSearchUnits'
 import { useSettingsSearch } from './search/SettingsSearchContext'
 import type { AgentDescriptor, CapabilitiesInfo, CapabilityModes, CapabilitySection, MCPServerMode, SkillDescriptor } from '@/types/models'
+
+// The MCP Servers section is one surface carrying two corpus units: the
+// server management block and the Executable PATH block rendered under its
+// heading. Either match keeps the section mounted — a query that reaches
+// only the PATH unit ("executable", "npx") must not hide the very block it
+// found; inside the section, MCPSettings gates the PATH block on its own unit.
+const MCP_SECTION_UNIT_IDS = ['capabilities:mcp-servers', CAPABILITIES_MCP_PATH_UNIT.id] as const
 
 /**
  * Settings → Capabilities: the per-context activation modes of everything
@@ -151,7 +159,7 @@ export function CapabilitiesSettings() {
         />
       )}
 
-      {matchesUnit('capabilities:mcp-servers') && <MCPSettings />}
+      {MCP_SECTION_UNIT_IDS.some(matchesUnit) && <MCPSettings />}
 
       {matchesUnit('capabilities:skills') && (
         <CapabilitySection

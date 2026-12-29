@@ -154,6 +154,19 @@ type Server struct {
 	wsReserved int
 
 	wsInbound func(c *WSConn, data []byte)
+
+	// wsReleased, when installed through setWSReleased, is called after a
+	// connection leaves the registry and the capacity gate admits another
+	// upgrade — the release is observable without polling. Nil in production.
+	wsReleased func()
+}
+
+// setWSReleased installs the release observer (test seam) under the registry
+// lock so the pump goroutine observes the assignment without a race.
+func (s *Server) setWSReleased(fn func()) {
+	s.wsMu.Lock()
+	s.wsReleased = fn
+	s.wsMu.Unlock()
 }
 
 // New validates the options and builds the server. It does not bind anything

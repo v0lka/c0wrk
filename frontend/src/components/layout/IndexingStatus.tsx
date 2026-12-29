@@ -148,8 +148,6 @@ export function IndexingStatus() {
 function IndexProgressStatus({ status }: { status: VectorIndexStatus }) {
   const phase = status.phase
 
-  if (status.state === 'idle') return null
-
   // The ADR-124 trip's EMPTY phase (a suspension is not a pass report)
   // normalizes to "no phase" here — deriveDotStatus reasons about real pass
   // phases only.
@@ -157,6 +155,30 @@ function IndexProgressStatus({ status }: { status: VectorIndexStatus }) {
   const vectorLabel = dotLabel('vector', derived.vectorDot)
   const lexicalLabel = dotLabel('lexical', derived.lexicalDot)
   const tooltip = `${vectorLabel}\n${lexicalLabel}`
+
+  if (status.state === 'idle') {
+    // The store's pre-RPC default (no focus generation) is "no status yet":
+    // hidden, exactly as before. The BACKEND's idle (ADR-164 follow-up,
+    // on-demand indexing) is a real state — the focused root is routable and
+    // nothing is wrong, its index simply has not been built yet: the first
+    // search builds it, and the deferred focus build fills it in after the
+    // idle pause. Rendered honestly as a muted pill (idle dots, no bar) that
+    // says so — never a fake "preparing" claim, never hidden as if nothing
+    // were focused.
+    if (status.focus_generation === undefined) return null
+    return (
+      <div
+        className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"
+        title={`${tooltip}\nNot built yet — the first search builds it; it is also built automatically after a pause.`}
+      >
+        <div className="flex items-center gap-1">
+          <Dot state="idle" label={vectorLabel} />
+          <Dot state="idle" label={lexicalLabel} />
+        </div>
+        <span>Index idle</span>
+      </div>
+    )
+  }
 
   if (derived.bothReady) {
     return (

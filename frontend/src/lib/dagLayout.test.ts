@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { BROKEN_GAP_PX, computeDAGLayout, drawnDeps, type DAGConnector, type DAGItem, type DAGLayout } from './dagLayout'
+import { BROKEN_GAP_PX, computeDAGLayout, drawnDeps, orderPlanItems, type DAGConnector, type DAGItem, type DAGLayout } from './dagLayout'
 
 describe('computeDAGLayout', () => {
   it('returns empty layout for empty input', () => {
@@ -326,6 +326,37 @@ describe('lane-continuation broken marking (BUG4)', () => {
   })
 })
 
+describe('[issue #338] regression: a dependency path backs its lane continuation', () => {
+  // T1 shape: C (row 2, lane 1) and F (row 5, lane 1) are connected through
+  // the intermediate nodes D and E (C→D→E→F) — none of them sits on lane 1.
+  // The direct-children check missed the path, marked the continuation broken
+  // and gapped it right at the intermediate rows; reachability over the drawn
+  // edges must keep it solid. (The genuinely unrelated B→F and Q→X fixtures
+  // in the BUG4 describe above stay broken — they are the over-fix guards.)
+  const pathItems: DAGItem[] = [
+    { id: 'A', dependsOn: [] },
+    { id: 'B', dependsOn: ['A'] },
+    { id: 'C', dependsOn: ['A'] },
+    { id: 'D', dependsOn: ['B', 'C'] },
+    { id: 'E', dependsOn: ['D'] },
+    { id: 'F', dependsOn: ['D', 'E'] },
+  ]
+
+  it('renders the C→F lane continuation solid when a dependency path connects the occupants', () => {
+    const layout = computeDAGLayout(pathItems)
+    expect(laneOf(layout, 'C')).toBe(1)
+    expect(laneOf(layout, 'F')).toBe(1)
+    const continuation = layout.connectors.find(
+      c => c.type === 'vertical' && c.fromLane === 1 && c.fromRow === 2 && c.toRow === 5,
+    )
+    expect(continuation, 'lane-1 continuation C (r2) → F (r5)').toBeDefined()
+    // A real two-hop path (C→D→E→F) is edge-backed under reachability: the
+    // continuation renders solid — no broken flag, no placed gap.
+    expect(continuation!.broken).toBeUndefined()
+    expect(continuation!.gapPx).toBeUndefined()
+  })
+})
+
 describe('side-aware fork fan', () => {
   it('stacks exitDy +3px per earlier overlapping fork run from the same parent', () => {
     const items: DAGItem[] = [
@@ -437,6 +468,73 @@ describe('input normalization (declaration order & duplicates)', () => {
   })
 })
 
+describe('orderPlanItems (display order)', () => {
+  // The issue #338 topology: group 3 is declared first but depends on the
+  // later-declared groups 1 and 2. The backend wave echo for this plan is
+  // 1=[s31, s11, s21] · 2=[s32, s12, s22] · 3=[s33, s13, s23] — the display
+  // order must match it so every declared edge points down.
+  const forwardPlan: DAGItem[] = [
+    { id: 's31', dependsOn: [] },
+    { id: 's32', dependsOn: ['s31', 's21'] },
+    { id: 's33', dependsOn: ['s31', 's22'] },
+    { id: 's11', dependsOn: [] },
+    { id: 's12', dependsOn: ['s11'] },
+    { id: 's13', dependsOn: ['s12'] },
+    { id: 's21', dependsOn: [] },
+    { id: 's22', dependsOn: ['s21'] },
+    { id: 's23', dependsOn: ['s22'] },
+  ]
+
+  it('mirrors the backend wave echo order on a forward-declared plan', () => {
+    expect(orderPlanItems(forwardPlan).map(item => item.id)).toEqual([
+      's31', 's11', 's21', 's32', 's12', 's22', 's33', 's13', 's23',
+    ])
+  })
+
+  it('is a fixed point on already-ordered input', () => {
+    const ordered = orderPlanItems(forwardPlan)
+    expect(orderPlanItems(ordered)).toEqual(ordered)
+  })
+
+  it('keeps declaration order inside a wave (dependency-free plan)', () => {
+    const items: DAGItem[] = [
+      { id: 'c', dependsOn: [] },
+      { id: 'a', dependsOn: [] },
+      { id: 'b', dependsOn: [] },
+    ]
+    expect(orderPlanItems(items).map(i => i.id)).toEqual(['c', 'a', 'b'])
+  })
+
+  it('ignores undeclared and self references', () => {
+    const items: DAGItem[] = [
+      { id: 'a', dependsOn: ['ghost', 'a'] },
+      { id: 'b', dependsOn: ['a', 'missing'] },
+    ]
+    expect(orderPlanItems(items).map(i => i.id)).toEqual(['a', 'b'])
+  })
+
+  it('emits cycle leftovers in declaration order and terminates', () => {
+    const items: DAGItem[] = [
+      { id: 'root', dependsOn: [] },
+      { id: 'x', dependsOn: ['y'] },
+      { id: 'y', dependsOn: ['x'] },
+    ]
+    expect(orderPlanItems(items).map(i => i.id)).toEqual(['root', 'x', 'y'])
+  })
+
+  it('does not mutate the input and preserves item references', () => {
+    const items: DAGItem[] = [
+      { id: 'b', dependsOn: ['a'] },
+      { id: 'a', dependsOn: [] },
+    ]
+    const snapshot = JSON.stringify(items)
+    const ordered = orderPlanItems(items)
+    expect(JSON.stringify(items)).toBe(snapshot)
+    expect(ordered[0]).toBe(items[1])
+    expect(ordered[1]).toBe(items[0])
+  })
+})
+
 // --- Invariant battery ------------------------------------------------------
 
 const ROW_PX = 24
@@ -520,9 +618,11 @@ function expectCleanLayout(items: DAGItem[], label: string): void {
 }
 
 /**
- * BUG4 invariant: a lane-continuation vertical carries `broken: true` exactly
- * when its two endpoint nodes have no dependency edge between them —
- * edge-backed continuations stay unmarked (solid, unchanged shape).
+ * BUG4 invariant (amended by issue #338): a lane-continuation vertical
+ * carries `broken: true` exactly when its lower endpoint is unreachable from
+ * the upper one over the drawn edges — a dependency path (direct edge or
+ * through intermediate nodes) keeps the continuation unmarked (solid,
+ * unchanged shape).
  *
  * Gap-visibility invariant (PR review): a broken continuation's visible gap
  * (`gapPx`, ± BROKEN_GAP_PX/2) must sit in a stretch of its lane no other
@@ -571,6 +671,25 @@ function continuationDefects(items: DAGItem[], layout: DAGLayout): string[] {
       children.set(dep, list)
     }
   }
+  // Path reachability over the drawn edges — the same semantics as the
+  // layout's pass-3 guard (issue #338): a direct edge OR a path through
+  // intermediate nodes backs a solid continuation. Checked in both
+  // directions so hand-written layouts are covered too; production edges all
+  // point down, so only the downward direction can ever fire.
+  const reaches = (start: string, target: string): boolean => {
+    const visited = new Set<string>([start])
+    const stack = [start]
+    while (stack.length > 0) {
+      const current = stack.pop()!
+      for (const child of children.get(current) ?? []) {
+        if (child === target) return true
+        if (visited.has(child)) continue
+        visited.add(child)
+        stack.push(child)
+      }
+    }
+    return false
+  }
   const defects: string[] = []
   for (const c of layout.connectors) {
     if (c.type !== 'vertical' || c.fromLane !== c.toLane) continue
@@ -578,14 +697,12 @@ function continuationDefects(items: DAGItem[], layout: DAGLayout): string[] {
     const to = Math.max(c.fromRow, c.toRow)
     const upper = items[from]!.id
     const lower = items[to]!.id
-    const edgeBacked =
-      (children.get(upper)?.includes(lower) ?? false) ||
-      (children.get(lower)?.includes(upper) ?? false)
-    if (!edgeBacked && c.broken !== true) {
+    const pathBacked = reaches(upper, lower) || reaches(lower, upper)
+    if (!pathBacked && c.broken !== true) {
       defects.push(`solid continuation between unrelated nodes ${upper} (r${from}) and ${lower} (r${to}) on lane ${c.fromLane}`)
     }
-    if (edgeBacked && c.broken === true) {
-      defects.push(`edge-backed continuation ${upper}->${lower} wrongly marked broken`)
+    if (pathBacked && c.broken === true) {
+      defects.push(`path-backed continuation ${upper}->${lower} wrongly marked broken`)
     }
     if (c.broken !== true) continue
     const y1 = ROW_Y_PX(from)
@@ -694,6 +811,54 @@ function sweepShuffledDefects(seed: number): string[] {
   return defects
 }
 
+/**
+ * Scheduler-agreement invariant (issue #338): after `orderPlanItems` the
+ * layout draws EVERY declared resolvable depends_on edge — one connector per
+ * edge from the dependency's (lane, row) to the dependent's. Undeclared ids
+ * are skipped (they are not graph edges).
+ */
+function missingDeclaredEdges(items: DAGItem[], layout: DAGLayout): string[] {
+  const laneOfId = new Map<string, number>()
+  layout.nodes.forEach(node => laneOfId.set(node.id, node.lane))
+  const has = new Set(
+    layout.connectors.map(c => `${c.fromLane}@${c.fromRow}->${c.toLane}@${c.toRow}`),
+  )
+  const missing: string[] = []
+  for (let row = 0; row < items.length; row++) {
+    for (const dep of new Set(items[row]!.dependsOn)) {
+      const depRow = rowIndexOf(items, dep)
+      if (depRow === undefined) continue
+      const key = `${laneOfId.get(dep)}@${depRow}->${laneOfId.get(items[row]!.id)}@${row}`
+      if (!has.has(key)) missing.push(`${dep}->${items[row]!.id}`)
+    }
+  }
+  return missing
+}
+
+function rowIndexOf(items: DAGItem[], id: string): number | undefined {
+  for (let i = 0; i < items.length; i++) {
+    if (items[i]!.id === id) return i
+  }
+  return undefined
+}
+
+/** The ordered corpus: a topological DAG re-rowed by orderPlanItems — the
+ *  exact input shape the panel feeds the layout since issue #338. */
+function sweepOrderedDefects(seed: number): string[] {
+  const gen = mulberry32(seed + 0x01234567)
+  const defects: string[] = []
+  for (let g = 0; g < GRAPHS_PER_SEED; g++) {
+    const n = 5 + Math.floor(gen() * 36)
+    const items = orderPlanItems(randomDag(gen, n))
+    const layout = computeDAGLayout(items)
+    const ctx = `ordered seed 0x${seed.toString(16)} graph #${g} (n=${items.length})`
+    defects.push(...missingDeclaredEdges(items, layout).map(d => `${ctx}: missing declared edge ${d}`))
+    defects.push(...findDefects(layout).map(d => `${ctx}: ${d}`))
+    defects.push(...continuationDefects(items, layout).map(d => `${ctx}: ${d}`))
+  }
+  return defects
+}
+
 describe('layout invariant battery', () => {
   // T1: diamond with freed-lane reuse — C's lane 1 is freed when D parks on
   // B's lane 0, and F reuses it for D's fork.
@@ -708,12 +873,14 @@ describe('layout invariant battery', () => {
     ]
     const layout = computeDAGLayout(items)
     expect(laneOf(layout, 'F')).toBe(1)
-    // C (row 2) and F (row 5) share lane 1 with no dependency edge between
-    // them — the lane continuation must be marked broken (BUG4). gapPx 85.5 =
-    // the midpoint of the bare stretch (77..94) between the merge corner C→D
-    // and the corner of the fork drop F←D (entryDy 0, exitDy 3).
+    // C (row 2, lane 1) and F (row 5, lane 1) are connected through the
+    // intermediate nodes D and E (C→D→E→F): the lane continuation is
+    // path-backed and renders solid. The old direct-edge rule used to mark
+    // it broken with a gap at px 85.5 — issue #338 replaced the rule with
+    // reachability over the drawn edges (the genuinely unrelated B→F and
+    // Q→X fixtures in the BUG4 describe stay broken).
     const continuation = layout.connectors.find(c => c.type === 'vertical' && c.fromLane === 1)
-    expect(continuation).toEqual({ fromLane: 1, toLane: 1, fromRow: 2, toRow: 5, type: 'vertical', broken: true, gapPx: 85.5 })
+    expect(continuation).toEqual({ fromLane: 1, toLane: 1, fromRow: 2, toRow: 5, type: 'vertical' })
     expectCleanLayout(items, 'T1')
   })
 
@@ -814,16 +981,27 @@ describe('layout invariant battery', () => {
     expect(vDefects.some(d => d.startsWith('V overlap'))).toBe(true)
     expect(vDefects.some(d => d.includes('pierced'))).toBe(false)
 
-    // false continuation: a solid vertical whose endpoint nodes share no edge
+    // false continuation: a solid vertical whose endpoint occupants share no
+    // dependency path — B reaches only C, F is unreachable from B. Stripping
+    // the broken flag from the layout's own B→F reuse continuation (rows
+    // 1→5 on lane 1) must be flagged as a solid unrelated continuation.
     const fcItems: DAGItem[] = [
       { id: 'A', dependsOn: [] },
-      { id: 'B', dependsOn: ['A'] },
-      { id: 'C', dependsOn: ['B'] },
+      { id: 'B', dependsOn: [] },
+      { id: 'C', dependsOn: ['A', 'B'] },
+      { id: 'D', dependsOn: ['A'] },
+      { id: 'E', dependsOn: ['D'] },
+      { id: 'F', dependsOn: ['D', 'E'] },
     ]
     const fcLayout = computeDAGLayout(fcItems)
-    fcLayout.connectors.push({ fromLane: 0, toLane: 0, fromRow: 0, toRow: 2, type: 'vertical' })
+    const bfContinuation = fcLayout.connectors.find(
+      c => c.type === 'vertical' && c.fromLane === 1 && c.fromRow === 1 && c.toRow === 5,
+    )
+    expect(bfContinuation, 'B→F reuse continuation').toBeDefined()
+    expect(bfContinuation!.broken, 'B→F starts broken').toBe(true)
+    bfContinuation!.broken = undefined
     expect(
-      continuationDefects(fcItems, fcLayout).some(d => d.includes('solid continuation between unrelated nodes A')),
+      continuationDefects(fcItems, fcLayout).some(d => d.includes('solid continuation between unrelated nodes B')),
     ).toBe(true)
 
     // ...and its dual: marking an edge-backed vertical broken is a defect too
@@ -876,7 +1054,7 @@ describe('layout invariant battery', () => {
   for (const seed of SWEEP_SEEDS) {
     it(
       `seeded random sweep (seed 0x${seed.toString(16)}): zero pierced nodes, zero H overlaps, `
-        + 'V overlaps only at shared endpoint nodes, zero solid continuations without an edge',
+        + 'V overlaps only at shared endpoint nodes, zero solid continuations without a dependency path',
       () => {
         expect(sweepDefects(seed)).toEqual([])
       },
@@ -889,6 +1067,16 @@ describe('layout invariant battery', () => {
         + 'hold after normalization drops the forward references',
       () => {
         expect(sweepShuffledDefects(seed)).toEqual([])
+      },
+    )
+  }
+
+  for (const seed of SWEEP_SEEDS) {
+    it(
+      `ordered corpus sweep (seed 0x${seed.toString(16)}): after orderPlanItems every declared `
+        + 'edge is drawn and every invariant holds — the graph agrees with the scheduler',
+      () => {
+        expect(sweepOrderedDefects(seed)).toEqual([])
       },
     )
   }

@@ -112,6 +112,32 @@ $CacheLibPath  = Join-Path $CacheDirR $LibOut
 # library in place forever.
 $VersionStamp = Join-Path $OutputDirR ".onnxruntime-version"
 
+# Reset a DirectML-flavored tree back to CPU. This is the CPU-side twin of the
+# DML script's deliberate CPU-stamp overwrite (see its stamp-policy comment):
+# fetch-onnx-directml REPLACES the CPU onnxruntime.dll and rewrites this
+# script's stamp with a "-directml" suffixed value, so the stamp mismatch below
+# deliberately reinstalls the CPU flavor — and that CPU install must own the
+# whole output directory. The leftover flavor-only libraries and the DML stamp
+# would otherwise keep fetch-onnx-directml's "already installed" short-circuit
+# silent (the documented remedy — rerun it after every build — would do
+# nothing), and the updater's marker-based flavor detection (core/updater/
+# flavor.go probes DirectML.dll) would misclassify a CPU-flavored tree as
+# directml. The DML download cache (.cache/onnx-directml) is deliberately kept:
+# it is not an install marker, and the next fetch-onnx-directml should stay
+# cheap. Runs before the short-circuit too, so every exit path of this script
+# leaves a pure CPU tree.
+$DirectMLStampPath = Join-Path $OutputDirR ".onnxruntime-directml-version"
+$DirectMLLeftovers = @()
+foreach ($name in @("DirectML.dll", "dxcompiler.dll", "dxil.dll", ".onnxruntime-directml-version")) {
+    if (Test-Path (Join-Path $OutputDirR $name)) { $DirectMLLeftovers += $name }
+}
+if ($DirectMLLeftovers.Count -gt 0) {
+    Write-Host "NOTE: removing leftover DirectML flavor files ($($DirectMLLeftovers -join ', ')) - deliberately resetting the tree to the CPU flavor"
+    foreach ($name in $DirectMLLeftovers) {
+        Remove-Item -Force -Path (Join-Path $OutputDirR $name)
+    }
+}
+
 # 1. Already installed in the output directory, for THIS version?
 if ((Test-Path $OutputLibPath) -and (Test-Path $VersionStamp) -and ((Get-Content -Path $VersionStamp -Raw).Trim() -eq $Version)) {
     Write-Host "ONNX Runtime $Version already installed at $OutputLibPath"

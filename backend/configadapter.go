@@ -92,8 +92,7 @@ func activeModelProfile(persist config.ModelProfilesPersistConfig, catalog []con
 // section when experimental.enabled is on, and nil otherwise. The adapter is
 // the single conversion point, so gating here covers every pin consumer at
 // once: session builds and per-config router rebuilds resolve no overrides
-// (each one-shot call falls back to the session default), and the embedded
-// readiness gates' ServiceModelPin advisory resolves nothing either. The
+// (each one-shot call falls back to the session default). The
 // section itself stays persisted untouched, so flipping the switch back
 // restores the pins on the next config rebuild (UpdateLLMConfig and the
 // experimental toggle both rebuild the session router). See ADR-131.
@@ -147,21 +146,28 @@ func ToBuilderConfig(cfg *config.Config, modelProfilesCatalog []config.ModelProf
 			OutputTokenReserve: p.OutputTokenReserve,
 			TimeoutClass:       p.TimeoutClass,
 		}
-		// ChatGPT subscription auth (llm.chatgpt.auth.mode: "oauth"): mark the
-		// entry SubscriptionAuth and pin its BaseURL to the Codex backend —
-		// subscription credentials are accepted only there. The static
-		// api_key still travels but is overridden on the wire; a signed-out
-		// user gets an actionable error, never a silent key fallback. See
-		// specs/domains/llm-providers.md (ChatGPT Subscription Auth).
-		if p.Name == "chatgpt" && cfg.LLM.ChatGPT.Auth.Mode == config.ChatGPTAuthModeOAuth {
+		// ChatGPT subscription auth (llm.chatgpt.<instance>.auth.mode:
+		// "oauth"): mark the entry SubscriptionAuth and pin its BaseURL to
+		// the Codex backend — subscription credentials are accepted only
+		// there. The static api_key still travels but is overridden on the
+		// wire; a signed-out user gets an actionable error, never a silent
+		// key fallback. Every oauth-mode instance is marked independently,
+		// so several subscriptions of the same type coexist side by side.
+		// See specs/domains/llm-providers.md (ChatGPT Subscription Auth).
+		if inst, ok := cfg.LLM.ChatGPT[p.Name]; ok && inst.Auth.Mode == config.ChatGPTAuthModeOAuth {
 			bpc.SubscriptionAuth = true
 			bpc.BaseURL = providerauth.ChatGPT().APIBaseURL
 		}
-		_, openAIKimi := cfg.LLM.OpenAICompatible["kimi"]
-		_, anthropicKimi := cfg.LLM.AnthropicCompatible["kimi"]
-		if p.Name == "kimi" && cfg.LLM.Kimi.Auth.Mode == config.KimiAuthModeOAuth && !openAIKimi && !anthropicKimi {
+		// Kimi subscription auth (llm.kimi.<instance>.auth.mode: "oauth"):
+		// the same per-instance marking; the endpoint pins to the
+		// instance's region. The typed instance always owns its name —
+		// same-named compatible entries are shadowed out of the
+		// enumeration — so no legacy-collision check remains. An
+		// api_key-mode instance keeps the enumeration's KimiAPIKeyBaseURL
+		// pin and gets no marker.
+		if inst, ok := cfg.LLM.Kimi[p.Name]; ok && inst.Auth.Mode == config.KimiAuthModeOAuth {
 			bpc.SubscriptionAuth = true
-			bpc.BaseURL = providerauth.KimiForRegion(cfg.LLM.Kimi.Auth.Region).APIBaseURL
+			bpc.BaseURL = providerauth.KimiForRegion(inst.Auth.Region).APIBaseURL
 		}
 		providerConfigs[p.Name] = bpc
 	}
@@ -345,6 +351,12 @@ func ToBuilderConfig(cfg *config.Config, modelProfilesCatalog []config.ModelProf
 		},
 		MCP: core.BuilderMCPConfig{
 			Servers: mcpServers,
+			// mcp.path_extensions: a leading `~` resolves here (the natural
+			// spelling for an nvm/asdf-managed runtime); `${VAR}` references
+			// are left intact for fl1nt, which expands Env values at dial
+			// time. An empty list maps to nil so core's zero-regression path
+			// (no extensions → every server's Env untouched) is preserved.
+			PathExtensions: resolveMCPPathExtensions(cfg.MCP.PathExtensions),
 			MRTR: core.BuilderMRTRConfig{
 				// The master switch resolves the nil-as-true default here
 				// (the builder layer sees a plain bool); max_round_trips
@@ -490,6 +502,14 @@ func ToBuilderConfig(cfg *config.Config, modelProfilesCatalog []config.ModelProf
 	}
 }
 
+// toBuilderConfigLocked converts the live config for a FrontendAPI path.
+// Callers MUST hold configMu (Lock or RLock); use this instead of calling
+// ToBuilderConfig directly on a FrontendAPI path so the conversion always
+// reads the config under the lock with the fresh model-profile catalog.
+func (f *FrontendAPI) toBuilderConfigLocked() *core.BuilderConfig {
+	return ToBuilderConfig(f.config, f.modelProfilesCatalog())
+}
+
 // capabilityModesToCore converts a config-layer per-capability mode map into
 // the core-layer mirror, value-for-value (core never imports backend/config).
 func capabilityModesToCore(entries map[string]config.CapabilityModes) map[string]core.CapabilityModes {
@@ -547,6 +567,30 @@ func agentsMDSearchPaths() []string {
 		filepath.Join(homeDir, ".agents", "AGENTS.md"),
 		filepath.Join(homeDir, config.DefaultAgentDir, ".agents", "AGENTS.md"),
 	}
+}
+
+// resolveMCPPathExtensions maps mcp.path_extensions onto the builder list
+// with a leading `~` expanded to the user's home directory — the natural
+// spelling for a version-manager-managed runtime (`~/.nvm/versions/node/v20/bin`).
+// `${VAR}` references are deliberately left for fl1nt, which expands every
+// Env value at dial time, so a variable that changes after the config was
+// built still resolves correctly. An unresolvable home leaves a tilde entry
+// intact (that directory then simply does not exist on PATH — never a launch
+// failure). Empty maps to nil, and the result is always a fresh slice so the
+// builder never aliases the config's list.
+func resolveMCPPathExtensions(entries []string) []string {
+	if len(entries) == 0 {
+		return nil
+	}
+	home := ""
+	if h, err := os.UserHomeDir(); err == nil {
+		home = h
+	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, expandTilde(e, home))
+	}
+	return out
 }
 
 // convertShellExecConfig maps the validated config `shell_exec` section onto

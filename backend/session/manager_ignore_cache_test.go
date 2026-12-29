@@ -1,234 +1,230 @@
 package session
 
 import (
-	"context"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/v0lka/fl1nt/ignore"
 )
 
-// storeFakeResolver puts a finished entry with a non-nil resolver into the
-// cache under root, simulating a completed build. The invalidation logic
-// never inspects the resolver value — only the key (resolved root) — so a
-// bare &ignore.Resolver{} is sufficient.
-func storeFakeResolver(m *Manager, root string) {
-	storeFakeEntry(m, root, &ignore.Resolver{})
-}
+// InvalidateIgnoreDir forwards watcher-reported ignore-file changes to the
+// manager's cached lazy resolvers (specs/decisions/162): no eviction, no
+// rebuild — the containing resolver drops the changed directory's cached
+// rule entry and reloads it on the next query. These tests run inside a
+// synctest bubble, whose fake clock is the resolver's own time source: it
+// advances only where a test says so, so "still stale" and "revalidated by
+// the TTL" are both deterministic without a wall-clock sleep.
 
-// storeFakeEntry puts a finished entry holding r into the cache under root.
-func storeFakeEntry(m *Manager, root string, r *ignore.Resolver) {
-	e := &ignoreResolverEntry{done: make(chan struct{}), r: r}
-	close(e.done)
-	m.ignoreCache.Store(root, e)
-}
-
-func TestInvalidateIgnoreCache_GitignoreAtRootEvicts(t *testing.T) {
-	m, _, _ := testManager(t)
-	root := runtimeTempDir(t)
-	storeFakeResolver(m, root)
-
-	m.InvalidateIgnoreCache([]string{filepath.Join(root, ".gitignore")})
-
-	if _, ok := m.ignoreCache.Load(root); ok {
-		t.Fatal("expected cached resolver for root to be evicted after .gitignore change")
+func writeIgnoreFile(t *testing.T, dir, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", name, err)
 	}
 }
 
-func TestInvalidateIgnoreCache_NestedGitignoreEvicts(t *testing.T) {
-	m, _, _ := testManager(t)
-	root := runtimeTempDir(t)
-	storeFakeResolver(m, root)
-
-	// ignore.NewResolver walks the entire tree collecting every .gitignore,
-	// so a nested occurrence must invalidate the root just like a root-level one.
-	m.InvalidateIgnoreCache([]string{filepath.Join(root, "pkg", "sub", ".gitignore")})
-
-	if _, ok := m.ignoreCache.Load(root); ok {
-		t.Fatal("expected cached resolver evicted after nested .gitignore change")
+func touchFile(t *testing.T, dir, name string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+		t.Fatalf("touch %s: %v", name, err)
 	}
 }
 
-func TestInvalidateIgnoreCache_AIIgnoreEvicts(t *testing.T) {
-	m, _, _ := testManager(t)
-	root := runtimeTempDir(t)
-	storeFakeResolver(m, root)
-
-	m.InvalidateIgnoreCache([]string{filepath.Join(root, ".aiignore")})
-
-	if _, ok := m.ignoreCache.Load(root); ok {
-		t.Fatal("expected cached resolver evicted after .aiignore change")
+func assertAIIgnored(t *testing.T, r *ignore.Resolver, path string, want bool) {
+	t.Helper()
+	if got := r.IgnoredByAIIgnore(path, false); got != want {
+		t.Errorf("IgnoredByAIIgnore(%q) = %v, want %v", path, got, want)
 	}
 }
 
-func TestInvalidateIgnoreCache_NonIgnoreFileKeepsCache(t *testing.T) {
-	m, _, _ := testManager(t)
-	root := runtimeTempDir(t)
-	storeFakeResolver(m, root)
+// TestInvalidateIgnoreDir_RootIgnoreEditVisibleImmediately: an .aiignore edit
+// followed by the watcher forwarding makes the very next query reflect the
+// edit — while an unforwarded edit is still served stale, because the
+// bubble's clock has not moved past the resolver's TTL.
+func TestInvalidateIgnoreDir_RootIgnoreEditVisibleImmediately(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newQuietManager()
+		defer m.Shutdown()
+		root := t.TempDir()
+		writeIgnoreFile(t, root, ".aiignore", "secret.txt\n")
+		touchFile(t, root, "secret.txt")
+		touchFile(t, root, "normal.txt")
 
-	m.InvalidateIgnoreCache([]string{filepath.Join(root, "main.go"), filepath.Join(root, "README.md")})
-
-	if _, ok := m.ignoreCache.Load(root); !ok {
-		t.Fatal("cached resolver must survive non-ignore-file changes")
-	}
-}
-
-func TestInvalidateIgnoreCache_OnlyAffectedRootEvicted(t *testing.T) {
-	m, _, _ := testManager(t)
-	rootA := runtimeTempDir(t)
-	rootB := runtimeTempDir(t)
-	storeFakeResolver(m, rootA)
-	storeFakeResolver(m, rootB)
-
-	m.InvalidateIgnoreCache([]string{filepath.Join(rootA, ".gitignore")})
-
-	if _, ok := m.ignoreCache.Load(rootA); ok {
-		t.Fatal("affected root A must be evicted")
-	}
-	if _, ok := m.ignoreCache.Load(rootB); !ok {
-		t.Fatal("unaffected root B must be retained")
-	}
-}
-
-func TestInvalidateIgnoreCache_EmptyNoop(t *testing.T) {
-	m, _, _ := testManager(t)
-	root := runtimeTempDir(t)
-	storeFakeResolver(m, root)
-
-	// Must not panic and must not evict when no ignore files are involved.
-	m.InvalidateIgnoreCache(nil)
-	m.InvalidateIgnoreCache([]string{})
-
-	if _, ok := m.ignoreCache.Load(root); !ok {
-		t.Fatal("cached resolver must survive empty change list")
-	}
-}
-
-func TestInvalidateIgnoreCache_MixedBatchEvictsOnlyIgnoreFiles(t *testing.T) {
-	m, _, _ := testManager(t)
-	root := runtimeTempDir(t)
-	storeFakeResolver(m, root)
-
-	// A debounced watcher batch mixing regular files and an ignore file.
-	m.InvalidateIgnoreCache([]string{
-		filepath.Join(root, "src", "app.go"),
-		filepath.Join(root, ".gitignore"),
-		filepath.Join(root, "docs", "guide.md"),
-	})
-
-	if _, ok := m.ignoreCache.Load(root); ok {
-		t.Fatal("expected eviction because the batch contained a .gitignore change")
-	}
-}
-
-// waitBackgroundSettled reports whether every manager-tracked background
-// goroutine finished within timeout.
-func waitBackgroundSettled(m *Manager, timeout time.Duration) bool {
-	return m.bg.closeAndWait(timeout)
-}
-
-func TestStartIgnoreBuild_CachesWorkingResolver(t *testing.T) {
-	m, _, _ := testManager(t)
-	root := testWorkspacePath(t)
-	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("*.log\n"), 0o644); err != nil {
-		t.Fatalf("write .gitignore: %v", err)
-	}
-
-	m.startIgnoreBuild(root)
-
-	if !waitBackgroundSettled(m, 5*time.Second) {
-		t.Fatal("background ignore resolver build did not finish in time")
-	}
-	v, ok := m.ignoreCache.Load(root)
-	if !ok {
-		t.Fatal("expected resolver cached after the background build")
-	}
-	entry, ok := v.(*ignoreResolverEntry)
-	if !ok || entry.r == nil {
-		t.Fatalf("cache must hold a finished *ignoreResolverEntry, got %T", v)
-	}
-	// The build must have completed the in-flight entry with a working
-	// resolver: a path matching the rule is reported ignored.
-	if !entry.r.Ignored(filepath.Join(root, "x.log"), false) {
-		t.Fatal("cached resolver does not honour the root's .gitignore rules")
-	}
-}
-
-func TestStartIgnoreBuild_ShutdownCancelAbortsBuildAndCleansSentinel(t *testing.T) {
-	m, _, _ := testManager(t)
-	root := testWorkspacePath(t)
-	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("*.log\n"), 0o644); err != nil {
-		t.Fatalf("write .gitignore: %v", err)
-	}
-
-	// Simulate Shutdown having already run its first step (shutdownCancel):
-	// the walk derives from the manager's shutdown context, so it must abort
-	// at its first entry and let the tracker drain immediately. Regression
-	// guard for the frozen-quit bug: on a huge work-directory root (a Go
-	// module cache — hundreds of thousands of entries, minutes to walk) the
-	// un-cancellable walk made stopBackground burn the whole stopTimeout on
-	// the main thread every time the app quit mid-walk.
-	m.shutdownCancel()
-	m.startIgnoreBuild(root)
-
-	if !waitBackgroundSettled(m, 2*time.Second) {
-		t.Fatal("aborted ignore build must let the background tracker drain immediately")
-	}
-	if _, ok := m.ignoreCache.Load(root); ok {
-		t.Fatal("aborted build must remove its sentinel so a later call can retry")
-	}
-}
-
-// TestStartIgnoreBuild_MidWalkShutdownJoinIsPrompt pins the frozen-quit fix
-// deterministically: while the ignore walk is IN FLIGHT, Shutdown cancels the
-// manager's context and the background tracker must drain promptly — the walk
-// derives from shutdownCtx, so cancel-then-join must never burn the whole
-// stopTimeout on the quiescing main thread (the multi-second quit freeze
-// reported on a huge work-directory root).
-//
-// A real walk is timing-dependent — it may finish before the cancel lands or
-// not have started yet — so the test substitutes the resolver builder with an
-// entered/blocked/release barrier (m.ignoreResolverBuild): the goroutine
-// signals it is live, blocks until the manager's shutdown context is
-// cancelled, then returns that context's error. This exercises the exact
-// cancellation contract (the build receives the manager's shutdown context and
-// the join drains on cancel) with no wall-clock sleep.
-func TestStartIgnoreBuild_MidWalkShutdownJoinIsPrompt(t *testing.T) {
-	m, _, _ := testManager(t)
-	root := runtimeTempDir(t)
-
-	entered := make(chan struct{})
-	m.ignoreResolverBuild = func(ctx context.Context, gotRoot string) (*ignore.Resolver, error) {
-		if gotRoot != root {
-			t.Errorf("resolver build root = %q, want %q", gotRoot, root)
+		r, err := m.IgnoreResolver(root)
+		if err != nil {
+			t.Fatalf("IgnoreResolver: %v", err)
 		}
-		close(entered)
-		// Stay in flight until shutdown cancels the manager's context — the
-		// mid-walk state whose join must be prompt.
-		<-ctx.Done()
-		return nil, ctx.Err()
+		secret := filepath.Join(root, "secret.txt")
+		normal := filepath.Join(root, "normal.txt")
+		assertAIIgnored(t, r, secret, true) // caches the root's rules at the fake t0
+		assertAIIgnored(t, r, normal, false)
+
+		writeIgnoreFile(t, root, ".aiignore", "normal.txt\n")
+		assertAIIgnored(t, r, secret, true) // stale: TTL not expired, nothing forwarded
+		assertAIIgnored(t, r, normal, false)
+
+		m.InvalidateIgnoreDir([]string{filepath.Join(root, ".aiignore")})
+
+		assertAIIgnored(t, r, secret, false)
+		assertAIIgnored(t, r, normal, true)
+	})
+}
+
+// TestInvalidateIgnoreDir_TTLRevalidatesAnUnforwardedEdit pins the safety
+// net that replaced the watcher-re-scope eviction: an edit no watcher
+// reported (another project was active) becomes visible on the first query
+// after the resolver's TTL, with no forwarding at all. The sleep advances the
+// bubble's fake clock — no wall-clock wait.
+func TestInvalidateIgnoreDir_TTLRevalidatesAnUnforwardedEdit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newQuietManager()
+		defer m.Shutdown()
+		root := t.TempDir()
+		writeIgnoreFile(t, root, ".aiignore", "secret.txt\n")
+		touchFile(t, root, "secret.txt")
+		touchFile(t, root, "brand-new-target.txt")
+
+		r, err := m.IgnoreResolver(root)
+		if err != nil {
+			t.Fatalf("IgnoreResolver: %v", err)
+		}
+		secret := filepath.Join(root, "secret.txt")
+		assertAIIgnored(t, r, secret, true)
+
+		writeIgnoreFile(t, root, ".aiignore", "brand-new-target.txt\n")
+		assertAIIgnored(t, r, secret, true) // stale inside the TTL
+
+		time.Sleep(2 * time.Second) // virtual: past the resolver's 1 s TTL
+
+		assertAIIgnored(t, r, secret, false)
+		assertAIIgnored(t, r, filepath.Join(root, "brand-new-target.txt"), true)
+	})
+}
+
+// TestInvalidateIgnoreDir_NestedIgnoreFileInvalidatesItsDirectory: a nested
+// ignore file is forwarded as its DIRECTORY, so that directory's entry is
+// dropped while the root's entry (and its rules) stays in place.
+func TestInvalidateIgnoreDir_NestedIgnoreFileInvalidatesItsDirectory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newQuietManager()
+		defer m.Shutdown()
+		root := t.TempDir()
+		pkg := filepath.Join(root, "pkg")
+		if err := os.Mkdir(pkg, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeIgnoreFile(t, root, ".aiignore", "root-only.txt\n")
+		writeIgnoreFile(t, pkg, ".aiignore", "nested.txt\n")
+		for _, p := range []string{"root-only.txt", filepath.Join("pkg", "nested.txt"), filepath.Join("pkg", "other.txt")} {
+			touchFile(t, root, p)
+		}
+
+		r, err := m.IgnoreResolver(root)
+		if err != nil {
+			t.Fatalf("IgnoreResolver: %v", err)
+		}
+		nested := filepath.Join(pkg, "nested.txt")
+		other := filepath.Join(pkg, "other.txt")
+		assertAIIgnored(t, r, nested, true)
+		assertAIIgnored(t, r, other, false)
+
+		writeIgnoreFile(t, pkg, ".aiignore", "other.txt\n")
+		m.InvalidateIgnoreDir([]string{filepath.Join(pkg, ".aiignore")})
+
+		assertAIIgnored(t, r, nested, false)
+		assertAIIgnored(t, r, other, true)
+		// The root's own rules are untouched by the nested forwarding.
+		assertAIIgnored(t, r, filepath.Join(root, "root-only.txt"), true)
+	})
+}
+
+// TestInvalidateIgnoreDir_ForwardsOnlyToContainingRoots: the changed file's
+// directory is matched against every cached root; only the containing root's
+// resolver is forwarded, and the other root keeps serving its cached entry.
+func TestInvalidateIgnoreDir_ForwardsOnlyToContainingRoots(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newQuietManager()
+		defer m.Shutdown()
+		rootA := t.TempDir()
+		rootB := t.TempDir()
+		for _, root := range []string{rootA, rootB} {
+			writeIgnoreFile(t, root, ".aiignore", "secret.txt\n")
+			touchFile(t, root, "secret.txt")
+		}
+		rA, err := m.IgnoreResolver(rootA)
+		if err != nil {
+			t.Fatalf("IgnoreResolver(A): %v", err)
+		}
+		rB, err := m.IgnoreResolver(rootB)
+		if err != nil {
+			t.Fatalf("IgnoreResolver(B): %v", err)
+		}
+		secretA := filepath.Join(rootA, "secret.txt")
+		secretB := filepath.Join(rootB, "secret.txt")
+		assertAIIgnored(t, rA, secretA, true)
+		assertAIIgnored(t, rB, secretB, true)
+
+		writeIgnoreFile(t, rootA, ".aiignore", "other.txt\n")
+		writeIgnoreFile(t, rootB, ".aiignore", "other.txt\n")
+
+		m.InvalidateIgnoreDir([]string{filepath.Join(rootA, ".aiignore")})
+		assertAIIgnored(t, rA, secretA, false)
+		assertAIIgnored(t, rB, secretB, true) // B was not forwarded: still stale
+
+		m.InvalidateIgnoreDir([]string{filepath.Join(rootB, ".aiignore")})
+		assertAIIgnored(t, rB, secretB, false)
+	})
+}
+
+// TestInvalidateIgnoreDir_IgnoresNonIgnoreFilesAndEmptyInput: only
+// .gitignore/.aiignore/.ignore changes are forwarded; empty batches and
+// batches of regular files leave the cached entries (and their verdicts)
+// untouched.
+func TestInvalidateIgnoreDir_IgnoresNonIgnoreFilesAndEmptyInput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newQuietManager()
+		defer m.Shutdown()
+		root := t.TempDir()
+		writeIgnoreFile(t, root, ".aiignore", "secret.txt\n")
+		touchFile(t, root, "secret.txt")
+		touchFile(t, root, "main.go")
+
+		r, err := m.IgnoreResolver(root)
+		if err != nil {
+			t.Fatalf("IgnoreResolver: %v", err)
+		}
+		secret := filepath.Join(root, "secret.txt")
+		assertAIIgnored(t, r, secret, true)
+
+		writeIgnoreFile(t, root, ".aiignore", "other.txt\n")
+		m.InvalidateIgnoreDir(nil)
+		m.InvalidateIgnoreDir([]string{})
+		m.InvalidateIgnoreDir([]string{filepath.Join(root, "main.go"), filepath.Join(root, "README.md")})
+		assertAIIgnored(t, r, secret, true) // nothing above was an ignore-file change
+
+		m.InvalidateIgnoreDir([]string{filepath.Join(root, "src", "app.go"), filepath.Join(root, ".aiignore")})
+		assertAIIgnored(t, r, secret, false) // the mixed batch carried the .aiignore
+	})
+}
+
+// TestInvalidateIgnoreDir_NeverConstructsAResolver: forwarding touches only
+// resolvers that already exist — nothing is evicted, warmed or rebuilt, so a
+// change under a root no task has used yet constructs nothing.
+func TestInvalidateIgnoreDir_NeverConstructsAResolver(t *testing.T) {
+	m, _, _ := newIgnoreTestManager(t)
+	root := testWorkspacePath(t)
+	var builds atomic.Int32
+	m.ignoreResolverBuild = func(gotRoot string) (*ignore.Resolver, error) {
+		builds.Add(1)
+		return ignore.NewResolver(gotRoot)
 	}
 
-	m.startIgnoreBuild(root)
-	select {
-	case <-entered:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the ignore build never entered the walk")
-	}
+	m.InvalidateIgnoreDir([]string{filepath.Join(root, ".aiignore")})
 
-	start := time.Now()
-	// Cancel exactly as Shutdown's first step (shutdownCancel) does.
-	m.shutdownCancel()
-	if !waitBackgroundSettled(m, 2*time.Second) {
-		t.Fatal("mid-walk cancellation must let the background tracker drain promptly")
-	}
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Fatalf("tracker drained in %v after mid-walk cancel; want ~instantaneous", elapsed)
-	}
-	// The aborted build must remove its sentinel so a later call can retry.
-	if _, ok := m.ignoreCache.Load(root); ok {
-		t.Fatal("aborted build must remove its sentinel so a later call can retry")
+	if got := builds.Load(); got != 0 {
+		t.Fatalf("builds = %d, want 0 (forwarding must not construct resolvers)", got)
 	}
 }

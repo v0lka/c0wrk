@@ -33,10 +33,10 @@ import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useActiveSessionsStore } from '@/stores/activeSessionsStore'
 import { onSessionEvent, reportDroppedEvent } from '@/api/runtime'
-import { isToolConfirmData, isAskUserData, isMCPInputData, isStepLimitData, isPlanReviewReadyData, isGoalProposalData, isGoalStatusData, isGoalProgressData, isGoalVerdictData, isGoalSuggestionData, isHitlResolvedData } from '@/types/events'
+import { isToolConfirmData, isAskUserData, isMCPInputData, isStepLimitData, isPlanReviewReadyData, isGoalProposalData, isGoalStatusData, isGoalProgressData, isGoalVerdictData, isGoalSuggestionData, isGoalPhaseData, isHitlResolvedData } from '@/types/events'
 import type { SessionEventKey } from '@/types/events'
 import { handleToolConfirmEvent, handleAskUserEvent, handleMCPInputEvent, handleStepLimitEvent, handlePlanReviewEvent, handleHitlResolvedEvent } from './events/hitlHandlers'
-import { handleGoalProposalEvent, handleGoalStatusEvent, handleGoalProgressEvent, handleGoalVerdictEvent, handleGoalSuggestionEvent } from './events/goalHandlers'
+import { handleGoalProposalEvent, handleGoalStatusEvent, handleGoalProgressEvent, handleGoalVerdictEvent, handleGoalSuggestionEvent, handleGoalPhaseEvent } from './events/goalHandlers'
 import { handleSessionPausedEvent, handleSessionResumedEvent } from './events/sessionLifecycleHandlers'
 import { sweepAbandonedHitlPrompts } from '@/lib/sessionRuntime'
 import { classifySessionEvent, notifySessionCue } from './events/useSoundEvents'
@@ -328,6 +328,17 @@ export function useBackgroundSessionWatcher(): void {
           if (!isGoalSuggestionData(data)) { reportDroppedEvent('goal_suggestion', data); return }
           announceBackgroundCue(sessionId, 'goal_suggestion', data)
           handleGoalSuggestionEvent(sessionId, data)
+        }),
+      )
+      // Goal phase markers — the goal loop's timeline (derivation → turn →
+      // claim → verification → pause/resume) is a sequence of persistent chat
+      // rows: a background session's markers must land in its chat stream
+      // live exactly like the verdict, or the switch to that session shows a
+      // timeline with holes until the reload replays the persisted rows.
+      cleanups.push(
+        onSessionEvent(sessionId, 'goal_phase', (data) => {
+          if (!isGoalPhaseData(data)) { reportDroppedEvent('goal_phase', data); return }
+          handleGoalPhaseEvent(sessionId, data)
         }),
       )
     }

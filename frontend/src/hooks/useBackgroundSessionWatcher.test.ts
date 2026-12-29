@@ -335,11 +335,11 @@ describe('useBackgroundSessionWatcher', () => {
 
     expect(subscriptions.has('bg-1:task_complete')).toBe(true)
     expect(subscriptions.has('bg-2:task_complete')).toBe(true)
-    // 17 events per session × 2 sessions = 34 subscriptions (14 per session
+    // 18 events per session × 2 sessions = 36 subscriptions (14 per session
     // before the hitl_resolved convergence subscription, the goal_verdict
-    // persistent-verdict subscription and the mcp_input elicitation
-    // subscription joined the set).
-    expect(subscriptions.size).toBe(34)
+    // persistent-verdict subscription, the mcp_input elicitation subscription
+    // and the goal_phase phase-marker subscription joined the set).
+    expect(subscriptions.size).toBe(36)
   })
 
   it('resets taskActive to false on task_complete without touching the active session state', () => {
@@ -455,7 +455,7 @@ describe('useBackgroundSessionWatcher', () => {
     sessionStoreState.activeSessionId = 'active-1'
 
     useRenderWatcher()
-    expect(subscriptions.size).toBe(17)
+    expect(subscriptions.size).toBe(18)
 
     // Session completes via another path.
     chatStoreState.setTaskActive('bg-1', false)
@@ -575,8 +575,8 @@ describe('useBackgroundSessionWatcher', () => {
 
     useRenderWatcher()
 
-    // 17 events × 2 unique sessions = 34 — the shadowed bg-1 is not counted twice.
-    expect(subscriptions.size).toBe(34)
+    // 18 events × 2 unique sessions = 36 — the shadowed bg-1 is not counted twice.
+    expect(subscriptions.size).toBe(36)
   })
 
   // --- Sound parity: a background session gets the same audible cues the

@@ -103,7 +103,6 @@ func (m *Manager) maybeSpawnPromptSuggestions(sessionID string, result *core.Han
 	enabled := m.promptSuggestEnabled
 	store := m.sessionStore
 	serviceLLMTimeout := m.serviceLLMTimeout
-	serviceLLMGate := m.serviceLLMGate
 	projectID := ""
 	if session := m.sessions[sessionID]; session != nil {
 		// ProjectID is immutable after creation (no lock needed for reads).
@@ -116,7 +115,7 @@ func (m *Manager) maybeSpawnPromptSuggestions(sessionID string, result *core.Han
 
 	output, taskID := promptSuggestResultFacts(result)
 	m.spawnBackgroundNamed("prompt-suggestions session="+sessionID, func() {
-		m.runPromptSuggestionPasses(sessionID, projectID, taskID, output, gen, store, serviceLLMGate, serviceLLMTimeout)
+		m.runPromptSuggestionPasses(sessionID, projectID, taskID, output, gen, store, serviceLLMTimeout)
 	})
 }
 
@@ -133,25 +132,13 @@ func promptSuggestResultFacts(result *core.HandleResult) (output, taskID string)
 }
 
 // Runs both passes: goal_advance (the session's transcript) and next_task
-// (the 10-session window, real projects only); readiness BEFORE the budget
-// (ADR-066 D13).
+// (the 10-session window, real projects only).
 func (m *Manager) runPromptSuggestionPasses(
 	sessionID, projectID, taskID, output string,
 	gen *PromptSuggestGenerator,
 	store SessionStore,
-	serviceLLMGate func(ctx context.Context, kind string) error,
 	serviceLLMTimeout time.Duration,
 ) {
-	// The gate sits outside the serviceLLMTimeout envelope: the embedded
-	// model's cold load exceeds the service timeout, so arming it first
-	// would spend the budget on the load.
-	if serviceLLMGate != nil {
-		if err := serviceLLMGate(m.shutdownCtx, string(core.ServiceKindPromptSuggest)); err != nil {
-			m.log().Debug("skipping prompt suggestions: the model is not ready",
-				"session", sessionID, "error", err)
-			return
-		}
-	}
 	ctx, cancel := context.WithTimeout(m.shutdownCtx, serviceLLMTimeout)
 	defer cancel()
 	logger := m.log()

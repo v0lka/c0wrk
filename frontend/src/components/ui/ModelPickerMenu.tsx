@@ -11,26 +11,19 @@ import {
 import { ItemAction, ItemActions } from '@/components/layout/ItemAction'
 import { useCopyFlash } from '@/hooks/useCopyFlash'
 import { compositeModelId, bareModel, findModelRef, type ModelRef } from '@/lib/modelId'
-import { EMBEDDED_PROVIDER_NAME } from '@/lib/llm-providers'
+import { PROVIDER_LABELS } from '@/lib/llm-providers'
 import { cn } from '@/lib/utils'
 
-/** Human-readable label for a provider config key. Fixed providers have
- *  canonical labels; OpenAI-compatible providers display their config key —
- *  except the backend-owned `embedded` record of the local model
- *  (specs/domains/embedded-llm.md), whose key is an internal identifier and is
- *  therefore labelled like a fixed provider. The composite model id stays
- *  `embedded/<name>` regardless: only the DISPLAY is humanized. */
+/** Fallback label for a provider config key with no family context: the
+ *  canonical typed-family labels (PROVIDER_LABELS); any other key (a typed
+ *  instance name or a compatible provider name) displays as-is. Feeds that
+ *  know the family (typed instance vs compatible) carry an explicit
+ *  `providerLabel` on the ModelRef, which always wins over this fallback. */
 function providerLabel(provider: string): string {
-  switch (provider) {
-    case 'anthropic':
-      return 'Anthropic'
-    case 'chatgpt':
-      return 'ChatGPT'
-    case EMBEDDED_PROVIDER_NAME:
-      return 'Embedded'
-    default:
-      return provider
+  if (provider === 'anthropic' || provider === 'chatgpt' || provider === 'kimi') {
+    return PROVIDER_LABELS[provider]
   }
+  return provider
 }
 
 export interface ModelPickerEntry {
@@ -56,26 +49,19 @@ function toModelPickerEntries(models: readonly ModelRef[]): ModelPickerEntry[] {
       id: compositeModelId(info.provider, info.name),
       model: info.name,
       provider: info.provider,
-      providerLabel: providerLabel(info.provider),
+      providerLabel: info.providerLabel ?? providerLabel(info.provider),
     })
   }
   return entries
 }
 
 /**
- * Group model entries by provider, preserving order. Shared by every
- * ModelPickerMenu consumer so all model pickers render the same provider
- * sections in the same order.
- *
- * Ordering rule: the backend-owned `embedded` provider is ALWAYS the first
- * group, regardless of where its models arrive in the input list. Both feed
- * orders put it in the middle — the settings picker iterates a provider map
- * whose JSON keys are alphabetized by the Go marshaller, and the chat picker
- * iterates `all_models`, which the backend emits as (anthropic, chatgpt, sorted
- * openai_compatible, sorted anthropic_compatible). Normalizing it here (rather
- * than in each caller) is what keeps the two surfaces — and any future picker —
- * from drifting apart again. Every other provider keeps its input order, so the
- * fix is a single hoist and not a re-sort.
+ * Group model entries by provider, preserving the input order of both the
+ * providers and the models inside each group. The settings picker iterates a
+ * provider map whose JSON keys are alphabetized by the Go marshaller, and the
+ * chat picker iterates `all_models` (anthropic, chatgpt, sorted
+ * openai_compatible, sorted anthropic_compatible); each surface keeps the
+ * order its own feed carries.
  */
 function groupByProvider(entries: ModelPickerEntry[]): Map<string, ModelPickerEntry[]> {
   const map = new Map<string, ModelPickerEntry[]>()
@@ -84,14 +70,7 @@ function groupByProvider(entries: ModelPickerEntry[]): Map<string, ModelPickerEn
     list.push(entry)
     map.set(entry.provider, list)
   }
-  const embedded = map.get(EMBEDDED_PROVIDER_NAME)
-  if (embedded === undefined) return map
-  // Rebuild with the embedded group first; Map preserves insertion order.
-  const ordered = new Map<string, ModelPickerEntry[]>([[EMBEDDED_PROVIDER_NAME, embedded]])
-  for (const [provider, list] of map) {
-    if (provider !== EMBEDDED_PROVIDER_NAME) ordered.set(provider, list)
-  }
-  return ordered
+  return map
 }
 
 /**
@@ -308,14 +287,19 @@ export function ModelPickerMenu({
             )}
 
             {/* Provider groups. `DropdownMenuGroup` supplies the ARIA group
-                ownership (group → items); the visual header is a Radix label. */}
-            {Array.from(grouped.entries()).map(([provider, modelsInGroup]) => (
-              <DropdownMenuGroup key={provider} aria-label={providerLabel(provider)}>
-                <DropdownMenuLabel
-                  className="px-3 py-1 text-xs font-semibold text-muted-foreground uppercase tracking-wider bg-muted/30"
-                >
-                  {providerLabel(provider)}
-                </DropdownMenuLabel>
+                ownership (group → items); the visual header is a Radix label.
+                A group's label comes from its entries' providerLabel (all
+                entries of one provider key share it); the key-only fallback
+                covers feeds that carry no family context. */}
+            {Array.from(grouped.entries()).map(([provider, modelsInGroup]) => {
+              const groupLabel = modelsInGroup[0]?.providerLabel ?? providerLabel(provider)
+              return (
+                <DropdownMenuGroup key={provider} aria-label={groupLabel}>
+                  <DropdownMenuLabel
+                    className="px-3 py-1 text-xs font-semibold text-muted-foreground uppercase tracking-wider bg-muted/30"
+                  >
+                    {groupLabel}
+                  </DropdownMenuLabel>
                 {modelsInGroup.map((entry) => {
                   const isSelected = selected === entry.id
                   // "default" badge marks the single entry the global
@@ -356,8 +340,9 @@ export function ModelPickerMenu({
                     </DropdownMenuItem>
                   )
                 })}
-              </DropdownMenuGroup>
-            ))}
+                </DropdownMenuGroup>
+              )
+            })}
 
             {loaded && allModels.length === 0 && (
               <div className="px-3 py-2 text-xs text-muted-foreground italic">

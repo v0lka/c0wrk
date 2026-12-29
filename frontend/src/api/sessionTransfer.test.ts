@@ -123,6 +123,42 @@ describe('importSessionArchive', () => {
     expect(rpcApp.ImportSessionArchive).toHaveBeenCalledWith('/tmp/x.zip', 'p1', defaultExportOptions)
   })
 
+  it('passes a result with a well-formed rename report through', async () => {
+    const result = {
+      session_id: 's-new',
+      renamed_files: [
+        { original: 'workspace/NUL.txt', restored: 'workspace/_NUL.txt', reason: 'Windows reserved device name' },
+      ],
+    }
+    rpcApp.ImportSessionArchive.mockResolvedValue(result)
+    await expect(importSessionArchive('/tmp/x.zip', 'p1', defaultExportOptions)).resolves.toEqual(result)
+  })
+
+  it('rejects a rename report row missing a field — the done phase renders pairs from it', async () => {
+    const logSpy = vi.spyOn(logger, 'error').mockImplementation(() => {})
+    try {
+      rpcApp.ImportSessionArchive.mockResolvedValue({
+        session_id: 's-new',
+        renamed_files: [{ original: 'workspace/NUL.txt', restored: 'workspace/_NUL.txt' }],
+      })
+      await expect(importSessionArchive('/tmp/x.zip', 'p1', defaultExportOptions)).rejects.toThrow('invalid data')
+      expect(logSpy).toHaveBeenCalled()
+    } finally {
+      logSpy.mockRestore()
+    }
+  })
+
+  it('rejects a non-array rename report', async () => {
+    const logSpy = vi.spyOn(logger, 'error').mockImplementation(() => {})
+    try {
+      rpcApp.ImportSessionArchive.mockResolvedValue({ session_id: 's-new', renamed_files: 'not-an-array' })
+      await expect(importSessionArchive('/tmp/x.zip', 'p1', defaultExportOptions)).rejects.toThrow('invalid data')
+      expect(logSpy).toHaveBeenCalled()
+    } finally {
+      logSpy.mockRestore()
+    }
+  })
+
   it('rejects a result without a session id', async () => {
     const logSpy = vi.spyOn(logger, 'error').mockImplementation(() => {})
     try {
