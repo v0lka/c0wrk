@@ -485,12 +485,26 @@ export function extractFields(item: DisplayItem): SearchField[] {
       // never-rendered args/result. toolHeaderTitle keeps the raw name —
       // its resolver strips the same suffixes through the same function.
       const baseName = baseToolName(item.toolName)
+      // Invalid-call request spoiler: an invalid_call card renders the
+      // model's own arguments (the shared formatGenericArgs projection) in
+      // the collapsed-by-default Request block (ADR-137 — search navigation
+      // latches it open, so a counted match always mounts). The corpus
+      // counts that text here on EXACTLY the same condition the card keys,
+      // overriding every per-body args gate below: bash/file/search/listing/
+      // fetch bodies, MCP cards and the compact no-body cards all display
+      // the projection on an invalid_call, so their args are no longer
+      // never-rendered.
+      const showRequestArgs = item.status === 'error' && item.errorKind === 'invalid_call'
       // COMPACT no-body cards (delegate, declare_plan, …) render ONLY that
       // header title — headerTitle still enters the corpus for them, while
       // their never-rendered args/result stay out entirely (counting those
       // would promise a mark the card can never show).
       if (COMPACT_NO_BODY_TOOLS.has(baseName)) {
-        return collect([['headerTitle', toolHeaderTitle(item)]])
+        const fields: Array<readonly [id: string, text: string]> = [
+          ['headerTitle', toolHeaderTitle(item)],
+        ]
+        if (showRequestArgs) fields.push(['args', formatGenericArgs(item.args, item.parsedArgs)])
+        return collect(fields)
       }
       // Write/edit cards render a FILTERED diff preview of the result —
       // +/-/@@ lines only, capped (lib/diffPreview.ts, the same slice the
@@ -514,6 +528,7 @@ export function extractFields(item: DisplayItem): SearchField[] {
         } else if (item.status !== 'running' && hasDiffMarkers(result)) {
           fields.push(['result', diffPreviewLines(result).join(SEARCH_FIELD_SEPARATOR)])
         }
+        if (showRequestArgs) fields.push(['args', formatGenericArgs(item.args, item.parsedArgs)])
         return collect(fields)
       }
       // MemoBody / MemoryBody write-cards (see ARGS_PAYLOAD_TOOLS): the body
@@ -534,6 +549,11 @@ export function extractFields(item: DisplayItem): SearchField[] {
         } else {
           fields.push(['args', argsPayloadSlice(baseName, item)])
         }
+        // An invalid_call rejection always carries a non-empty result (the
+        // rendered rejection text), so the payload fallback above and this
+        // projection push never fire together — the 'args' field id stays
+        // single per card (1 field ↔ 1 markable node).
+        if (showRequestArgs) fields.push(['args', formatGenericArgs(item.args, item.parsedArgs)])
         return collect(fields)
       }
       // Entry-listing bodies (lib/lineResultTools.ts — the shared splitter):
@@ -554,6 +574,7 @@ export function extractFields(item: DisplayItem): SearchField[] {
           const displayLines = lineResultDisplayLines(item.result ?? '')
           if (displayLines.length > 0) fields.push(['result', displayLines.join(SEARCH_FIELD_SEPARATOR)])
         }
+        if (showRequestArgs) fields.push(['args', formatGenericArgs(item.args, item.parsedArgs)])
         return collect(fields)
       }
       // Body cards whose body never renders the args JSON (ANSI/file/search/
@@ -570,7 +591,11 @@ export function extractFields(item: DisplayItem): SearchField[] {
       // lib/toolCardExtractors, the prettyJsonOrRaw pattern): the corpus
       // counts exactly that projection, never the raw JSON (a match on JSON
       // syntax does not exist in the projected display, and vice versa).
-      if (!NO_ARGS_TEXT_TOOLS.has(baseName) && !isMcp) fields.push(['args', formatGenericArgs(item.args, item.parsedArgs)])
+      // An invalid_call card shows the SAME projection in its Request block
+      // regardless of the body config (and McpBody's result-only rendering),
+      // so the projection condition merges with the per-body gate — one
+      // 'args' field either way.
+      if (showRequestArgs || (!NO_ARGS_TEXT_TOOLS.has(baseName) && !isMcp)) fields.push(['args', formatGenericArgs(item.args, item.parsedArgs)])
       // Status-symmetric with the branches above: a running card renders
       // chrome only ("Processing…", "Writing…"), so it holds NO result
       // field — the result arrives with the tool_result event, never while

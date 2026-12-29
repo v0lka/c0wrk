@@ -18,6 +18,7 @@ import { ImageThumbnail } from './shared/ImageThumbnail'
 import { SearchMarkText } from '@/components/chat/SearchMarkText'
 import { makeWorkspacePathResolver } from './shared/workspacePathResolver'
 import { EllipsisHint } from './shared/EllipsisHint'
+import { RequestBlock } from './shared/RequestBlock'
 
 type ToolItem = Extract<DisplayItem, { kind: 'tool' }>
 
@@ -272,19 +273,42 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
     )
   }, [item.images, filePath, linkResolve])
 
-  // Body-less cards: single-line flat display
+  // Invalid-call request spoiler (ADR-137): an invalid_call result tells the
+  // model its ARGUMENTS were wrong, so the card also shows WHAT it sent — a
+  // collapsed-by-default RequestBlock above the body. The status guard is
+  // the same precedence the error glyph pins (the success check wins): the
+  // grouping only stamps `errorKind` on settled error rows, so the second
+  // clause is the load-bearing one — judge denials, user denials and
+  // execution failures keep the zero kind and render without the block.
+  // Every tool kind gets the block uniformly — the body-less compact cards'
+  // single-line rendering otherwise carries no trace of the request at all.
+  const showRequest = item.status === 'error' && item.errorKind === 'invalid_call'
+
+  // Body-less cards: single-line flat display (plus the request spoiler on
+  // an invalid_call — the row alone would not carry it).
   if (!Body) {
     return (
-      <div className="flex items-center gap-1.5 text-muted-foreground min-w-0">
-        <StatusIcon status={item.status} errorKind={item.errorKind} />
-        <Icon className={`h-3.5 w-3.5 shrink-0 ${item.status === 'error' ? 'text-destructive' : ''}`} />
-        {titleNode}
-        {cachedBadge}
-        {batchedBadge}
-        {mcpBadge}
-        {cacheRangeNode}
-        {thumbNode}
-      </div>
+      <>
+        <div className="flex items-center gap-1.5 text-muted-foreground min-w-0">
+          <StatusIcon status={item.status} errorKind={item.errorKind} />
+          <Icon className={`h-3.5 w-3.5 shrink-0 ${item.status === 'error' ? 'text-destructive' : ''}`} />
+          {titleNode}
+          {cachedBadge}
+          {batchedBadge}
+          {mcpBadge}
+          {cacheRangeNode}
+          {thumbNode}
+        </div>
+        {showRequest && (
+          <RequestBlock
+            args={item.args}
+            parsedArgs={item.parsedArgs}
+            highlight={argsHighlight}
+            searchActive={searchActive}
+            searchNavStamp={searchNavStamp}
+          />
+        )}
+      </>
     )
   }
 
@@ -298,6 +322,15 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
       headerExtra={<>{cacheRangeNode}{thumbNode}</>}
       revealId={itemKey}
     >
+      {showRequest && (
+        <RequestBlock
+          args={item.args}
+          parsedArgs={item.parsedArgs}
+          highlight={argsHighlight}
+          searchActive={searchActive}
+          searchNavStamp={searchNavStamp}
+        />
+      )}
       <Body
         parsedArgs={item.parsedArgs}
         args={item.args}

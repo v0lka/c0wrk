@@ -66,7 +66,7 @@ ChatMessageRenderer: renders each DisplayItem by type
 | `assistant`          | Assistant response        | Left-aligned, markdown rendered; local file links clickable (open File Viewer)|
 | `thought`            | Single reasoning block    | Collapsed by default, muted                                                   |
 | `thought_group`      | Multiple thoughts grouped | Collapsible container                                                         |
-| `tool`               | Tool call + result pair   | Specialized card per tool (icon + verb + title + type-specific body). Batched sub-calls arrive with `" (batched)"` suffix — `ToolCard.tsx` strips the suffix, renders a "batched" badge, and looks up the original tool's card config. Cached tool reads arrive with `" (cached)"` suffix and follow the same pattern. Cards that carry a body are collapsible and **collapsed by default** — a failed (`error`) card does **not** auto-expand, so its red status icon is the only error affordance until the user opens it. **Error glyph distinction (ADR-137):** the `error` status icon is chosen by the typed class `errorKind` (read from the `tool_result` event's / the persisted row's `error_kind`): `invalid_call` — the call violated its contract (schema/argument contract, a gated tool), a fix-the-arguments problem — renders lucide `AlertCircle` (`text-destructive`, `aria-label` "Invalid tool call — fix the arguments"); every other error (`execution`, a legacy row without the field, an unknown wire value dropped by `toolResultErrorKind`) keeps the red `X`. Header tint, collapse behavior and bodies are unchanged — only the glyph and its label differ. When the paired result carries an `images` payload (image reads, MCP image content), the header renders one clickable thumbnail chip per image (see § Tool-Card Image Thumbnails); payloads without the field render as before. |
+| `tool`               | Tool call + result pair   | Specialized card per tool (icon + verb + title + type-specific body). Batched sub-calls arrive with `" (batched)"` suffix — `ToolCard.tsx` strips the suffix, renders a "batched" badge, and looks up the original tool's card config. Cached tool reads arrive with `" (cached)"` suffix and follow the same pattern. Cards that carry a body are collapsible and **collapsed by default** — a failed (`error`) card does **not** auto-expand, so its red status icon is the only error affordance until the user opens it. **Error glyph distinction (ADR-137):** the `error` status icon is chosen by the typed class `errorKind` (read from the `tool_result` event's / the persisted row's `error_kind`): `invalid_call` — the call violated its contract (schema/argument contract, a gated tool), a fix-the-arguments problem — renders lucide `AlertCircle` (`text-destructive`, `aria-label` "Invalid tool call — fix the arguments"); every other error (`execution`, a legacy row without the field, an unknown wire value dropped by `toolResultErrorKind`) keeps the red `X`. Header tint, collapse behavior and bodies are unchanged — only the glyph and its label differ. When the paired result carries an `images` payload (image reads, MCP image content), the header renders one clickable thumbnail chip per image (see § Tool-Card Image Thumbnails); payloads without the field render as before. On an `invalid_call` card the body area also renders the model's own arguments in the collapsed Request block (see § Invalid-Call Request Spoiler). |
 | `tool_confirm`       | Pending confirmation      | Checklist-style card (warning accent); Allow/Deny/Ask-Agent buttons. **Sinks** to the bottom of the chat while unresolved; settles at stream position when resolved (success/destructive accent). Always rendered in the root stream, never nested in a plan step or subagent. |
 | `ask_user`           | Agent question to user    | Checklist-style card (info accent); option list + custom-text input + Submit. Sinks while unresolved; settles at stream position when answered. |
 | `mcp_input`          | MCP server elicitation question | Pending-action card rendered by `MCPInputPanel` ([ADR-151](../../decisions/151-mrtr-elicitation-hitl.md)): **untrusted chrome deliberately distinct from `ask_user`** (destructive accent + ShieldAlert header + an "Untrusted" badge), header attributing the asking server ("MCP server X requests input"). `message` renders as INERT PLAIN TEXT (never markdown — server-authored content, engine-capped at 8KiB, display-capped at 4000 characters); `schema` (raw JSON text, ≤64KiB) feeds the answer form: a typed field per property when the schema is a plain object of string/number/boolean/enum properties (≤32 fields — `lib/mcpInputSchema.ts`), else a raw JSON textarea with local parse validation (a failed parse or an over-64KiB answer never emits — the card stays live, mirroring the backend wire cap; the SERVER validates the answer authoritatively either way). Buttons: **Submit** (accept, emits `mcp_input_response` `{request_id, action: "accept", content}` with the form values as JSON), **Decline** (`action: "decline"`, no content), **Cancel** (`action: "cancel"`). Transient (no persisted rows — one event per question; a multi-question round-trip stacks one card per request, and the `GetPendingActions` sweep is the reload resurfacing path). Sinks while unresolved; settles at stream position with the recorded action (accept shows the sent answer, decline destructive, cancel/neutral muted). |
@@ -285,6 +285,38 @@ badges on both collapsible and body-less cards.
 - **Fallback.** Old sessions whose payloads predate the field (and any
   malformed array) leave `images` undefined: no chip node is rendered at all
   and the card keeps its historical text-only rendering, byte for byte.
+
+### Invalid-Call Request Spoiler
+
+An `invalid_call` card ([ADR-137](../../decisions/137-tool-error-classes.md) —
+the call was rejected on its argument contract, so the remedy is the model's)
+renders the model's own arguments in a collapsed-by-default **Request**
+spoiler (`RequestBlock.tsx`): the shared `- key: value` projection of
+`formatGenericArgs` (`lib/toolCardExtractors`), falling back to the raw
+string for args that do not parse (a malformed-JSON rejection shows the
+model's bytes verbatim). The block sits ABOVE the body — chronological
+request → result — and BELOW the header line on the body-less compact cards,
+uniformly on EVERY tool kind: the one-line compact markers and MCP-backed
+cards would otherwise carry no trace of the request at all. A call whose
+projection is empty (nothing parseable in the args) renders no block.
+
+- **Trigger.** `status === 'error' && errorKind === 'invalid_call'` — the
+  same precedence the error glyph pins: judge denials, user denials and
+  execution failures keep the zero class and render without the block, and a
+  stray `errorKind` on a settled non-error row changes nothing. The class
+  arrives with the `tool_result` event and is stamped on the persisted row
+  (ADR-137), so live and reloaded sessions render the same block; the batch
+  pre-flight aggregate (an invalid_call on the `batch` meta-tool) shows the
+  whole batch input, and E2S sessions render the same card path.
+- **Search latch.** The spoiler is collapsed like every card body, and the
+  chat-search navigation opens it through the same latch: a match landing in
+  the block reveals it (latched — an explicit collapse wins), see
+  [chat-search.md](chat-search.md) for the counted-text contract.
+- **Corpus parity.** The displayed projection is exactly what the corpus
+  counts for the card's `args` field on an invalid_call card, overriding the
+  per-body args gates (bash/file/search/listing/fetch bodies, MCP cards,
+  compact no-body cards) for that class alone — see the `tool` bullet in
+  [chat-search.md](chat-search.md) § Corpus and areas.
 
 ### Waiting-Tool Cards
 
