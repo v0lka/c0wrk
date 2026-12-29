@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/v0lka/c0wrk/core/tools"
@@ -460,32 +461,37 @@ func TestMCPStartupDone(t *testing.T) {
 }
 
 // TestWaitMCPStartup verifies the blocking counterpart: it returns nil once
-// mcpDone is closed, and ctx.Err() when the context expires first.
+// mcpDone is closed, and ctx.Err() when the context expires first. The whole
+// test runs on a virtual clock (synctest), so "expires first" and "closes
+// mid-wait" are ordered by the bubble's clock — not by a real
+// 20-millisecond sleep racing the scheduler.
 func TestWaitMCPStartup(t *testing.T) {
-	// 1. Already-closed mcpDone → returns immediately with nil.
-	b := &OrchestratorBuilder{mcpDone: make(chan struct{})}
-	close(b.mcpDone)
-	if err := b.WaitMCPStartup(context.Background()); err != nil {
-		t.Errorf("WaitMCPStartup = %v, want nil when mcpDone is already closed", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		// 1. Already-closed mcpDone → returns immediately with nil.
+		b := &OrchestratorBuilder{mcpDone: make(chan struct{})}
+		close(b.mcpDone)
+		if err := b.WaitMCPStartup(context.Background()); err != nil {
+			t.Errorf("WaitMCPStartup = %v, want nil when mcpDone is already closed", err)
+		}
 
-	// 2. Open mcpDone + expiring context → ctx.Err().
-	b2 := &OrchestratorBuilder{mcpDone: make(chan struct{})}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	if err := b2.WaitMCPStartup(ctx); err == nil {
-		t.Error("WaitMCPStartup = nil, want ctx.Err() when context expires before mcpDone closes")
-	}
+		// 2. Open mcpDone + expiring context → ctx.Err().
+		b2 := &OrchestratorBuilder{mcpDone: make(chan struct{})}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		if err := b2.WaitMCPStartup(ctx); err == nil {
+			t.Error("WaitMCPStartup = nil, want ctx.Err() when context expires before mcpDone closes")
+		}
 
-	// 3. Open mcpDone that closes mid-wait → unblocks with nil.
-	b3 := &OrchestratorBuilder{mcpDone: make(chan struct{})}
-	go func() {
-		time.Sleep(20 * time.Millisecond)
-		close(b3.mcpDone)
-	}()
-	if err := b3.WaitMCPStartup(context.Background()); err != nil {
-		t.Errorf("WaitMCPStartup = %v, want nil when mcpDone closes mid-wait", err)
-	}
+		// 3. Open mcpDone that closes mid-wait → unblocks with nil.
+		b3 := &OrchestratorBuilder{mcpDone: make(chan struct{})}
+		go func() {
+			time.Sleep(20 * time.Millisecond)
+			close(b3.mcpDone)
+		}()
+		if err := b3.WaitMCPStartup(context.Background()); err != nil {
+			t.Errorf("WaitMCPStartup = %v, want nil when mcpDone closes mid-wait", err)
+		}
+	})
 }
 
 // TestMCPGatewayNoWait verifies the three non-blocking return cases of
@@ -522,15 +528,28 @@ func TestMCPGatewayNoWait(t *testing.T) {
 // went unreachable (the real-world case: a server that failed to connect while
 // a proxy was on is retried on the next Reconfigure, silently and with no
 // deadline of its own).
-func hangingMCPServer(t *testing.T) (url string, entered <-chan struct{}, hits *atomic.Int32, release func()) {
+func hangingMCPServer(t *testing.T) (url string, entered <-chan struct{}, hits, peak *atomic.Int32, release func()) {
 	t.Helper()
 	enteredCh := make(chan struct{})
 	releaseCh := make(chan struct{})
 	hits = &atomic.Int32{}
+	peak = &atomic.Int32{}
+	inFlight := &atomic.Int32{}
 	var once sync.Once
 
 	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
+		// inFlight records how many requests are parked at once: a serialized
+		// start path can never have two, a parallel one always does. The peak
+		// is the evidence — it does not depend on when the test looks.
+		cur := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for {
+			prev := peak.Load()
+			if cur <= prev || peak.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
 		once.Do(func() { close(enteredCh) })
 		select {
 		case <-releaseCh:
@@ -551,7 +570,7 @@ func hangingMCPServer(t *testing.T) (url string, entered <-chan struct{}, hits *
 	// cleanup, including on the t.Fatal path (Goexit runs defers first).
 	release = sync.OnceFunc(func() { close(releaseCh) })
 	t.Cleanup(release)
-	return srv.URL, enteredCh, hits, release
+	return srv.URL, enteredCh, hits, peak, release
 }
 
 func hangingServerConfig(url string) *BuilderConfig {
@@ -581,7 +600,7 @@ func closedChan() chan struct{} {
 // endpoint froze the whole settings dialog for as long as the connect took —
 // observed at 169 seconds in the field.
 func TestReconfigureMCP_DoesNotHoldBuilderLockDuringGatewayWork(t *testing.T) {
-	url, entered, _, release := hangingMCPServer(t)
+	url, entered, _, _, release := hangingMCPServer(t)
 	defer release()
 
 	b := &OrchestratorBuilder{
@@ -642,7 +661,7 @@ func TestReconfigureMCP_DoesNotHoldBuilderLockDuringGatewayWork(t *testing.T) {
 // The start path (no gateway yet, i.e. startup failed earlier) also dials, so
 // it must not hold b.mu either.
 func TestReconfigureMCP_StartPathDoesNotHoldBuilderLock(t *testing.T) {
-	url, entered, _, release := hangingMCPServer(t)
+	url, entered, _, _, release := hangingMCPServer(t)
 	defer release()
 
 	b := &OrchestratorBuilder{
@@ -686,7 +705,7 @@ func TestReconfigureMCP_StartPathDoesNotHoldBuilderLock(t *testing.T) {
 // stdio subprocesses running). While the first caller is parked inside
 // StartGateway, the second must not have reached the endpoint at all.
 func TestReconfigureMCP_ConcurrentStartsSerialized(t *testing.T) {
-	url, entered, hits, release := hangingMCPServer(t)
+	url, entered, hits, peak, release := hangingMCPServer(t)
 	defer release()
 
 	b := &OrchestratorBuilder{
@@ -710,16 +729,20 @@ func TestReconfigureMCP_ConcurrentStartsSerialized(t *testing.T) {
 		wg.Wait()
 		t.Fatal("no caller reached the MCP endpoint")
 	}
-	// Give the second caller a chance to (incorrectly) dial in parallel.
-	time.Sleep(500 * time.Millisecond)
-	if got := hits.Load(); got != 1 {
-		release()
-		wg.Wait()
-		t.Fatalf("endpoint received %d requests while the first start was in flight, want 1 (the start path must be serialized)", got)
-	}
 
+	// Both callers are joined before the observation is read. The peak
+	// concurrency of parked requests is the evidence: a start path that let
+	// the second caller dial in parallel would have had two requests in
+	// flight at once, while a serialized one never exceeds one — independent
+	// of how long the test waits.
 	release()
 	wg.Wait()
+	if got := peak.Load(); got != 1 {
+		t.Fatalf("endpoint had %d requests in flight at once, want 1 (the start path must be serialized)", got)
+	}
+	if hits.Load() == 0 {
+		t.Fatal("endpoint received no request at all")
+	}
 
 	b.mu.RLock()
 	gw := b.gateway

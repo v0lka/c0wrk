@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 
 import { UIScaleSelector } from './UIScaleSelector'
 import { useUiScaleStore } from '@/stores/uiScaleStore'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 // jsdom in this environment does not expose `window.localStorage`, which
 // zustand's persist middleware captures at store-creation time (see
@@ -72,10 +73,9 @@ function chevron(): HTMLButtonElement {
 /** Radix's DropdownMenuTrigger toggles on `pointerdown`, not `click`. */
 async function openDropdown(): Promise<void> {
   const btn = chevron()
-  await act(async () => {
+  await withVirtualTimers(() => {
     btn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-    await new Promise((r) => setTimeout(r, 10))
-  })
+  }, 10)
 }
 
 function menu(): HTMLDivElement {

@@ -39,6 +39,32 @@ type Watcher struct {
 	done           chan struct{}
 	closeOnce      sync.Once
 	logger         *slog.Logger
+	// debounce is the window the event loop accumulates paths for before
+	// flushing onChange. Set once at construction (defaultDebounce unless the
+	// caller pinned another window), so reading it in the event loop needs no
+	// lock.
+	debounce time.Duration
+	// watchObserver, when set, is called with w.mu held after a directory
+	// enters the watch set — including the event loop's asynchronous auto-add
+	// of a subdirectory created inside a recursive root. It is a test seam for
+	// observing that auto-add; nil in production.
+	watchObserver func(dir string)
+}
+
+// SetWatchObserver installs a test-only observer called after dir enters the
+// watch set. Install it before the directory is created; nil in production.
+func (w *Watcher) SetWatchObserver(fn func(dir string)) {
+	w.mu.Lock()
+	w.watchObserver = fn
+	w.mu.Unlock()
+}
+
+// notifyWatchAddedLocked reports a new watch to the test observer. The caller
+// must hold w.mu; the observer must not call back into the watcher.
+func (w *Watcher) notifyWatchAddedLocked(dir string) {
+	if w.watchObserver != nil {
+		w.watchObserver(dir)
+	}
 }
 
 // log returns the logger, falling back to slog.Default() if nil.
@@ -52,6 +78,22 @@ func (w *Watcher) log() *slog.Logger {
 // NewWatcher creates a Watcher on root that calls onChange (debounced) with
 // the accumulated changed paths, so consumers can decide relevance.
 func NewWatcher(root string, onChange ChangeHandler, loggers ...*slog.Logger) (*Watcher, error) {
+	return newWatcher(root, onChange, defaultDebounce, loggers...)
+}
+
+// NewWatcherWithDebounce is NewWatcher with an explicit debounce window. It
+// exists so a test can pin the window it reasons about — a wider window makes
+// a burst provably coalesce into one batch, a narrower one shortens a flush —
+// instead of racing the default against the scheduler. Production always uses
+// defaultDebounce.
+func NewWatcherWithDebounce(root string, onChange ChangeHandler, debounce time.Duration, loggers ...*slog.Logger) (*Watcher, error) {
+	if debounce <= 0 {
+		return nil, fmt.Errorf("debounce window must be positive, got %v", debounce)
+	}
+	return newWatcher(root, onChange, debounce, loggers...)
+}
+
+func newWatcher(root string, onChange ChangeHandler, debounce time.Duration, loggers ...*slog.Logger) (*Watcher, error) {
 	if onChange == nil {
 		return nil, errors.New("onChange callback must not be nil")
 	}
@@ -75,6 +117,7 @@ func NewWatcher(root string, onChange ChangeHandler, loggers ...*slog.Logger) (*
 		root:           absRoot,
 		watcher:        fsw,
 		onChange:       onChange,
+		debounce:       debounce,
 		watched:        make(map[string]bool),
 		extraRoots:     make(map[string]bool),
 		recursiveRoots: make(map[string]bool),
@@ -186,7 +229,7 @@ func (w *Watcher) eventLoop() {
 			}
 			// (Re)start the debounce window.
 			if timer == nil {
-				timer = time.NewTimer(defaultDebounce)
+				timer = time.NewTimer(w.debounce)
 				timerC = timer.C
 			} else {
 				if !timer.Stop() {
@@ -196,7 +239,7 @@ func (w *Watcher) eventLoop() {
 					default:
 					}
 				}
-				timer.Reset(defaultDebounce)
+				timer.Reset(w.debounce)
 			}
 		case <-timerC:
 			paths := keysOf(pending)
@@ -269,6 +312,7 @@ func (w *Watcher) addTreeLocked(dir string) {
 			w.log().Debug("watchTree: failed to watch directory", "dir", dir, "error", err)
 		} else {
 			w.watched[dir] = true
+			w.notifyWatchAddedLocked(dir)
 		}
 	}
 	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, _ error) error {
@@ -282,6 +326,7 @@ func (w *Watcher) addTreeLocked(dir string) {
 				w.log().Debug("watchTree: failed to watch subdirectory", "dir", p, "error", err)
 			} else {
 				w.watched[p] = true
+				w.notifyWatchAddedLocked(p)
 			}
 		}
 		return nil
@@ -308,6 +353,7 @@ func (w *Watcher) maybeAutoAddDir(path string) {
 		return
 	}
 	w.watched[path] = true
+	w.notifyWatchAddedLocked(path)
 	// The new directory may already contain subdirectories; add them too.
 	w.addTreeLocked(path)
 }

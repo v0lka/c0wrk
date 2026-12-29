@@ -58,6 +58,7 @@ import type { SecuritySettingsResponse, SilentModeSettings } from '@/types/model
 import { SettingsSearchProvider } from './search/SettingsSearchContext'
 import { SETTINGS_SEARCH_UNITS } from './search/settingsSearchUnits'
 import type { SettingsSearchFlags } from '@/lib/settingsSearch'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 // Radix dropdown-menu popper positioning (autoUpdate) observes elements with
 // ResizeObserver, which jsdom does not provide.
@@ -119,10 +120,9 @@ async function pickOption(ariaLabel: string, optionLabel: string): Promise<void>
   if (!trigger) throw new Error(`${ariaLabel} dropdown not found`)
   // Radix's DropdownMenuTrigger toggles on `pointerdown`, not `click`; the
   // awaited act also lets Radix install its document-level listeners.
-  await act(async () => {
+  await withVirtualTimers(() => {
     trigger.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-    await new Promise((r) => setTimeout(r, 10))
-  })
+  }, 10)
   const option = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'))
     .find((o) => o.textContent?.includes(optionLabel))
   if (!option) throw new Error(`Option "${optionLabel}" not found in ${ariaLabel} menu`)
@@ -499,10 +499,9 @@ describe('SecuritySettings — silent mode judge gating', () => {
   const openMenu = async (ariaLabel: string) => {
     const trigger = findSelect(ariaLabel)
     if (!trigger) throw new Error(`${ariaLabel} dropdown not found`)
-    await act(async () => {
+    await withVirtualTimers(() => {
       trigger.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-      await new Promise((r) => setTimeout(r, 10))
-    })
+    }, 10)
     return Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'))
   }
 

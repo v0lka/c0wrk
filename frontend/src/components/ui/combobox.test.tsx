@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Combobox, type ComboboxOption } from './combobox'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 // Radix popper positioning (autoUpdate) observes the trigger/content with
 // ResizeObserver, which jsdom does not provide.
@@ -71,10 +72,9 @@ function trigger(): HTMLButtonElement {
  */
 async function openDropdown(): Promise<HTMLButtonElement> {
   const btn = trigger()
-  await act(async () => {
+  await withVirtualTimers(() => {
     btn.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-    await new Promise((r) => setTimeout(r, 10))
-  })
+  }, 10)
   return btn
 }
 

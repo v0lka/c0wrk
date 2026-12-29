@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/v0lka/fl1nt/proxy"
 )
@@ -600,15 +599,26 @@ func TestCheck_DebugLogsSelection(t *testing.T) {
 
 func TestCheck_RespectsContextCancellation(t *testing.T) {
 	t.Parallel()
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(50 * time.Millisecond)
-		_, _ = w.Write([]byte(releasePayload("v1.2.4", allPlatformAssets("v1.2.4")...)))
+	// The handler holds the response until the client gives up, so the
+	// cancellation lands mid-request deterministically instead of racing a
+	// timer on the server.
+	entered := make(chan struct{}, 1)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done()
 	}))
 	defer ts.Close()
 
 	c := newTestChecker(t, ts, "v1.2.3", "")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	go func() {
+		<-entered
+		cancel()
+	}()
 
 	_, err := c.Check(ctx)
 	if err == nil {

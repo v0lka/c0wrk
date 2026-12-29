@@ -141,10 +141,11 @@ func TestInlineStepLifecycle_CompleteStep_StartedStepReportsNonZeroDuration(t *t
 	})
 
 	lc := newInlineStepLifecycle(emitter, bb)
+	lc.now = stepClock(time.Unix(1_700_000_000, 0))
 
-	// Start the step, then wait a measurable amount before completing.
+	// Start the step, then advance the injected clock: the duration is exact,
+	// not a measurement of a sleep.
 	lc.onChecklistUpdate("step_1", []agent.TodoItem{{Text: "A", Checked: false}})
-	time.Sleep(15 * time.Millisecond)
 	lc.completeStep("step_1", true, "")
 
 	if len(emitter.planStepCompletes) != 1 {
@@ -184,10 +185,10 @@ func TestInlineStepLifecycle_CompleteAll_StartedStepReportsNonZeroDuration(t *te
 	})
 
 	lc := newInlineStepLifecycle(emitter, bb)
+	lc.now = stepClock(time.Unix(1_700_000_000, 0))
 
 	// Start the step, then let the finish fallback auto-complete it.
 	lc.onChecklistUpdate("step_1", []agent.TodoItem{{Text: "A", Checked: false}})
-	time.Sleep(15 * time.Millisecond)
 	lc.completeAll(true, "")
 
 	if len(emitter.planStepCompletes) != 1 {
@@ -817,5 +818,16 @@ func TestChecklistGuard_DeclareFirstRejectsStandalone(t *testing.T) {
 	got := guard("")
 	if got != wantStandaloneRejection {
 		t.Fatalf("declare-first run must reject a standalone checklist, got %q", got)
+	}
+}
+
+// stepClock returns a deterministic clock that advances one second per read, so
+// a step started on one call and completed on the next has a one-second
+// duration without the test sleeping for it.
+func stepClock(base time.Time) func() time.Time {
+	var reads int
+	return func() time.Time {
+		reads++
+		return base.Add(time.Duration(reads) * time.Second)
 	}
 }

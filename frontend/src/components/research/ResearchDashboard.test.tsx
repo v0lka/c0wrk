@@ -28,6 +28,7 @@ import type {
   ResearchLogEntry,
   ResearchGraphResponse,
 } from '@/types/models'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 const { sendSpy } = vi.hoisted(() => ({ sendSpy: vi.fn() }))
 
@@ -506,10 +507,9 @@ describe('ResearchPanel — header + View Artifacts', () => {
 
   async function openArtifactsMenu(container: HTMLElement): Promise<HTMLElement> {
     const trigger = viewArtifactsTrigger(container)
-    await act(async () => {
+    await withVirtualTimers(() => {
       trigger.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-      await new Promise((r) => setTimeout(r, 10))
-    })
+    }, 10)
     const menu = document.body.querySelector('[role="menu"]')
     expect(menu).not.toBeNull()
     return menu as HTMLElement
@@ -643,11 +643,10 @@ describe('ResearchPanel — prior-art Deep read', () => {
     useResearchStore.getState().loadStatus(status, 'p1')
 
     const container = await render(<ResearchPanel />)
-    await act(async () => {
+    await withVirtualTimers(() => {
       container
         .querySelector<HTMLButtonElement>('[data-testid="research-prior-art-deep-read"]')!
         .click()
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     expect(sendSpy).toHaveBeenCalledTimes(1)

@@ -29,6 +29,7 @@ vi.mock('@/lib/logger', () => ({
 import { VectorIndexSettings } from './VectorIndexSettings'
 import { useVectorIndexStore } from '@/stores/vectorIndexStore'
 import type { VectorIndexStatus } from '@/types/models'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 // Radix dropdown-menu popper positioning observes elements with
 // ResizeObserver, which jsdom does not provide.
@@ -105,10 +106,13 @@ const render = () =>
 /** Flush the mount-time loads plus any settled microtasks. */
 const flush = () => act(async () => {})
 
-/** Wait out the 500ms save debounce with real timers inside an act. */
-const waitForSave = () => act(async () => {
-  await new Promise((r) => setTimeout(r, 650))
-})
+/** The save debounce window: the change that arms it must run inside the
+ *  SAME virtual-time window (pickOption/typeDevice's `settleMs`) so the timer
+ *  is on the virtual clock; a bare advance sees no timer at all. */
+const SAVE_DEBOUNCE_MS = 650
+
+/** Let a virtual-time window elapse on its own (for paths that arm no save). */
+const waitForSave = () => withVirtualTimers(() => {}, SAVE_DEBOUNCE_MS)
 
 const text = () => container.textContent ?? ''
 
@@ -125,35 +129,44 @@ async function openMenu(ariaLabel: string): Promise<void> {
   if (!trigger) throw new Error(`${ariaLabel} dropdown not found`)
   // Radix's DropdownMenuTrigger toggles on `pointerdown`, not `click`; the
   // awaited act also lets Radix install its document-level listeners.
-  await act(async () => {
+  await withVirtualTimers(() => {
     trigger.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-    await new Promise((r) => setTimeout(r, 10))
-  })
+  }, 10)
 }
 
-/** Open the combobox with `ariaLabel` and click its `optionLabel` option. */
-async function pickOption(ariaLabel: string, optionLabel: string): Promise<void> {
-  await openMenu(ariaLabel)
+/** Find an option in the combobox menu `ariaLabel` has just opened. */
+function findOption(ariaLabel: string, optionLabel: string): HTMLElement {
   const items = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'))
   // Exact match first: "CPU" is a substring of "Auto (CUDA → CPU fallback)",
   // and clicking the already-selected option is a no-op by design.
   const option = items.find((o) => o.textContent?.trim() === optionLabel)
     ?? items.find((o) => o.textContent?.includes(optionLabel))
   if (!option) throw new Error(`Option "${optionLabel}" not found in ${ariaLabel} menu`)
-  await act(async () => {
-    option.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-  })
+  return option
 }
 
-/** Type into the numeric device input via the native value setter. */
-async function typeDevice(value: string): Promise<void> {
+/** Open the combobox with `ariaLabel` and click its `optionLabel` option.
+ *  `settleMs` runs the click inside the same virtual-time window the save
+ *  debounce it arms lives on, so the save lands deterministically (see
+ *  src/test/virtualTime.ts) with no real 500 ms wait. */
+async function pickOption(ariaLabel: string, optionLabel: string, settleMs = 0): Promise<void> {
+  await openMenu(ariaLabel)
+  const option = findOption(ariaLabel, optionLabel)
+  await withVirtualTimers(() => {
+    option.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  }, settleMs)
+}
+
+/** Type into the numeric device input via the native value setter.
+ *  `settleMs` virtualizes the save debounce the input arms (see pickOption). */
+async function typeDevice(value: string, settleMs = 0): Promise<void> {
   const input = container.querySelector<HTMLInputElement>('input[aria-label="Embedder GPU device"]')
   if (!input) throw new Error('device input not found')
   const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!
-  await act(async () => {
+  await withVirtualTimers(() => {
     setter.call(input, value)
     input.dispatchEvent(new Event('input', { bubbles: true }))
-  })
+  }, settleMs)
 }
 
 describe('VectorIndexSettings — render', () => {
@@ -264,10 +277,14 @@ describe('VectorIndexSettings — save flow', () => {
     await render()
     await flush()
 
-    await pickOption('Embedder execution provider', 'CPU')
+    await openMenu('Embedder execution provider')
+    const option = findOption('Embedder execution provider', 'CPU')
+    await withVirtualTimers(() => {
+      option.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      // Still inside the debounce window: nothing has been saved yet.
+      expect(mocks.updateVectorIndexSettings).not.toHaveBeenCalled()
+    }, SAVE_DEBOUNCE_MS)
 
-    expect(mocks.updateVectorIndexSettings).not.toHaveBeenCalled()
-    await waitForSave()
     expect(mocks.updateVectorIndexSettings).toHaveBeenCalledTimes(1)
     expect(mocks.updateVectorIndexSettings).toHaveBeenCalledWith({
       execution_provider: 'cpu',
@@ -291,8 +308,7 @@ describe('VectorIndexSettings — save flow', () => {
     await render()
     await flush()
 
-    await pickOption('Embedder GPU device', 'NVIDIA GeForce RTX 3090')
-    await waitForSave()
+    await pickOption('Embedder GPU device', 'NVIDIA GeForce RTX 3090', SAVE_DEBOUNCE_MS)
 
     expect(mocks.updateVectorIndexSettings).toHaveBeenCalledWith({
       execution_provider: 'auto',
@@ -305,8 +321,7 @@ describe('VectorIndexSettings — save flow', () => {
     await render()
     await flush()
 
-    await typeDevice('2')
-    await waitForSave()
+    await typeDevice('2', SAVE_DEBOUNCE_MS)
 
     expect(mocks.updateVectorIndexSettings).toHaveBeenCalledWith({
       execution_provider: 'auto',
@@ -371,8 +386,7 @@ describe('VectorIndexSettings — save flow', () => {
     await render()
     await flush()
 
-    await pickOption('Embedder execution provider', 'OpenVINO (Intel GPU)')
-    await waitForSave()
+    await pickOption('Embedder execution provider', 'OpenVINO (Intel GPU)', SAVE_DEBOUNCE_MS)
 
     expect(mocks.updateVectorIndexSettings).toHaveBeenCalledWith({
       execution_provider: 'openvino',
@@ -416,8 +430,7 @@ describe('VectorIndexSettings — save flow', () => {
     await render()
     await flush()
 
-    await pickOption('Embedder execution provider', 'CPU')
-    await waitForSave()
+    await pickOption('Embedder execution provider', 'CPU', SAVE_DEBOUNCE_MS)
 
     expect(text()).toContain('Failed to save vector index settings')
   })
@@ -980,8 +993,7 @@ describe('VectorIndexSettings — coreml host (data-driven macOS controls)', () 
     await render()
     await flush()
 
-    await pickOption('Embedder execution provider', 'CoreML (Apple Silicon)')
-    await waitForSave()
+    await pickOption('Embedder execution provider', 'CoreML (Apple Silicon)', SAVE_DEBOUNCE_MS)
 
     expect(mocks.updateVectorIndexSettings).toHaveBeenCalledWith({
       execution_provider: 'coreml',
@@ -1044,8 +1056,7 @@ describe('VectorIndexSettings — directml host (data-driven windows controls)',
     await render()
     await flush()
 
-    await pickOption('Embedder execution provider', 'DirectML (any GPU)')
-    await waitForSave()
+    await pickOption('Embedder execution provider', 'DirectML (any GPU)', SAVE_DEBOUNCE_MS)
 
     expect(mocks.updateVectorIndexSettings).toHaveBeenCalledWith({
       execution_provider: 'directml',
@@ -1059,8 +1070,7 @@ describe('VectorIndexSettings — directml host (data-driven windows controls)',
     await render()
     await flush()
 
-    await typeDevice('2')
-    await waitForSave()
+    await typeDevice('2', SAVE_DEBOUNCE_MS)
 
     expect(mocks.updateVectorIndexSettings).toHaveBeenCalledWith({
       execution_provider: 'directml',

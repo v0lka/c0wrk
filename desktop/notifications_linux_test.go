@@ -285,6 +285,7 @@ func TestPlatformSignalRouting_DefaultAction(t *testing.T) {
 	conn := &fakeDBusConn{}
 	results := withFakeBus(t, conn)
 	st := &platformNotificationState{}
+	gate := watchPump(st)
 	if err := st.send(wailsRuntime.NotificationOptions{
 		ID:    "wails-id-7",
 		Title: "t",
@@ -299,9 +300,10 @@ func TestPlatformSignalRouting_DefaultAction(t *testing.T) {
 		Body: []any{uint32(1), "default"},
 	})
 
-	awaitCondition(t, "default action dispatched", func() bool {
-		return len(results.snapshot()) == 1
-	})
+	gate.awaitDispatched(t, 1)
+	if got := len(results.snapshot()); got != 1 {
+		t.Fatalf("default action delivered %d result(s), want 1", got)
+	}
 	res := results.snapshot()[0]
 	if res.Response.ID != "wails-id-7" {
 		t.Errorf("routed notification id = %q, want wails-id-7", res.Response.ID)
@@ -314,18 +316,24 @@ func TestPlatformSignalRouting_DefaultAction(t *testing.T) {
 	}
 
 	// A second activation of the same id must not double-deliver (the
-	// pending entry was consumed).
+	// pending entry was consumed). awaitDispatched consumed only the dispatch
+	// signal, so the pump's handled token for the first emission is still
+	// buffered: wait for the SECOND one.
 	conn.emitSignal(t, &dbus.Signal{
 		Name: dbusNotificationsInterface + ".ActionInvoked",
 		Body: []any{uint32(1), "default"},
 	})
-	awaitQuiet(t, func() bool { return len(results.snapshot()) > 1 })
+	gate.awaitHandled(t, 2)
+	if got := len(results.snapshot()); got != 1 {
+		t.Errorf("second activation delivered again: %d result(s), want 1", got)
+	}
 }
 
 func TestPlatformSignalRouting_Reason2Quirk(t *testing.T) {
 	conn := &fakeDBusConn{}
 	results := withFakeBus(t, conn)
 	st := &platformNotificationState{}
+	gate := watchPump(st)
 	if err := st.send(wailsRuntime.NotificationOptions{ID: "n-close", Title: "t", Body: "b"}, results.dispatch, dbusNotificationTimeoutDefault, testLogger()); err != nil {
 		t.Fatalf("send failed: %v", err)
 	}
@@ -336,9 +344,10 @@ func TestPlatformSignalRouting_Reason2Quirk(t *testing.T) {
 		Name: dbusNotificationsInterface + ".NotificationClosed",
 		Body: []any{uint32(1), uint32(2)},
 	})
-	awaitCondition(t, "reason-2 close dispatched", func() bool {
-		return len(results.snapshot()) == 1
-	})
+	gate.awaitDispatched(t, 1)
+	if got := len(results.snapshot()); got != 1 {
+		t.Fatalf("reason-2 close delivered %d result(s), want 1", got)
+	}
 	if got := results.snapshot()[0].Response.ID; got != "n-close" {
 		t.Errorf("routed id = %q, want n-close", got)
 	}
@@ -348,6 +357,7 @@ func TestPlatformSignalRouting_OtherCloseReasonsIgnored(t *testing.T) {
 	conn := &fakeDBusConn{}
 	results := withFakeBus(t, conn)
 	st := &platformNotificationState{}
+	gate := watchPump(st)
 	if err := st.send(wailsRuntime.NotificationOptions{ID: "n-timeout", Title: "t", Body: "b"}, results.dispatch, dbusNotificationTimeoutDefault, testLogger()); err != nil {
 		t.Fatalf("send failed: %v", err)
 	}
@@ -356,20 +366,27 @@ func TestPlatformSignalRouting_OtherCloseReasonsIgnored(t *testing.T) {
 		Name: dbusNotificationsInterface + ".NotificationClosed",
 		Body: []any{uint32(1), uint32(1)},
 	})
-	awaitQuiet(t, func() bool { return len(results.snapshot()) > 0 })
+	gate.awaitHandled(t, 1)
+	if got := len(results.snapshot()); got != 0 {
+		t.Errorf("expired close (reason 1) delivered %d result(s), want 0", got)
+	}
 
 	// Foreign notification ids never route anywhere.
 	conn.emitSignal(t, &dbus.Signal{
 		Name: dbusNotificationsInterface + ".ActionInvoked",
 		Body: []any{uint32(999), "default"},
 	})
-	awaitQuiet(t, func() bool { return len(results.snapshot()) > 0 })
+	gate.awaitHandled(t, 1)
+	if got := len(results.snapshot()); got != 0 {
+		t.Errorf("foreign notification id delivered %d result(s), want 0", got)
+	}
 }
 
 func TestPlatformSignalRouting_NonDefaultActionIgnored(t *testing.T) {
 	conn := &fakeDBusConn{}
 	results := withFakeBus(t, conn)
 	st := &platformNotificationState{}
+	gate := watchPump(st)
 	if err := st.send(wailsRuntime.NotificationOptions{ID: "n-x", Title: "t", Body: "b"}, results.dispatch, dbusNotificationTimeoutDefault, testLogger()); err != nil {
 		t.Fatalf("send failed: %v", err)
 	}
@@ -377,7 +394,10 @@ func TestPlatformSignalRouting_NonDefaultActionIgnored(t *testing.T) {
 		Name: dbusNotificationsInterface + ".ActionInvoked",
 		Body: []any{uint32(1), "some-category-action"},
 	})
-	awaitQuiet(t, func() bool { return len(results.snapshot()) > 0 })
+	gate.awaitHandled(t, 1)
+	if got := len(results.snapshot()); got != 0 {
+		t.Errorf("non-default action delivered %d result(s), want 0", got)
+	}
 }
 
 func TestPlatformTeardown_ClosesConnectionAndStopsPump(t *testing.T) {
@@ -437,33 +457,50 @@ func TestCleanupNotifications_TeardownOwnTransport(t *testing.T) {
 	}
 }
 
-// awaitCondition polls cond until it holds (bounded), failing the test on
-// timeout — the signal pump runs on its own goroutine.
-func awaitCondition(t *testing.T, what string, cond func() bool) {
+// pumpGate joins the transport's asynchronous side instead of sampling it:
+// the pump reports every routed signal once the handlers ran (and any
+// off-pump dispatch goroutine was started), and the dispatch goroutine
+// reports once the App callback returned. "The signal was fully handled and
+// nothing else will follow" is then a channel receive — a poll loop would be
+// wall-clock synchronization and a grace period could only guess.
+type pumpGate struct {
+	handled    chan struct{}
+	dispatched chan struct{}
+}
+
+// watchPump installs the gate on st; call it before the first send (the dial
+// starts the pump and its dispatch goroutines).
+func watchPump(st *platformNotificationState) *pumpGate {
+	g := &pumpGate{
+		handled:    make(chan struct{}, 64),
+		dispatched: make(chan struct{}, 64),
+	}
+	st.testSignalHandled = func() { g.handled <- struct{}{} }
+	st.testDispatchDone = func() { g.dispatched <- struct{}{} }
+	return g
+}
+
+// pumpGateWatchdog bounds the gate awaits: a hang diagnosis window, never an
+// elapsed-time assertion.
+const pumpGateWatchdog = 10 * time.Second
+
+// awaitHandled parks until the pump finished routing n signals.
+func (g *pumpGate) awaitHandled(t *testing.T, n int) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
+	for range n {
+		if _, ok := awaitWithin(g.handled, pumpGateWatchdog); !ok {
+			t.Fatalf("timed out waiting for the signal pump to route %d signal(s)", n)
 		}
-		time.Sleep(2 * time.Millisecond)
 	}
 }
 
-// awaitQuiet asserts cond stays false for a short grace period (pump
-// goroutines may lag; we verify the absence of delivery, so a bounded wait
-// is the strongest honest check).
-func awaitQuiet(t *testing.T, cond func() bool) {
+// awaitDispatched parks until n off-pump App callbacks returned.
+func (g *pumpGate) awaitDispatched(t *testing.T, n int) {
 	t.Helper()
-	deadline := time.Now().Add(100 * time.Millisecond)
-	for !time.Now().After(deadline) {
-		if cond() {
-			t.Fatalf("unexpected condition became true")
+	for range n {
+		if _, ok := awaitWithin(g.dispatched, pumpGateWatchdog); !ok {
+			t.Fatalf("timed out waiting for %d notification callback(s) to return", n)
 		}
-		time.Sleep(2 * time.Millisecond)
-	}
-	if cond() {
-		t.Fatalf("unexpected condition became true after the grace period")
 	}
 }
 
@@ -716,6 +753,7 @@ func TestPlatformSignalRouting_MalformedSignalsIgnored(t *testing.T) {
 	conn := &fakeDBusConn{}
 	results := withFakeBus(t, conn)
 	st := &platformNotificationState{}
+	gate := watchPump(st)
 	if err := st.send(wailsRuntime.NotificationOptions{
 		ID:    "n-malformed",
 		Title: "t", Body: "b",
@@ -735,7 +773,10 @@ func TestPlatformSignalRouting_MalformedSignalsIgnored(t *testing.T) {
 	} {
 		conn.emitSignal(t, sig)
 	}
-	awaitQuiet(t, func() bool { return len(results.snapshot()) > 0 })
+	gate.awaitHandled(t, 7)
+	if got := len(results.snapshot()); got != 0 {
+		t.Errorf("malformed signals delivered %d result(s), want 0", got)
+	}
 
 	// The pending entry survived the garbage: a well-formed activation for
 	// the same id still routes with its routing data intact.
@@ -743,9 +784,10 @@ func TestPlatformSignalRouting_MalformedSignalsIgnored(t *testing.T) {
 		Name: dbusNotificationsInterface + ".ActionInvoked",
 		Body: []any{uint32(1), "default"},
 	})
-	awaitCondition(t, "default action after malformed signals", func() bool {
-		return len(results.snapshot()) == 1
-	})
+	gate.awaitDispatched(t, 1)
+	if got := len(results.snapshot()); got != 1 {
+		t.Fatalf("default action after malformed signals delivered %d result(s), want 1", got)
+	}
 	res := results.snapshot()[0]
 	if res.Response.ID != "n-malformed" {
 		t.Errorf("routed id = %q, want n-malformed", res.Response.ID)
@@ -763,6 +805,7 @@ func TestPlatformSignalRouting_CloseReasons3And4Ignored(t *testing.T) {
 	conn := &fakeDBusConn{}
 	results := withFakeBus(t, conn)
 	st := &platformNotificationState{}
+	gate := watchPump(st)
 	if err := st.send(wailsRuntime.NotificationOptions{ID: "n-reasons", Title: "t", Body: "b"}, results.dispatch, dbusNotificationTimeoutDefault, testLogger()); err != nil {
 		t.Fatalf("send failed: %v", err)
 	}
@@ -775,7 +818,10 @@ func TestPlatformSignalRouting_CloseReasons3And4Ignored(t *testing.T) {
 		Name: dbusNotificationsInterface + ".NotificationClosed",
 		Body: []any{uint32(1), uint32(4)},
 	})
-	awaitQuiet(t, func() bool { return len(results.snapshot()) > 0 })
+	gate.awaitHandled(t, 2)
+	if got := len(results.snapshot()); got != 0 {
+		t.Errorf("reasons 3/4 closes delivered %d result(s), want 0", got)
+	}
 
 	st.mu.Lock()
 	pending := len(st.pending)
@@ -789,7 +835,10 @@ func TestPlatformSignalRouting_CloseReasons3And4Ignored(t *testing.T) {
 		Name: dbusNotificationsInterface + ".NotificationClosed",
 		Body: []any{uint32(1), uint32(2)},
 	})
-	awaitQuiet(t, func() bool { return len(results.snapshot()) > 0 })
+	gate.awaitHandled(t, 1)
+	if got := len(results.snapshot()); got != 0 {
+		t.Errorf("consumed id delivered %d result(s) after a reason-2 close, want 0", got)
+	}
 }
 
 // TestPlatformSignalRouting_IntegrationThroughNotificationCallback wires the
@@ -803,6 +852,7 @@ func TestPlatformSignalRouting_IntegrationThroughNotificationCallback(t *testing
 	withFakeBus(t, conn)
 	f := newNotificationsFixture(t)
 	st := &platformNotificationState{}
+	gate := watchPump(st)
 	if err := st.send(wailsRuntime.NotificationOptions{
 		ID:    "n-int",
 		Title: "t", Body: "b",
@@ -815,7 +865,10 @@ func TestPlatformSignalRouting_IntegrationThroughNotificationCallback(t *testing
 		Name: dbusNotificationsInterface + ".ActionInvoked",
 		Body: []any{uint32(1), "default"},
 	})
-	awaitCondition(t, "notification_clicked emitted", func() bool { return f.emitCount() == 1 })
+	gate.awaitDispatched(t, 1)
+	if got := f.emitCount(); got != 1 {
+		t.Fatalf("notification_clicked emitted %d time(s), want 1", got)
+	}
 
 	f.mu.Lock()
 	showCalls := f.showCalls
@@ -833,7 +886,10 @@ func TestPlatformSignalRouting_IntegrationThroughNotificationCallback(t *testing
 
 	// An error result dies at the callback boundary: no second reveal/emit.
 	f.app.notificationCallback(wailsRuntime.NotificationResult{Error: errors.New("malformed payload")})
-	awaitQuiet(t, func() bool { return f.emitCount() > 1 })
+	// The callback is synchronous here, so its boundary check needs no wait.
+	if got := f.emitCount(); got != 1 {
+		t.Errorf("error result emitted again: %d notification_clicked events, want 1", got)
+	}
 }
 
 // TestLiveDBusNotification is the opt-in end-to-end check against the REAL
@@ -999,6 +1055,7 @@ func TestPumpRoutesToItsOwnDispatch(t *testing.T) {
 		1: {wailsID: "from-first-dial", sentAt: time.Now()},
 		2: {wailsID: "from-second-dial", sentAt: time.Now()},
 	}}
+	gate := watchPump(st)
 
 	var first, second notificationResults
 	ch1 := make(chan *dbus.Signal, 1)
@@ -1017,9 +1074,13 @@ func TestPumpRoutesToItsOwnDispatch(t *testing.T) {
 		Body: []any{uint32(2), dbusDefaultActionKey},
 	}
 
-	awaitCondition(t, "both pumps dispatched", func() bool {
-		return len(first.snapshot()) == 1 && len(second.snapshot()) == 1
-	})
+	gate.awaitDispatched(t, 2)
+	if got := len(first.snapshot()); got != 1 {
+		t.Fatalf("first pump dispatched %d result(s), want 1", got)
+	}
+	if got := len(second.snapshot()); got != 1 {
+		t.Fatalf("second pump dispatched %d result(s), want 1", got)
+	}
 	if got := first.snapshot()[0].Response.ID; got != "from-first-dial" {
 		t.Errorf("first pump routed %q, want from-first-dial", got)
 	}
@@ -1099,6 +1160,10 @@ func (b *blockingMatchConn) AddMatchSignal(options ...dbus.MatchOption) error {
 	return b.fakeDBusConn.AddMatchSignal(options...)
 }
 
+// teardownDialWatchdog bounds the two waits below: a hang diagnosis window,
+// never an elapsed-time assertion.
+const teardownDialWatchdog = 5 * time.Second
+
 // TestTeardownDuringDialDoesNotWedgeAndDoesNotPublish pins the #134 fix: the
 // dial (and the match registration inside it) runs WITHOUT s.mu, so the
 // shutdown path's teardown must complete while a deadline-less dial is parked
@@ -1132,24 +1197,17 @@ func TestTeardownDuringDialDoesNotWedgeAndDoesNotPublish(t *testing.T) {
 		st.teardown()
 		close(teardownDone)
 	}()
-	teardownWatch := time.NewTimer(5 * time.Second)
-	defer teardownWatch.Stop()
-	select {
-	case <-teardownDone:
-	case <-teardownWatch.C:
+	if _, ok := awaitWithin(teardownDone, teardownDialWatchdog); !ok {
 		t.Fatal("teardown blocked behind an in-flight dial: s.mu is held across the dial")
 	}
 
 	close(blk.release)
-	sendWatch := time.NewTimer(5 * time.Second)
-	defer sendWatch.Stop()
-	select {
-	case err := <-sendDone:
-		if err == nil {
-			t.Fatal("expected the send racing the teardown to be refused")
-		}
-	case <-sendWatch.C:
+	sendErr, ok := awaitWithin(sendDone, teardownDialWatchdog)
+	if !ok {
 		t.Fatal("send did not complete after the teardown-during-dial race")
+	}
+	if sendErr == nil {
+		t.Fatal("expected the send racing the teardown to be refused")
 	}
 
 	st.mu.Lock()

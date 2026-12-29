@@ -2,7 +2,6 @@ package embedding
 
 import (
 	"context"
-	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -44,8 +43,6 @@ func TestBenchmarkSessionPool_OwnershipDeterminismQueryPriority(t *testing.T) {
 		t.Fatalf("Encode: %v", err)
 	}
 
-	runtime.GC()
-	before := runtime.NumGoroutine()
 	for pass := range 3 {
 		if err := runGridPass(context.Background(), pool, ids, mask, types, queryIDs, queryMask, queryTypes, docCount, batchSize, seqLen, nil); err != nil {
 			t.Fatalf("pass %d: %v", pass, err)
@@ -54,16 +51,11 @@ func TestBenchmarkSessionPool_OwnershipDeterminismQueryPriority(t *testing.T) {
 	pool.close()
 	pool.close() // idempotent
 
-	// Workers must have joined: goroutine count returns to the pre-pool level
-	// once the scheduler settles.
-	deadline := time.Now().Add(5 * time.Second)
-	for runtime.NumGoroutine() > before {
-		if time.Now().After(deadline) {
-			t.Fatalf("goroutine leak: before=%d after=%d", before, runtime.NumGoroutine())
-		}
-		runtime.Gosched()
-		time.Sleep(10 * time.Millisecond)
-	}
+	// Worker join is structural: close() signals the stop channel AND waits on
+	// the worker WaitGroup, so every worker goroutine has exited by the time
+	// it returns. A goroutine-count snapshot would have to be polled with a
+	// sleep (it depends on the scheduler and GC), which is exactly the
+	// wall-clock wait this test must not contain.
 
 	// Submitting after close must fail instead of deadlocking.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

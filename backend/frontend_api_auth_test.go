@@ -168,6 +168,10 @@ type authPayloadEvent struct {
 type authEventRecorder struct {
 	mu     sync.Mutex
 	events []authPayloadEvent
+	// changed is closed and replaced on every emission so waiters block on a
+	// broadcast instead of polling the slice. Lazily created, so the zero
+	// value is usable.
+	changed chan struct{}
 }
 
 func (r *authEventRecorder) emit(name string, args ...any) {
@@ -179,10 +183,14 @@ func (r *authEventRecorder) emit(name string, args ...any) {
 	}
 	r.mu.Lock()
 	r.events = append(r.events, authPayloadEvent{name: name, data: data})
+	if r.changed != nil {
+		close(r.changed)
+		r.changed = nil
+	}
 	r.mu.Unlock()
 }
 
-// waitForState polls until one event with the given state was captured, then
+// waitForState waits until one event with the given state was captured, then
 // returns it. The sign-in runs on a background goroutine, so tests must
 // synchronize instead of asserting immediately.
 func (r *authEventRecorder) waitForState(t *testing.T, state string) ChatGPTAuthEventData {
@@ -207,10 +215,14 @@ func (r *authEventRecorder) states() []string {
 // state was captured, then returns it — the two-instance tests must not
 // confuse one instance's transition with another's. An empty instance
 // matches any instance (waitForState's original contract).
+//
+// It blocks on the recorder's broadcast channel (closed by every emission),
+// so the only timer involved is the hang watchdog.
 func (r *authEventRecorder) waitForInstanceState(t *testing.T, instance, state string) ChatGPTAuthEventData {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	watchdog := time.NewTimer(2 * time.Second)
+	defer watchdog.Stop()
+	for {
 		r.mu.Lock()
 		for _, e := range r.events {
 			if e.name == EventChatGPTAuthState && e.data.State == state && (instance == "" || e.data.Instance == instance) {
@@ -218,12 +230,19 @@ func (r *authEventRecorder) waitForInstanceState(t *testing.T, instance, state s
 				return e.data
 			}
 		}
+		if r.changed == nil {
+			r.changed = make(chan struct{})
+		}
+		changed := r.changed
 		r.mu.Unlock()
-		time.Sleep(2 * time.Millisecond)
+		select {
+		case <-changed:
+		case <-watchdog.C:
+			t.Fatalf("timed out waiting for %s event (instance %q state %q); captured: %v",
+				EventChatGPTAuthState, instance, state, r.instanceStates())
+			return ChatGPTAuthEventData{}
+		}
 	}
-	t.Fatalf("timed out waiting for %s event (instance %q state %q); captured: %v",
-		EventChatGPTAuthState, instance, state, r.instanceStates())
-	return ChatGPTAuthEventData{}
 }
 
 // instanceStates lists "instance:state" pairs in capture order.

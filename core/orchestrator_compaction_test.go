@@ -379,16 +379,15 @@ func TestCompactConversationHistory_SummarizationUsesCompactionCallPurpose(t *te
 // collector (OrchestratorDeps.ServiceMetrics), not into a loose one.
 func TestManualCompaction_RecordsServiceMetrics(t *testing.T) {
 	caller := &mockLLMCaller{
-		// Spend measurable time: the TotalDuration > 0 assertion below reads a
-		// flat 0 on Windows when the mock answers instantly (coarse monotonic
-		// clock), see mockLLMCaller.delay.
-		delay: 20 * time.Millisecond,
 		callFn: func(ctx context.Context, req llm.ChatRequest) (*llm.ChatResponse, error) {
 			return &llm.ChatResponse{Message: llm.Message{Role: "assistant", Content: "SUMMARY"}}, nil
 		},
 	}
 	o, _ := newCompactionTestOrchestrator(caller)
+	// The collector's clock is a stepping seam: the TotalDuration > 0 assertion
+	// below then reads a deterministic duration with no wall-clock sleep.
 	metrics := newServiceMetrics()
+	metrics.now = steppingClock(100 * time.Millisecond)
 	o.serviceMetrics = metrics
 	o.SetConversationHistory(compactionHistory(30))
 

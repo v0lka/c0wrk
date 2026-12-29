@@ -22,6 +22,7 @@ import type {
   ResearchStatus,
   ResearchGraphResponse,
 } from '@/types/models'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 vi.mock('@/api/research', () => ({
   updateHypothesis: vi.fn(),
@@ -150,7 +151,7 @@ async function mountProbe(): Promise<void> {
   })
 }
 
-const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+const flush = () => withVirtualTimers(() => {})
 
 beforeEach(() => {
   vi.clearAllMocks()

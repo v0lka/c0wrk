@@ -4675,12 +4675,32 @@ func TestListProviderModels_EmptyProvider(t *testing.T) {
 type eventRecorder struct {
 	mu     sync.Mutex
 	events []string
+	// emitted is closed and replaced under mu by every recorded event, so a
+	// waiter is woken by the emission itself instead of polling for it.
+	emitted chan struct{}
 }
 
 func (r *eventRecorder) emit(name string, _ ...any) {
 	r.mu.Lock()
 	r.events = append(r.events, name)
+	prev := r.emitted
+	r.emitted = make(chan struct{})
 	r.mu.Unlock()
+	if prev != nil {
+		close(prev)
+	}
+}
+
+// nextEvent returns a channel closed by the next recorded event. Callers take
+// it BEFORE inspecting the recorded names, so an emission in between closes
+// the channel they hold instead of being lost.
+func (r *eventRecorder) nextEvent() <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.emitted == nil {
+		r.emitted = make(chan struct{})
+	}
+	return r.emitted
 }
 
 func (r *eventRecorder) has(name string) bool {
@@ -4701,20 +4721,26 @@ func (r *eventRecorder) names() []string {
 	return append([]string(nil), r.events...)
 }
 
-// waitFor polls for the named event until a 2s deadline. config:updated is
+// waitFor blocks until the named event has been recorded. config:updated is
 // dispatched asynchronously (emitConfigUpdated spawns a goroutine so the
 // Wails dispatch never runs under configMu), so tests asserting it must
-// synchronize instead of checking immediately after the RPC returns.
+// synchronize on the emission — the recorder broadcasts one wake-up per
+// recorded event, behind a hang watchdog that never decides absence.
 func (r *eventRecorder) waitFor(t *testing.T, name string) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	watchdog := time.NewTimer(10 * time.Second)
+	defer watchdog.Stop()
+	for {
+		next := r.nextEvent()
 		if r.has(name) {
 			return
 		}
-		time.Sleep(2 * time.Millisecond)
+		select {
+		case <-next:
+		case <-watchdog.C:
+			t.Fatalf("timed out waiting for event %q; captured events: %v", name, r.names())
+		}
 	}
-	t.Fatalf("timed out waiting for event %q; captured events: %v", name, r.names())
 }
 
 // newUpdateLLMConfigProjectHarness builds a FrontendAPI wired to a real
@@ -5099,6 +5125,29 @@ func TestUpdateLLMConfig_DeferredSavesSerializedInOrder(t *testing.T) {
 
 	firstRebuildStarted := make(chan struct{})
 	releaseFirst := make(chan struct{})
+	// Entry hook: each save reports that it reached its serialization point
+	// (before saveMu.Lock), so the mid-flight check below is a handshake
+	// instead of a wall-clock sample.
+	saveEnters := make(chan struct{}, 4)
+	f.configEnterHook = func(name string) {
+		if name != "UpdateLLMConfig" {
+			return
+		}
+		select {
+		case saveEnters <- struct{}{}:
+		default:
+		}
+	}
+	awaitSaveEnter := func() {
+		t.Helper()
+		watchdog := time.NewTimer(10 * time.Second)
+		defer watchdog.Stop()
+		select {
+		case <-saveEnters:
+		case <-watchdog.C:
+			t.Fatal("hang: a save never reached its serialization point")
+		}
+	}
 	mock.rebuildRouterHook = func(cfg *core.BuilderConfig) {
 		if cfg.LLM.DefaultModel == first {
 			select {
@@ -5119,6 +5168,7 @@ func TestUpdateLLMConfig_DeferredSavesSerializedInOrder(t *testing.T) {
 	}()
 
 	// Wait until the first save is parked inside its rebuild phase.
+	awaitSaveEnter()
 	select {
 	case <-firstRebuildStarted:
 	case <-time.After(10 * time.Second):
@@ -5133,9 +5183,10 @@ func TestUpdateLLMConfig_DeferredSavesSerializedInOrder(t *testing.T) {
 		})
 	}()
 
-	// While the first save is still mid-flight, the config must still reflect
-	// only the first save — the second save's mutation is held back by saveMu.
-	time.Sleep(50 * time.Millisecond)
+	// The second save has reached UpdateLLMConfig and can only mutate the
+	// config after acquiring saveMu, which the first save holds until
+	// releaseFirst — so the config must still reflect only the first save.
+	awaitSaveEnter()
 	f.configMu.RLock()
 	mid := f.config.LLM.DefaultModel
 	f.configMu.RUnlock()
@@ -5224,16 +5275,37 @@ func TestUpdateLLMConfig_RebuildNotRevertedByConcurrentConfigWriter(t *testing.T
 
 	// A config writer that is NOT serialized by saveMu races here. With the
 	// fix it must block on configMu until the LLM save's rebuild completes.
+	// The entry hook tells us the goroutine actually reached SelectModelProfile
+	// (before its configMu.Lock), so "it cannot have completed" is observed at
+	// a known point instead of after a wall-clock sample.
+	profileEnters := make(chan struct{}, 1)
+	f.configEnterHook = func(name string) {
+		if name != "SelectModelProfile" {
+			return
+		}
+		select {
+		case profileEnters <- struct{}{}:
+		default:
+		}
+	}
 	bDone := make(chan error, 1)
 	go func() {
 		bDone <- f.SelectModelProfile(config.ModelProfilesGenericProfileID)
 	}()
+	enterWatchdog := time.NewTimer(10 * time.Second)
+	defer enterWatchdog.Stop()
+	select {
+	case <-profileEnters:
+	case <-enterWatchdog.C:
+		close(releaseFirst)
+		t.Fatal("hang: SelectModelProfile never reached its serialization point")
+	}
 	select {
 	case err := <-bDone:
 		close(releaseFirst)
 		t.Fatalf("SelectModelProfile completed while UpdateLLMConfig was inside its rebuild phase — the rebuild snapshot can be stale (err=%v)", err)
-	case <-time.After(100 * time.Millisecond):
-		// Still blocked: expected under the fix.
+	default:
+		// Still blocked on configMu: expected under the fix.
 	}
 
 	close(releaseFirst)
@@ -6152,6 +6224,19 @@ func TestUpdateProxySettings_ConcurrentSavesSerialized(t *testing.T) {
 	firstEntered := make(chan struct{})
 	release := make(chan struct{})
 	var once sync.Once
+	// Entry hook: each save reports that it reached UpdateProxySettings (before
+	// saveMu.Lock), so the test knows both saves are queued at the
+	// serialization point instead of sampling the wall clock.
+	entries := make(chan struct{}, 2)
+	f.configEnterHook = func(name string) {
+		if name != "UpdateProxySettings" {
+			return
+		}
+		select {
+		case entries <- struct{}{}:
+		default:
+		}
+	}
 
 	mock.rebuildProxyHook = func(*core.BuilderConfig) {
 		cur := inFlight.Add(1)
@@ -6188,8 +6273,26 @@ func TestUpdateProxySettings_ConcurrentSavesSerialized(t *testing.T) {
 		wg.Wait()
 		t.Fatal("no proxy rebuild started")
 	}
-	// Give the second call a chance to (incorrectly) overlap.
-	time.Sleep(200 * time.Millisecond)
+	// Both saves have entered UpdateProxySettings. The first holds saveMu for
+	// its whole sequence, so the second can only reach the rebuild hook after
+	// release closes — an unserialized pair would overlap while we hold the
+	// first inside its propagation phase.
+	enterWatchdog := time.NewTimer(10 * time.Second)
+	defer enterWatchdog.Stop()
+	for range 2 {
+		select {
+		case <-entries:
+		case <-enterWatchdog.C:
+			close(release)
+			wg.Wait()
+			t.Fatal("hang: an UpdateProxySettings call never reached its serialization point")
+		}
+	}
+	if got := maxInFlight.Load(); got != 1 {
+		close(release)
+		wg.Wait()
+		t.Fatalf("max concurrent RebuildProxy calls while saveMu is held = %d, want 1", got)
+	}
 	close(release)
 	wg.Wait()
 

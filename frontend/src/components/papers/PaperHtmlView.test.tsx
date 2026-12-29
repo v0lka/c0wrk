@@ -11,6 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 const { readFileAsDataURLMock, openExternalURLMock } = vi.hoisted(() => ({
   readFileAsDataURLMock: vi.fn(),
@@ -62,8 +63,7 @@ let root: Root | null = null
 let container: HTMLDivElement | null = null
 
 async function settle(): Promise<void> {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0))
+  await withVirtualTimers(() => {
   })
 }
 

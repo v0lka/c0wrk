@@ -541,15 +541,37 @@ func TestSwitchProject_ConcurrentSwitchesSerialize(t *testing.T) {
 	go func() { errFirst <- h.api.SwitchProject(h.projectID) }()
 	<-inFirst // first switch is mid-body, holding switchMu
 
+	// The entry hook tells us the second switch actually reached
+	// SwitchProject (before the switch lock), so the exclusion check below is a
+	// handshake: once it is inside, the only way it could have completed is by
+	// acquiring switchMu, which the first switch holds until releaseFirst.
+	secondEntered := make(chan struct{}, 1)
+	h.api.switchEnterHook = func(id string) {
+		if id != second.ID {
+			return
+		}
+		select {
+		case secondEntered <- struct{}{}:
+		default:
+		}
+	}
 	errSecond := make(chan error, 1)
 	go func() { errSecond <- h.api.SwitchProject(second.ID) }()
+	enterWatchdog := time.NewTimer(10 * time.Second)
+	defer enterWatchdog.Stop()
+	select {
+	case <-secondEntered:
+	case <-enterWatchdog.C:
+		close(releaseFirst)
+		t.Fatal("hang: the second switch never reached SwitchProject")
+	}
 
 	// While the first switch is in progress the second must NOT be able to
-	// complete: switchMu must exclude it. Sample for 150ms.
+	// complete: switchMu must exclude it.
 	select {
 	case err := <-errSecond:
 		t.Fatalf("second switch completed while first was still in progress (switch serialization broken): %v", err)
-	case <-time.After(150 * time.Millisecond):
+	default:
 		// Expected: second switch is blocked on switchMu.
 	}
 

@@ -22,7 +22,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -222,29 +221,20 @@ func TestWSCapRejectsBeyondMax(t *testing.T) {
 		t.Fatalf("overflow body must be the error envelope, got %v (%v)", env, err)
 	}
 
-	// Closing one live connection frees exactly one slot.
+	// Closing one live connection frees exactly one slot. The read pump
+	// reclaims the connection asynchronously (real socket, so no synctest
+	// bubble): the server's release seam fires when the capacity gate admits
+	// another upgrade, so the wait is an event, not a poll.
+	freed := make(chan struct{}, 1)
+	srv.setWSReleased(func() {
+		select {
+		case freed <- struct{}{}:
+		default:
+		}
+	})
 	first := conns[0]
 	conns = conns[1:]
 	_ = first.Close()
-	// The read pump reclaims the connection asynchronously (real socket, so
-	// no synctest bubble): the freed slot is awaited through a completion
-	// channel behind a bounded hang watchdog — never a sleep. The poller
-	// self-terminates at its own deadline, and the buffered channel keeps
-	// the send from blocking after a watchdog failure.
-	freed := make(chan struct{}, 1)
-	go func() {
-		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
-			srv.wsMu.Lock()
-			live := len(srv.wsConns)
-			srv.wsMu.Unlock()
-			if live < maxWSConns {
-				freed <- struct{}{}
-				return
-			}
-			runtime.Gosched()
-		}
-	}()
 	select {
 	case <-freed:
 	case <-time.After(5 * time.Second):

@@ -57,6 +57,9 @@ func (stubDispatch) FuncParamProbe(f func() int) int { return f() }     //nolint
 type captureHandler struct {
 	mu      sync.Mutex
 	records []slog.Record
+	// arrived is closed and replaced by every handled record, so a test can
+	// block on the next record instead of polling for the count.
+	arrived chan struct{}
 }
 
 func (h *captureHandler) Enabled(_ context.Context, _ slog.Level) bool { return true }
@@ -64,7 +67,23 @@ func (h *captureHandler) Handle(_ context.Context, r slog.Record) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.records = append(h.records, r.Clone())
+	if h.arrived != nil {
+		close(h.arrived)
+	}
+	h.arrived = make(chan struct{})
 	return nil
+}
+
+// nextRecord returns a channel closed by the next handled record. Callers take
+// the channel BEFORE inspecting the records, so a record landing in between
+// closes the channel they hold rather than being lost.
+func (h *captureHandler) nextRecord() <-chan struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.arrived == nil {
+		h.arrived = make(chan struct{})
+	}
+	return h.arrived
 }
 func (h *captureHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
 func (h *captureHandler) WithGroup(string) slog.Handler      { return h }

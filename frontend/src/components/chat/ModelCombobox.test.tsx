@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 
 import { ModelCombobox } from './ModelCombobox'
 import { useInputModeStore } from '@/stores/inputModeStore'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 // Radix popper positioning (autoUpdate) observes the trigger/content with
 // ResizeObserver, which jsdom does not provide.
@@ -85,10 +86,9 @@ afterEach(() => {
 async function openDropdown(): Promise<HTMLButtonElement> {
   const trigger = container.querySelector('button')
   expect(trigger).not.toBeNull()
-  await act(async () => {
+  await withVirtualTimers(() => {
     trigger!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-    await new Promise((r) => setTimeout(r, 10))
-  })
+  }, 10)
   return trigger!
 }
 

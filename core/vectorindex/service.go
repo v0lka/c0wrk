@@ -390,6 +390,16 @@ type Service struct {
 	// per specs/domains/workspace.md (No Project reset).
 	openGen atomic.Int64
 
+	// noProjectApplied is closed and replaced under s.mu (write) whenever the
+	// No Project state is installed, so a test can await the landing of a
+	// queued reset instead of polling current.projectID. Guarded by s.mu.
+	noProjectApplied chan struct{}
+
+	// openStamped, when set by a test, is called with the fresh generation
+	// right after SetProject stamps it and before it takes s.mu — the window a
+	// queued reset during an open must be observed in. Nil in production.
+	openStamped func(gen int64)
+
 	// openPending counts SetProject critical sections in flight; the
 	// background No Project applier waits on openCond until it drains, so a
 	// queued reset is applied BY the open it was stamped with, never before
@@ -496,6 +506,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		embeddingFunc:             cfg.EmbeddingFunc,
 		batchEmbedder:             cfg.BatchEmbedder,
 		readyCh:                   make(chan struct{}),
+		noProjectApplied:          make(chan struct{}),
 		logger:                    logger,
 		telemetry:                 cfg.Telemetry,
 		hybridConfig:              ResolveHybridConfig(cfg.HybridConfig),
@@ -617,6 +628,9 @@ func (s *Service) SetProject(projectID, fullPath string, embeddingCachePaths ...
 	// same-generation one for the deferred applier (the open's last act).
 	s.openPending.Add(1)
 	gen := s.openGen.Add(1)
+	if hook := s.openStamped; hook != nil {
+		hook(gen)
+	}
 	s.mu.Lock()
 	s.dropSupersededNoProjectResetsLocked(gen)
 	// LIFO: the gen-scoped applier runs first (lock held), then the pending
@@ -811,7 +825,26 @@ func (s *Service) resetForNoProjectLocked(projectID string) {
 	// Publish the empty state explicitly: the background No Project applier
 	// reaches this path with no SetProject defer to publish for it.
 	s.publishIndexAvailabilityLocked()
+	// Wake every waiter: the No Project state has landed.
+	if s.noProjectApplied != nil {
+		close(s.noProjectApplied)
+	}
+	s.noProjectApplied = make(chan struct{})
 	s.logger.Info("project set for vector index", "projectID", projectID)
+}
+
+// noProjectAppliedCh returns a channel closed when the next No Project reset
+// lands. Callers take it BEFORE inspecting the state, so a landing in between
+// closes the channel they hold rather than being lost.
+func (s *Service) noProjectAppliedCh() <-chan struct{} {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.noProjectApplied == nil {
+		// A Service built by the maintenance-only constructor carries no
+		// broadcast: hand out an already-closed channel so waiters proceed.
+		return closedChan()
+	}
+	return s.noProjectApplied
 }
 
 // parkCurrentLocked retires the current project state (caller holds s.mu): it

@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 const (
@@ -362,26 +361,24 @@ func TestDownload_ContextCancellation(t *testing.T) {
 	// enough that the streaming loop is short; the handler respects the
 	// request context so the server shuts down promptly once the client bails.
 	assetBody := bytes.Repeat([]byte("y"), 256*1024)
+	streaming := make(chan struct{}, 1)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/"+testAssetName, func(w http.ResponseWriter, r *http.Request) {
 		flusher, _ := w.(http.Flusher)
-		for i := 0; i < len(assetBody); i += 4096 {
-			// Respect client cancellation so srv.Close() does not block.
-			if r.Context().Err() != nil {
-				return
-			}
-			end := i + 4096
-			if end > len(assetBody) {
-				end = len(assetBody)
-			}
-			if _, err := w.Write(assetBody[i:end]); err != nil {
-				return
-			}
-			if flusher != nil {
-				flusher.Flush()
-			}
-			time.Sleep(5 * time.Millisecond)
+		// Stream one chunk so the download is mid-body, then park on the
+		// request context: the test cancels only after the client has read
+		// bytes, so the abort is deterministic instead of timed.
+		if _, err := w.Write(assetBody[:4096]); err != nil {
+			return
 		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+		select {
+		case streaming <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done()
 	})
 	mux.HandleFunc("/"+testSumsName, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(sumsLine(sha256Hex(assetBody), testAssetName)))
@@ -390,9 +387,10 @@ func TestDownload_ContextCancellation(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	// Cancel shortly after the download starts.
+	defer cancel()
+	// Cancel as soon as the client is streaming body bytes.
 	go func() {
-		time.Sleep(50 * time.Millisecond)
+		<-streaming
 		cancel()
 	}()
 

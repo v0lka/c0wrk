@@ -199,10 +199,8 @@ func TestReadiness(t *testing.T) {
 			waitErr = svc.WaitReady(ctx)
 		}()
 
-		// Give goroutine time to start waiting.
-		time.Sleep(50 * time.Millisecond)
-
-		// Set ready.
+		// Set ready. readyCh is closed by the transition, so a waiter that
+		// reads it before or after this point returns nil — no settle needed.
 		svc.SetReady(true)
 		wg.Wait()
 

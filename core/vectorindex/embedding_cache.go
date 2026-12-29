@@ -119,6 +119,13 @@ type embeddingCache struct {
 	// mu-guarded accounting state: the seed goroutine sets it before taking
 	// mu.
 	seedInFlight atomic.Bool
+	// seedDone, when non-nil, is closed once the background seed walk started
+	// by seedAccountingAsync has finished — seeded or not. It is published
+	// before the walk starts and never cleared, so a caller that must observe
+	// the walk's FINAL accounting state can park on this channel instead of
+	// polling accountingSeeded. Atomic because the waiter must not take mu
+	// against a running walk.
+	seedDone atomic.Pointer[chan struct{}]
 	// reconcileEveryPuts is the forced-walk cadence; a separate field (set
 	// from embeddingCacheReconcileEveryPuts) so tests can tighten it.
 	reconcileEveryPuts int
@@ -273,7 +280,12 @@ func (c *embeddingCache) seedAccountingAsync() {
 	if !c.seedInFlight.CompareAndSwap(false, true) {
 		return // a seed walk is already running
 	}
+	done := make(chan struct{})
+	c.seedDone.Store(&done)
 	go func() {
+		// Registered first ⇒ runs last: the completion signal fires only
+		// after the accounting is applied and the in-flight flag is down.
+		defer close(done)
 		defer c.seedInFlight.Store(false)
 		files, total, err := scanCacheTree(c.root)
 		if err != nil {

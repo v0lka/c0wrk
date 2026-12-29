@@ -6,7 +6,8 @@ package backend
 // tree (the root carried by the executor context) while the user-facing RPCs
 // follow the Git-panel focus — regardless of which session is active.
 // Fixtures use real linked worktrees via internal/gittest; async index init
-// is awaited with bounded poll watchdogs, never sleeps.
+// is awaited through lifecycle barriers and fsnotify events (hang watchdogs
+// only), never sleeps or wall-clock polls.
 
 import (
 	"bytes"
@@ -18,10 +19,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/fsnotify/fsnotify"
 	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/project"
 	"github.com/v0lka/c0wrk/backend/session"
@@ -310,38 +313,58 @@ func TestManagerForContext_RoutesSessionTreePerSession(t *testing.T) {
 
 	// The shared store carries A's per-root overlay (branches/branch_root_*).
 	// WaitReady flips when the corpus BUILD settles — the overlay open and
-	// the adoption pass continue briefly after — so the disk effect is
-	// awaited with a bounded poll (watchdog), never a naked sleep.
+	// the adoption pass continue briefly after — so the disk effect is awaited
+	// as a directory EVENT (fsnotify), never a poll: the watch is armed on the
+	// branches directory before the managers run, so an overlay created in
+	// between is delivered rather than missed. The only timer is a hang
+	// watchdog.
 	shared := config.ProjectVectorIndexPath(h.agentDir, h.proj.ID)
+	branchesDir := filepath.Join(shared, "branches")
+	if err := os.MkdirAll(branchesDir, 0o755); err != nil {
+		t.Fatalf("prepare shared store branches dir: %v", err)
+	}
+	overlayWatch, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatalf("fsnotify watcher: %v", err)
+	}
+	t.Cleanup(func() { _ = overlayWatch.Close() })
+	if err := overlayWatch.Add(branchesDir); err != nil {
+		t.Fatalf("watch %s: %v", branchesDir, err)
+	}
+	seen := make(map[string]struct{})
 	overlays := func() []string {
-		t.Helper()
-		entries, err := os.ReadDir(filepath.Join(shared, "branches"))
-		if err != nil {
-			return nil //nolint:nilerr // not there YET — the poll retries
+		out := make([]string, 0, len(seen))
+		for name := range seen {
+			out = append(out, name)
 		}
-		var out []string
-		for _, e := range entries {
-			if e.IsDir() && filepathPrefix(e.Name(), "branch_root_") {
-				out = append(out, e.Name())
-			}
-		}
+		sort.Strings(out)
 		return out
 	}
 	awaitOverlays := func(want int) []string {
 		t.Helper()
-		deadline := time.Now().Add(30 * time.Second)
-		for {
-			got := overlays()
-			if len(got) >= want {
-				return got
+		watchdog := time.NewTimer(30 * time.Second)
+		defer watchdog.Stop()
+		for len(seen) < want {
+			select {
+			case event, ok := <-overlayWatch.Events:
+				if !ok {
+					t.Fatalf("overlay watch closed with %d overlays seen: %v", len(seen), overlays())
+				}
+				if event.Op&fsnotify.Create != 0 {
+					if name := filepath.Base(event.Name); filepathPrefix(name, "branch_root_") {
+						seen[name] = struct{}{}
+					}
+				}
+			case watchErr, ok := <-overlayWatch.Errors:
+				if !ok {
+					t.Fatalf("overlay watch errors closed with %d overlays seen: %v", len(seen), overlays())
+				}
+				t.Fatalf("overlay watch: %v", watchErr)
+			case <-watchdog.C:
+				t.Fatalf("watchdog: %d overlays never materialized under %s (got %v)", want, branchesDir, overlays())
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("watchdog: %d overlays never materialized under %s (got %v)", want, shared, got)
-			}
-			// Bounded watchdog retry over a real disk effect (not a scheduler
-			// sleep): the receive parks this goroutine until the next tick.
-			<-time.After(20 * time.Millisecond)
 		}
+		return overlays()
 	}
 	overlaysA := awaitOverlays(1)
 

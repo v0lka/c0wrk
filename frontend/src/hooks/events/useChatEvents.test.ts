@@ -27,6 +27,7 @@ import type { ProjectInfo } from '@/types/models'
 import { isSessionBusy } from '@/hooks/useSessionStatusIndicator'
 import type { SessionInfo } from '@/types/models'
 import type { ChatMessageUI, MessageType } from '@/stores/chatStore'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 // The terminal-event tests below render the hook: capture the handlers it
 // registers with onSessionEvent so tests can emit events without the Wails
@@ -81,7 +82,7 @@ function makeUI(overrides: Partial<ChatMessageUI> & { type: MessageType }): Chat
 }
 
 /** Let pending promise chains (e.g. the async review reopen load) settle. */
-const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+const flush = () => withVirtualTimers(() => {})
 
 describe('shouldAddTaskCompleteOutput', () => {
   it('returns false for empty output', () => {

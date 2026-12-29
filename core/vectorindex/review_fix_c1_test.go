@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -33,6 +32,23 @@ func newTestManager(t *testing.T) (*Manager, *Service) {
 		hashFn:  embedding.ComputeFileHash,
 	}
 	return mgr, svc
+}
+
+// awaitCacheSeed parks on the cache's seed-walk completion channel: the walk
+// closes it after applying the accounting (or giving up), so the assertions
+// after the wait observe the walk's FINAL state. No polling, no sleep — the
+// bounded watchdog only fails a walk that never returns.
+func awaitCacheSeed(t *testing.T, cache *embeddingCache) {
+	t.Helper()
+	done := cache.seedDone.Load()
+	if done == nil {
+		t.Fatal("no background seed walk was started")
+	}
+	select {
+	case <-*done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("background seed walk did not finish")
+	}
 }
 
 // TestManagerPublishInitState_CancelledContextDoesNotPublish pins the
@@ -119,26 +135,25 @@ func TestManagerInitProject_CancelBetweenCheckAndPublishAborts(t *testing.T) {
 	// lands.
 	mgr.mu.Lock()
 
+	// Marker: the pre-publish hook fires inside the check-to-publish gap ⇒
+	// the goroutine has passed its unlocked ctx check and holds no lock; its
+	// next step (publishInitState) takes the m.mu this test holds.
+	gapEntered := make(chan struct{})
+	mgr.initTestHook = func(stage string) {
+		if stage == "pre-publish" {
+			close(gapEntered)
+		}
+	}
+
 	mgr.initWG.Add(1)
 	go mgr.initProject(ctx, "project-a", ws, viPath, "", ProjectCallbacks{})
 
-	// Marker: SwitchBranch completed ⇒ the goroutine is between the
-	// pre-publish check and the publish lock. (setStatus uses statusMu and
-	// SetProject/CurrentBranch/SwitchBranch use the service lock, so nothing
-	// before the publish needs m.mu.)
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if svc.CurrentBranchName() != "" {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if svc.CurrentBranchName() == "" {
+	select {
+	case <-gapEntered:
+	case <-time.After(10 * time.Second):
 		mgr.mu.Unlock()
-		t.Fatal("init never completed its branch switch")
+		t.Fatal("init never reached the pre-publish gap")
 	}
-	// Let the goroutine reach the (blocked) publish lock.
-	time.Sleep(100 * time.Millisecond)
 
 	// The cancellation a rapid follow-up SwitchProject would issue — while
 	// the init goroutine holds no lock and has already passed its check.
@@ -222,59 +237,56 @@ func TestManagerInstallGitMonitor_CancelledContextStopsAndSkips(t *testing.T) {
 }
 
 // TestManagerInitProject_BranchDetectFailureDuringCancelIsIgnored covers the
-// branch-step cancellation guard: when the cancellation lands while
-// CurrentBranch's git subprocess runs, the resulting failure must be
-// ignored (no notifyInitFailure, no SetReady(true), no "unavailable"
-// status) — it belongs to an orphaned init whose newer project already owns
-// readiness. Determinism comes from a PATH-shimmed git that touches a marker
-// and sleeps: the marker proves the init is inside branch detection with a
-// live ctx when the test cancels it.
+// branch-step cancellation guard: when the cancellation lands during
+// CurrentBranch, the resulting failure must be ignored (no notifyInitFailure,
+// no SetReady(true), no "unavailable" status) — it belongs to an orphaned
+// init whose newer project already owns readiness.
+//
+// Determinism: the pre-branch-detect hook parks the init goroutine inside the
+// branch-detect step with a live ctx; the test cancels there and releases it,
+// so CurrentBranch runs against the cancelled context and fails. That is the
+// same guard branch as a cancelled git subprocess, with no PATH shim, no
+// marker file and no wall-clock wait.
 func TestManagerInitProject_BranchDetectFailureDuringCancelIsIgnored(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX shell git shim")
-	}
-	shimDir := t.TempDir()
-	marker := filepath.Join(shimDir, "shim-started")
-	script := "#!/bin/sh\ntouch " + marker + "\nexec sleep 30\n"
-	if err := os.WriteFile(filepath.Join(shimDir, "git"), []byte(script), 0o755); err != nil {
-		t.Fatalf("writing git shim: %v", err)
-	}
-	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
 	mgr, svc := newTestManager(t)
 	t.Cleanup(func() {
 		mgr.Shutdown()
 		_ = svc.Close()
 	})
 
-	// A .git marker makes CurrentBranch shell out to git (the shim) instead
-	// of returning DefaultBranch, so branch detection blocks there.
+	// A .git marker sends CurrentBranch to git instead of the DefaultBranch
+	// fast path a non-git directory takes.
 	ws := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(ws, ".git"), 0o755); err != nil {
 		t.Fatalf("creating .git marker: %v", err)
 	}
 
+	// The hook parks the init goroutine just before CurrentBranch with a
+	// still-live ctx; the test cancels, then releases it.
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	mgr.initTestHook = func(stage string) {
+		if stage != "pre-branch-detect" {
+			return
+		}
+		close(entered)
+		<-release
+	}
+
 	var onFailure atomic.Bool
-	if err := mgr.SwitchProject("p-shim", ws, filepath.Join(t.TempDir(), "vi"),
+	if err := mgr.SwitchProject("p-branch-detect", ws, filepath.Join(t.TempDir(), "vi"),
 		ProjectCallbacks{OnFailure: func(error) { onFailure.Store(true) }}); err != nil {
 		t.Fatalf("SwitchProject: %v", err)
 	}
 
-	// Wait until the shim is actually running: proof the init goroutine is
-	// inside CurrentBranch with a still-live ctx (it passed the check after
-	// SetProject).
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(marker); err == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatal("git shim never started; init did not reach branch detection")
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("init never reached branch detection")
 	}
 
-	// Cancel the in-flight init — what a rapid follow-up SwitchProject does.
+	// Cancel the in-flight init — what a rapid follow-up SwitchProject does —
+	// then let branch detection run against the cancelled context.
 	mgr.mu.RLock()
 	initCancel := mgr.initCancel
 	mgr.mu.RUnlock()
@@ -282,6 +294,7 @@ func TestManagerInitProject_BranchDetectFailureDuringCancelIsIgnored(t *testing.
 		t.Fatal("no init cancel registered")
 	}
 	initCancel()
+	close(release)
 
 	// The ctx-aware cmd kills the shim; runGit then fails and the
 	// branch-detect failure path must IGNORE the failure (orphaned init).
@@ -442,19 +455,11 @@ func TestEmbeddingCache_SeedAccountingAsyncSeedsEventually(t *testing.T) {
 	}
 
 	cache.seedAccountingAsync()
-	deadline := time.Now().Add(5 * time.Second)
-	var seeded bool
-	var tracked int64
-	for time.Now().Before(deadline) {
-		cache.mu.Lock()
-		seeded = cache.accountingSeeded
-		tracked = cache.trackedBytes
-		cache.mu.Unlock()
-		if seeded {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	awaitCacheSeed(t, cache)
+	cache.mu.Lock()
+	seeded := cache.accountingSeeded
+	tracked := cache.trackedBytes
+	cache.mu.Unlock()
 	if !seeded {
 		t.Fatal("accounting was never seeded by the background walk")
 	}
@@ -503,25 +508,17 @@ func TestServiceSetProject_SeedsCacheAccountingAsynchronously(t *testing.T) {
 		t.Fatalf("SetProject: %v", err)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
-	var seeded bool
-	var tracked int64
-	for time.Now().Before(deadline) {
-		svc.mu.RLock()
-		cache := svc.current.embeddingCache
-		svc.mu.RUnlock()
-		if cache == nil {
-			t.Fatal("SetProject did not construct an embedding cache")
-		}
-		cache.mu.Lock()
-		seeded = cache.accountingSeeded
-		tracked = cache.trackedBytes
-		cache.mu.Unlock()
-		if seeded {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
+	svc.mu.RLock()
+	svcCache := svc.current.embeddingCache
+	svc.mu.RUnlock()
+	if svcCache == nil {
+		t.Fatal("SetProject did not construct an embedding cache")
 	}
+	awaitCacheSeed(t, svcCache)
+	svcCache.mu.Lock()
+	seeded := svcCache.accountingSeeded
+	tracked := svcCache.trackedBytes
+	svcCache.mu.Unlock()
 	if !seeded {
 		t.Fatal("SetProject never seeded the cache accounting")
 	}

@@ -12,6 +12,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { ResearchQuickActions } from './ResearchQuickActions'
 import { useResearchStore } from '@/stores/researchStore'
 import type { ResearchStatus } from '@/types/models'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 const sendMock = vi.fn<(text: string, skills?: string[]) => Promise<void>>()
 vi.mock('@/hooks/useMessageSender', () => ({
@@ -103,9 +104,8 @@ describe('ResearchQuickActions — dispatch failure surfacing ([22]a)', () => {
     const experiment = actionButton(container, 'research-experiment')
     expect(experiment.disabled).toBe(false)
 
-    await act(async () => {
+    await withVirtualTimers(() => {
       experiment.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     const error = useResearchStore.getState().error
@@ -119,9 +119,8 @@ describe('ResearchQuickActions — dispatch failure surfacing ([22]a)', () => {
     const container = await renderActions()
     const experiment = actionButton(container, 'research-experiment')
 
-    await act(async () => {
+    await withVirtualTimers(() => {
       experiment.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     expect(useResearchStore.getState().error).toBeNull()
