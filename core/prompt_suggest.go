@@ -53,22 +53,19 @@ type PromptSuggestion struct {
 
 // Compile-time generation limits. The only config surface is the
 // `prompt_suggestions.enabled` master gate (ADR-088, amended): these are the
-// windows (D3/D4), the per-pass cap (D7), and the transcript budgets that keep
-// the generation input bounded.
+// windows (D3/D4), the per-pass cap (D7), and the transcript budget that
+// keeps the generation input bounded.
 const (
 	// nextTaskWindowSessions is the next_task window: the last 10 sessions of
 	// the project (D3).
 	nextTaskWindowSessions = 10
 	// maxSuggestionsPerPass caps one generation pass (D7).
 	maxSuggestionsPerPass = 3
-	// promptSuggestMaxMessageChars caps one transcript message's rendered
-	// content, in runes (never splits a multi-byte character).
-	promptSuggestMaxMessageChars = 2000
-	// promptSuggestSessionBudget is the per-session transcript budget, in
-	// bytes of rendered text.
-	promptSuggestSessionBudget = 4000
-	// promptSuggestTranscriptBudget is the whole-transcript budget across the
-	// window, in bytes of rendered text.
+	// promptSuggestTranscriptBudget is the single whole-transcript budget
+	// across the window, in bytes of rendered text. It is enforced at pair
+	// granularity: a pair enters the transcript verbatim or is dropped
+	// whole, so the number of included pairs varies — there is no
+	// per-message cap and no per-session budget.
 	promptSuggestTranscriptBudget = 12000
 	// promptSuggestMaxTokens is the generation ceiling. Suggestions are short
 	// lines; a generous ceiling only bounds a runaway answer.
@@ -125,7 +122,9 @@ type promptSuggestPair struct {
 // transcript: nudges open/close no pair (assistant text keeps updating the
 // open pair), each non-nudge user message closes the open pair and opens a
 // new one, so the LAST assistant message before the next user message wins.
-// Incomplete pairs are discarded; both sides are capped.
+// Incomplete pairs are discarded; both sides are carried verbatim (trimmed of
+// surrounding whitespace only) — the global transcript budget drops whole
+// pairs, it never truncates a message.
 func promptSuggestPairs(msgs []PromptSuggestMessage) []promptSuggestPair {
 	var (
 		pairs []promptSuggestPair
@@ -138,7 +137,7 @@ func promptSuggestPairs(msgs []PromptSuggestMessage) []promptSuggestPair {
 		open = nil
 	}
 	for _, m := range msgs {
-		content := promptSuggestTruncate(strings.TrimSpace(m.Content), promptSuggestMaxMessageChars)
+		content := strings.TrimSpace(m.Content)
 		switch m.Role {
 		case "user":
 			// Nudges describe no work — they neither open nor close a pair.
@@ -158,39 +157,47 @@ func promptSuggestPairs(msgs []PromptSuggestMessage) []promptSuggestPair {
 	return pairs
 }
 
-// promptSuggestTruncate caps s to maxRunes runes (never splits a multi-byte
-// character); a non-positive cap returns "".
-func promptSuggestTruncate(s string, maxRunes int) string {
-	if maxRunes <= 0 {
-		return ""
-	}
-	// Byte length ≥ rune count, so len(s) <= maxRunes implies s fits.
-	if len(s) <= maxRunes {
-		return s
-	}
-	runes := []rune(s)
-	if len(runes) <= maxRunes {
-		return s
-	}
-	return string(runes[:maxRunes])
-}
-
 // promptSuggestPairCost is a pair's transcript cost in bytes: both sides plus
-// the rendered line prefixes and the line join.
+// the rendered line prefixes and the line join. Session headers are not
+// counted — they are assigned after the trim, when the final session count
+// is known.
 func promptSuggestPairCost(p promptSuggestPair) int {
 	return len("User: ") + len(p.prompt) + len("\nAssistant: ") + len(p.answer) + len("\n\n")
 }
 
-// promptSuggestTrimPairsLatestFirst keeps the most recent pairs that fit the
-// byte budget, latest priority: an older pair is never resurrected past a
-// newer non-fitting one, and the single most recent pair is always kept.
-func promptSuggestTrimPairsLatestFirst(pairs []promptSuggestPair, budget int) []promptSuggestPair {
+// promptSuggestWindowPair is one recovered prompt→answer pair bound to its
+// originating session's position in the window, so the flat chronological
+// pair list can be regrouped into per-session blocks after the global trim.
+type promptSuggestWindowPair struct {
+	session int
+	pair    promptSuggestPair
+}
+
+// promptSuggestWindowPairs flattens the window's sessions (chronological)
+// into one chronological pair list; a session without a complete pair
+// contributes nothing.
+func promptSuggestWindowPairs(sessions []PromptSuggestSession) []promptSuggestWindowPair {
+	var flat []promptSuggestWindowPair
+	for i, s := range sessions {
+		for _, p := range promptSuggestPairs(s.Messages) {
+			flat = append(flat, promptSuggestWindowPair{session: i, pair: p})
+		}
+	}
+	return flat
+}
+
+// promptSuggestTrimPairsLatestFirst enforces the single global transcript
+// budget at pair granularity, latest priority: a pair is kept verbatim or
+// dropped whole — message content is never truncated — an older pair is
+// never resurrected past a newer non-fitting one, and the single most
+// recent pair is always kept.
+func promptSuggestTrimPairsLatestFirst(pairs []promptSuggestWindowPair, budget int) []promptSuggestWindowPair {
 	if len(pairs) == 0 || budget <= 0 {
 		return nil
 	}
 	used, keep := 0, 0
 	for i := len(pairs) - 1; i >= 0; i-- {
-		cost := promptSuggestPairCost(pairs[i])
+		cost := promptSuggestPairCost(pairs[i].pair)
 		if keep > 0 && used+cost > budget {
 			break
 		}
@@ -198,13 +205,6 @@ func promptSuggestTrimPairsLatestFirst(pairs []promptSuggestPair, budget int) []
 		keep++
 	}
 	return pairs[len(pairs)-keep:]
-}
-
-// promptSuggestSessionBlock is one session's rendered, already per-session-
-// budgeted transcript block. The header is assigned after the global
-// latest-priority trim, when the final session count is known.
-type promptSuggestSessionBlock struct {
-	body string
 }
 
 // promptSuggestWindow is the kind's session-window cap (D3/D4).
@@ -228,50 +228,43 @@ func promptSuggestSystemPrompt(kind SuggestionKind) (string, error) {
 }
 
 // promptSuggestUserContent renders the user turn: window cap, is_nudge
-// filter, per-session and global budgets applied latest-first. An error means
-// the window yielded no complete pair (fail-open, D9).
+// filter, and the single global transcript budget applied latest-first at
+// pair granularity — a pair enters the transcript verbatim or is dropped
+// whole; there is no per-message cap and no per-session budget. An error
+// means the window yielded no complete pair (fail-open, D9).
 func promptSuggestUserContent(kind SuggestionKind, in PromptSuggestInput) (string, error) {
 	sessions := in.Sessions
 	if window := promptSuggestWindow(kind); len(sessions) > window {
 		sessions = sessions[len(sessions)-window:] // keep the most recent
 	}
-	var blocks []promptSuggestSessionBlock
-	for _, s := range sessions {
-		pairs := promptSuggestTrimPairsLatestFirst(
-			promptSuggestPairs(s.Messages), promptSuggestSessionBudget)
-		if len(pairs) == 0 {
-			continue
-		}
-		var b strings.Builder
-		for _, p := range pairs {
-			b.WriteString("User: ")
-			b.WriteString(p.prompt)
-			b.WriteString("\nAssistant: ")
-			b.WriteString(p.answer)
-			b.WriteString("\n\n")
-		}
-		blocks = append(blocks, promptSuggestSessionBlock{body: b.String()})
-	}
-	// Global budget across the window, latest session priority.
-	used := 0
-	keep := 0
-	for i := len(blocks) - 1; i >= 0; i-- {
-		if keep > 0 && used+len(blocks[i].body) > promptSuggestTranscriptBudget {
-			break
-		}
-		used += len(blocks[i].body)
-		keep++
-	}
-	blocks = blocks[len(blocks)-keep:]
-	if len(blocks) == 0 {
+	pairs := promptSuggestTrimPairsLatestFirst(
+		promptSuggestWindowPairs(sessions), promptSuggestTranscriptBudget)
+	if len(pairs) == 0 {
 		return "", errPromptSuggestEmptyWindow
 	}
-
-	var b strings.Builder
-	n := len(blocks)
-	for i, blk := range blocks {
-		fmt.Fprintf(&b, "[Session %d of %d]\n", i+1, n)
-		b.WriteString(blk.body)
+	// Regroup the surviving pairs into session blocks in window order: a
+	// session whose pairs all fell to the budget renders no block, so the
+	// header count follows the trim.
+	total := 0
+	for i, wp := range pairs {
+		if i == 0 || wp.session != pairs[i-1].session {
+			total++
+		}
+	}
+	var (
+		b       strings.Builder
+		ordinal int
+	)
+	for i, wp := range pairs {
+		if i == 0 || wp.session != pairs[i-1].session {
+			ordinal++
+			fmt.Fprintf(&b, "[Session %d of %d]\n", ordinal, total)
+		}
+		b.WriteString("User: ")
+		b.WriteString(wp.pair.prompt)
+		b.WriteString("\nAssistant: ")
+		b.WriteString(wp.pair.answer)
+		b.WriteString("\n\n")
 	}
 	b.WriteString("The last session listed is the most recent one — the session that just finished.")
 	return b.String(), nil

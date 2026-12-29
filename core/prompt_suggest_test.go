@@ -215,15 +215,15 @@ func TestPromptSuggestPairs(t *testing.T) {
 			want: []promptSuggestPair{{prompt: "add retries", answer: "done"}},
 		},
 		{
-			name: "message content capped to the per-message budget",
+			name: "message content is kept verbatim — no per-message cap",
 			msgs: []PromptSuggestMessage{
-				{Role: "user", Content: strings.Repeat("в", promptSuggestMaxMessageChars+50)},
-				{Role: "assistant", Content: strings.Repeat("b", promptSuggestMaxMessageChars+50)},
+				{Role: "user", Content: strings.Repeat("в", 2050)},
+				{Role: "assistant", Content: strings.Repeat("b", 2050)},
 			},
 			want: []promptSuggestPair{
 				{
-					prompt: strings.Repeat("в", promptSuggestMaxMessageChars),
-					answer: strings.Repeat("b", promptSuggestMaxMessageChars),
+					prompt: strings.Repeat("в", 2050),
+					answer: strings.Repeat("b", 2050),
 				},
 			},
 		},
@@ -243,23 +243,27 @@ func TestPromptSuggestPairs(t *testing.T) {
 	}
 }
 
-// TestPromptSuggestTrimPairsLatestFirst covers the latest-priority trim: the
-// most recent pairs win the budget, order stays chronological, the single
-// most recent pair is never trimmed away, and degenerate inputs yield nil.
+// TestPromptSuggestTrimPairsLatestFirst covers the global latest-priority
+// trim: the most recent pairs win the budget across session boundaries, order
+// stays chronological, pairs are dropped whole (message content is never
+// truncated), the single most recent pair is never trimmed away, and
+// degenerate inputs yield nil.
 func TestPromptSuggestTrimPairsLatestFirst(t *testing.T) {
-	pair := func(p, a string) promptSuggestPair { return promptSuggestPair{prompt: p, answer: a} }
-	pairs := []promptSuggestPair{
-		pair("much older and by far the longest prompt in this transcript", "a1"),
-		pair("old2", "a2"),
-		pair("new3", "a3"),
-		pair("new4", "a4"),
+	wp := func(session int, p, a string) promptSuggestWindowPair {
+		return promptSuggestWindowPair{session: session, pair: promptSuggestPair{prompt: p, answer: a}}
+	}
+	pairs := []promptSuggestWindowPair{
+		wp(0, "much older and by far the longest prompt in this transcript", "a1"),
+		wp(0, "old2", "a2"),
+		wp(0, "new3", "a3"),
+		wp(1, "new4", "a4"),
 	}
 
 	tests := []struct {
 		name   string
-		pairs  []promptSuggestPair
+		pairs  []promptSuggestWindowPair
 		budget int
-		want   []promptSuggestPair
+		want   []promptSuggestWindowPair
 	}{
 		{
 			name:   "everything fits",
@@ -268,24 +272,24 @@ func TestPromptSuggestTrimPairsLatestFirst(t *testing.T) {
 			want:   pairs,
 		},
 		{
-			name:   "latest pairs win the budget",
+			name:   "latest pairs win the budget across the session boundary",
 			pairs:  pairs,
-			budget: promptSuggestPairCost(pairs[3]) + promptSuggestPairCost(pairs[2]),
-			want:   []promptSuggestPair{pairs[2], pairs[3]},
+			budget: promptSuggestPairCost(pairs[3].pair) + promptSuggestPairCost(pairs[2].pair),
+			want:   []promptSuggestWindowPair{pairs[2], pairs[3]},
 		},
 		{
 			name:  "older pairs never resurrect past a non-fitting newer one",
 			pairs: pairs,
 			// The second-latest pair does not fit (one byte short), while the
 			// smaller older pairs would — they must stay excluded.
-			budget: promptSuggestPairCost(pairs[3]) + promptSuggestPairCost(pairs[2]) - 1,
-			want:   []promptSuggestPair{pairs[3]},
+			budget: promptSuggestPairCost(pairs[3].pair) + promptSuggestPairCost(pairs[2].pair) - 1,
+			want:   []promptSuggestWindowPair{pairs[3]},
 		},
 		{
-			name:   "the most recent pair is kept even when it alone exceeds the budget",
+			name:   "the most recent pair is kept whole even when it alone exceeds the budget",
 			pairs:  pairs,
 			budget: 10,
-			want:   []promptSuggestPair{pairs[3]},
+			want:   []promptSuggestWindowPair{pairs[3]},
 		},
 		{
 			name:   "empty input",
@@ -329,8 +333,9 @@ func promptSuggestSession(id string, n int) PromptSuggestSession {
 
 // TestPromptSuggestUserContent_WindowCaps covers the window enforcement in
 // the input assembly: at most the kind's session count is read (keeping the
-// most recent ones), the per-session and global budgets trim latest-first,
-// and an empty window is an error (D9).
+// most recent ones), the single global transcript budget trims latest-first
+// at pair granularity (a pair enters verbatim or drops whole), and an empty
+// window is an error (D9).
 func TestPromptSuggestUserContent_WindowCaps(t *testing.T) {
 	t.Run("next_task keeps the last 10 of 12 sessions", func(t *testing.T) {
 		sessions := make([]PromptSuggestSession, 0, 12)
@@ -372,17 +377,72 @@ func TestPromptSuggestUserContent_WindowCaps(t *testing.T) {
 		}
 	})
 
-	t.Run("per-session budget keeps only the latest pairs", func(t *testing.T) {
-		s := promptSuggestSession("s", 40) // 40 pairs of ~150 bytes ≈ 6 KB > budget
+	t.Run("global budget keeps only the latest pairs", func(t *testing.T) {
+		s := promptSuggestSession("s", 100) // 100 pairs × ~164 bytes ≈ 16 KB > budget
 		got, err := promptSuggestUserContent(SuggestionKindNextTask, PromptSuggestInput{Sessions: []PromptSuggestSession{s}})
 		if err != nil {
 			t.Fatalf("promptSuggestUserContent() error = %v", err)
 		}
-		if n := strings.Count(got, "User: "); n == 40 {
-			t.Fatalf("per-session budget did not trim the transcript")
+		if n := strings.Count(got, "User: "); n == 100 {
+			t.Fatalf("the global budget did not trim the transcript")
 		}
-		if !strings.Contains(got, "s prompt 39") {
+		if !strings.Contains(got, "s prompt 99") {
 			t.Errorf("the most recent pair must survive the trim: %q", got)
+		}
+		if strings.Contains(got, "s prompt 0") {
+			t.Errorf("the oldest pairs must drop whole under the global budget")
+		}
+	})
+
+	t.Run("the most recent pair is rendered verbatim, never truncated", func(t *testing.T) {
+		longPrompt := strings.Repeat("p", 8000)
+		longAnswer := strings.Repeat("a", 8000)
+		s := PromptSuggestSession{ID: "s", Messages: []PromptSuggestMessage{
+			{Role: "user", Content: longPrompt},
+			{Role: "assistant", Content: longAnswer},
+		}}
+		// 16020 bytes > the global budget: the always-kept most recent pair
+		// still enters the transcript WHOLE — no per-message cap exists.
+		got, err := promptSuggestUserContent(SuggestionKindGoalAdvance, PromptSuggestInput{Sessions: []PromptSuggestSession{s}})
+		if err != nil {
+			t.Fatalf("promptSuggestUserContent() error = %v, want the always-kept most recent pair", err)
+		}
+		if !strings.Contains(got, longPrompt) || !strings.Contains(got, longAnswer) {
+			t.Fatalf("the most recent pair must be included verbatim (16020 bytes > %d budget)", promptSuggestTranscriptBudget)
+		}
+	})
+
+	t.Run("an older session whose pairs all fall to the budget renders no block", func(t *testing.T) {
+		// Two pairs per session, exactly 6000 bytes each: the newer
+		// session's 12000 bytes fit the budget exactly, so the older
+		// session's pairs drop whole and its block disappears.
+		session := func(tag string) PromptSuggestSession {
+			prompt := tag + " " + strings.Repeat("u", 2985)
+			answer := tag + " " + strings.Repeat("v", 2985)
+			return PromptSuggestSession{ID: "s", Messages: []PromptSuggestMessage{
+				{Role: "user", Content: prompt},
+				{Role: "assistant", Content: answer},
+				{Role: "user", Content: prompt},
+				{Role: "assistant", Content: answer},
+			}}
+		}
+		got, err := promptSuggestUserContent(SuggestionKindNextTask, PromptSuggestInput{
+			Sessions: []PromptSuggestSession{session("oldA"), session("newB")},
+		})
+		if err != nil {
+			t.Fatalf("promptSuggestUserContent() error = %v", err)
+		}
+		if n := strings.Count(got, "[Session "); n != 1 {
+			t.Fatalf("rendered %d session blocks, want 1 (the older session dropped whole)", n)
+		}
+		if n := strings.Count(got, "User: "); n != 2 {
+			t.Fatalf("rendered %d pairs, want the newer session's 2", n)
+		}
+		if !strings.Contains(got, "newB") {
+			t.Errorf("the newer session's pairs must survive: %q", got)
+		}
+		if strings.Contains(got, "oldA") {
+			t.Errorf("the older session's pairs must drop whole under the global budget")
 		}
 	})
 
