@@ -202,25 +202,18 @@ func TestRepro_E2E_FailThenResume_ContextPreserved(t *testing.T) {
 	send("вторая задача")
 	waitSettled(true)
 
-	// Diagnostics: what did the store record for the failed task?
-	ctx := context.Background()
-	func() {
-		rows, qerr := db.QueryContext(ctx, `SELECT id, session_id, status, original_request FROM tasks`)
-		if qerr != nil {
-			t.Logf("tasks query error: %v", qerr)
-			return
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var id, sid, status, req string
-			if err := rows.Scan(&id, &sid, &status, &req); err == nil {
-				t.Logf("task row: id=%s status=%s request=%q", id, status, req)
-				if traj, terr := store.LoadTrajectory(ctx, id); terr == nil {
-					t.Logf("  trajectory bytes: %d", len(traj))
-				}
-			}
-		}
-	}()
+	var taskID string
+	var failed int
+	if err := db.QueryRowContext(t.Context(), `SELECT count(*), coalesce(min(id), '') FROM tasks
+		WHERE session_id = ? AND status = 'failed'`, info.ID).Scan(&failed, &taskID); err != nil {
+		t.Fatalf("query failed task: %v", err)
+	}
+	if failed != 1 {
+		t.Fatalf("failed tasks = %d, want 1 before resume", failed)
+	}
+	if traj, err := store.LoadTrajectory(t.Context(), taskID); err != nil || len(traj) == 0 {
+		t.Fatalf("LoadTrajectory(%s): got %d bytes, err=%v, want saved trajectory", taskID, len(traj), err)
+	}
 
 	// Continue with a user message.
 	send("продолжай")
@@ -231,12 +224,18 @@ func TestRepro_E2E_FailThenResume_ContextPreserved(t *testing.T) {
 		t.Fatalf("expected at least 6 LLM requests, got %d", len(reqs))
 	}
 	resumed := reqs[len(reqs)-1]
-	for i, m := range resumed.Messages {
-		preview := m.Content
-		if len(preview) > 160 {
-			preview = preview[:160] + "…"
+	var failures, observations int
+	for _, m := range resumed.Messages {
+		if m.Role == "assistant" && strings.Contains(m.Content, "Task failed before completion: llm: unrecoverable provider failure (500)") {
+			failures++
 		}
-		t.Logf("resumed msg[%d] role=%s content=%.160s", i, m.Role, preview)
+		// The fixture's empty registry produces this tool observation.
+		if m.Role == "tool" && strings.Contains(m.Content, "tool not found: read_file") {
+			observations++
+		}
+	}
+	if failures != 1 || observations != 1 {
+		t.Errorf("resumed request: provider failures=%d, tool observations=%d, want one of each", failures, observations)
 	}
 	text := requestText(resumed)
 
@@ -253,5 +252,4 @@ func TestRepro_E2E_FailThenResume_ContextPreserved(t *testing.T) {
 	if !strings.Contains(text, "первая задача") || !strings.Contains(text, "task-one-done") {
 		t.Errorf("resumed request missing the cross-task conversation history (task 1's exchange)")
 	}
-	t.Logf("resumed request message count: %d, total requests: %d", len(resumed.Messages), len(reqs))
 }

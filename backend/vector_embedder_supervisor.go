@@ -196,6 +196,18 @@ type embedResult struct {
 	err  error
 }
 
+// PreferredBatchMultiple returns the live embedder's batch hint, or zero if unavailable.
+func (sup *embedderSupervisor) PreferredBatchMultiple() int {
+	sup.mu.Lock()
+	cur := sup.cur
+	sup.mu.Unlock()
+
+	if hinted, ok := cur.(interface{ PreferredBatchMultiple() int }); ok {
+		return hinted.PreferredBatchMultiple()
+	}
+	return 0
+}
+
 // EmbedDocuments is the ManagerConfig.BatchEmbedder surface: the bounded
 // batch embed call. The live instance is snapshotted under mu and the actual
 // call runs detached — a wedged inference (which ignores ctx and holds the

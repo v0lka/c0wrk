@@ -74,14 +74,8 @@ type EmbedderConfig struct {
 	// HiddenDim is the embedding dimension of the model. Defaults to 512 for jina-v2-small.
 	HiddenDim int
 
-	// BatchSize is the fixed row capacity of the persistent batch ONNX session
-	// used when EmbedDocuments receives more than one text. Multi-text batches
-	// are processed in chunks of at most BatchSize rows with a single ONNX
-	// inference per full/padded chunk; smaller chunks are zero-padded up to the
-	// capacity (padded rows are masked out during pooling and discarded).
-	// In fixed mode, a single text uses the dedicated batchSize=1 fast-path
-	// session. In bucket mode, every call uses the lazily cached session for its
-	// smallest fitting sequence bucket.
+	// BatchSize limits rows per inference, without adding empty rows.
+	// See specs/decisions/177-exact-embedding-batch-rows.md.
 	// A value of 0 (the default) selects DefaultBatchSize (32). Negative values
 	// are treated like 0 rather than rejected: the field is not validated, so
 	// callers should pass a non-negative value.
@@ -205,7 +199,7 @@ type EmbedderConfig struct {
 	OnProviderDegrade func(from, to, cause string)
 }
 
-// sessionKey identifies one persistent fixed-shape ONNX session.
+// sessionKey identifies one persistent fixed-capacity ONNX session.
 type sessionKey struct {
 	batchSize int
 	seqLen    int
@@ -285,12 +279,8 @@ type Embedder struct {
 	// provider (see degradeToCPU). degradeToCPU clears it, so both
 	// degradations are one-shot per embedder.
 	fallbackPending bool
-	// inferenceErrStreak counts consecutive failed ONNX inference attempts
-	// across all sessions; any successful inference resets it to zero. When
-	// the streak reaches inferenceDegradeThreshold on an "auto" request still
-	// running on a hardware provider, embedInference degrades the embedder to
-	// the CPU provider once and retries the failed inference there. It is
-	// always read and written under e.mu.
+	// inferenceErrStreak counts consecutive failures on the selected provider
+	// under e.mu. Static CoreML's auxiliary CPU session does not participate.
 	inferenceErrStreak int
 	// degradeCallback carries EmbedderConfig.OnProviderDegrade; nil when the
 	// host did not configure one. Invoked by degradeToCPU under e.mu.
@@ -533,7 +523,11 @@ func NewEmbedder(cfg EmbedderConfig) (*Embedder, error) {
 			err  error
 		)
 		runOnORTThread(runner, func() {
-			opts, err = buildSessionOptions(provider, cfg.LibraryPath, cfg.DeviceID, cfg.IntraOpThreads, cfg.DisableCPUMemArena)
+			var options map[string]string
+			if useStaticCoreML(provider, batchSize, cfg.EnableLengthBuckets, cfg.EnableBatchPipeline) {
+				options = coreMLProgramOptions("")
+			}
+			opts, err = buildSessionOptionsForModel(provider, cfg.LibraryPath, cfg.DeviceID, cfg.IntraOpThreads, cfg.DisableCPUMemArena, options)
 		})
 		return opts, err
 	}
@@ -630,6 +624,10 @@ func NewEmbedder(cfg EmbedderConfig) (*Embedder, error) {
 			sErr error
 		)
 		runOnORTThread(runner, func() {
+			if useStaticCoreML(effective, batchSize, cfg.EnableLengthBuckets, cfg.EnableBatchPipeline) {
+				s, sErr = newCoreMLTail(cfg, maxSeqLen, hiddenDim)
+				return
+			}
 			s, sErr = newONNXSession(cfg.ModelPath, 1, maxSeqLen, hiddenDim, sessOpts, cfg.Telemetry)
 		})
 		if sErr == nil {
@@ -738,6 +736,9 @@ func NewEmbedder(cfg EmbedderConfig) (*Embedder, error) {
 		"lengthBuckets", cfg.EnableLengthBuckets,
 		"executionProvider", effective,
 		"deviceID", cfg.DeviceID,
+	}
+	if useStaticCoreML(effective, batchSize, cfg.EnableLengthBuckets, cfg.EnableBatchPipeline) {
+		initialized = append(initialized, "modelFormat", "MLProgram", "coreMLRows", coreMLRows, "queryAndTailProvider", ExecutionProviderCPU)
 	}
 	if requested != effective {
 		// An auto request that landed on the CPU must never be silent: the
@@ -911,27 +912,26 @@ func (e *Embedder) EmbedDocuments(ctx context.Context, texts []string) ([][]floa
 			e.sess = sess
 			return nil
 		}
-		if err := e.embedInference(runQuery, recreate); err != nil {
+		if err := e.embedFixedInference(1, runQuery, recreate); err != nil {
 			return nil, fmt.Errorf("embedding document: %w", err)
 		}
 		return [][]float32{vec}, nil
 	}
 
-	// Batch path: reuse the persistent batch session. It is created lazily on
-	// the first multi-text call (creating an ONNX session costs ~2s, so
-	// single-text-only embedders never pay for it); every later call reuses it
-	// with zero session-creation overhead. The batch is processed in chunks of
-	// at most e.batchSize rows; a partial final chunk is zero-padded up to the
-	// session capacity, and padded rows are masked out during pooling.
-	if err := e.ensureBatchSession(); err != nil {
-		return nil, err
+	chunkSize := e.batchSize
+	if e.staticCoreML() {
+		chunkSize = coreMLRows
+	}
+	if !e.staticCoreML() || numTexts >= chunkSize {
+		if err := e.ensureBatchSession(); err != nil {
+			return nil, err
+		}
 	}
 
-	e.logger.Debug("running batch inference (persistent batch session)",
-		"texts", numTexts, "chunkSize", e.batchSize, "seqLen", e.maxSeqLen)
+	e.logger.Debug("running batch inference", "texts", numTexts, "chunkSize", chunkSize, "seqLen", e.maxSeqLen)
 
 	results := make([][]float32, 0, numTexts)
-	for start := 0; start < numTexts; start += e.batchSize {
+	for start := 0; start < numTexts; start += chunkSize {
 		// Re-check the context before every chunk: ONNX inference blocks and
 		// is uninterruptible, so a long multi-chunk batch must remain
 		// cancellable between chunks (cancellation that arrived while waiting
@@ -941,24 +941,26 @@ func (e *Embedder) EmbedDocuments(ctx context.Context, texts []string) ([][]floa
 			return nil, ctx.Err()
 		default:
 		}
-		end := start + e.batchSize
+		end := start + chunkSize
 		if end > numTexts {
 			end = numTexts
 		}
 		lo, hi := start*e.maxSeqLen, end*e.maxSeqLen
 		var vecs [][]float32
-		// runChunk re-reads e.batchSess on every attempt: the first attempt
-		// uses the live session, the post-degradation retry the freshly
-		// recreated one (ensureBatchSession below).
+		// Re-select after a runtime degradation: both sessions may have changed.
 		runChunk := func() error {
+			session := e.batchSess
+			if e.useCPUTail(end - start) {
+				session = e.sess
+			}
 			var chunkErr error
 			e.onORTThread(func() {
-				vecs, chunkErr = e.batchSess.runBatch(end-start,
+				vecs, chunkErr = session.runBatch(end-start,
 					inputIDs[lo:hi], attentionMask[lo:hi], tokenTypeIDs[lo:hi])
 			})
 			return chunkErr
 		}
-		if err := e.embedInference(runChunk, e.ensureBatchSession); err != nil {
+		if err := e.embedFixedInference(end-start, runChunk, e.ensureBatchSession); err != nil {
 			return nil, fmt.Errorf("embedding batch chunk [%d:%d] of %d documents: %w",
 				start, end, numTexts, err)
 		}
@@ -1057,6 +1059,14 @@ func (e *Embedder) newSession(batchSize, seqLen int) (*onnxSession, error) {
 		err  error
 	)
 	e.onORTThread(func() {
+		if e.staticCoreML() && batchSize == coreMLRows {
+			var model []byte
+			model, err = coreMLModel(e.modelPath, batchSize, seqLen)
+			if err == nil {
+				sess, err = e.openCoreMLProgram(model, seqLen)
+			}
+			return
+		}
 		sess, err = newONNXSession(e.modelPath, batchSize, seqLen, e.hiddenDim, e.sessOpts, e.telemetry)
 	})
 	return sess, err
@@ -1199,6 +1209,18 @@ func (e *Embedder) canDegradeAtRuntime() bool {
 	return !e.closed && e.fallbackPending
 }
 
+func (e *Embedder) useCPUTail(rows int) bool {
+	return rows < coreMLRows && e.staticCoreML()
+}
+
+// embedFixedInference keeps CPU queries and tails out of CoreML's failure streak.
+func (e *Embedder) embedFixedInference(rows int, run, recreate func() error) error {
+	if e.useCPUTail(rows) {
+		return run()
+	}
+	return e.embedInference(run, recreate)
+}
+
 // embedInference executes one ONNX inference attempt through run and
 // implements the runtime provider-degradation contract: consecutive inference
 // failures are counted (any success resets the streak), and when the streak
@@ -1339,10 +1361,21 @@ func (e *Embedder) ensureBatchSession() error {
 	if e.batchSess != nil {
 		return nil
 	}
-	e.logger.Info("creating persistent batch ONNX session (one-time init; loading the model takes a few seconds)",
-		"batchSize", e.batchSize, "seqLen", e.maxSeqLen)
+	rows := e.batchSize
+	if e.staticCoreML() {
+		rows = coreMLRows
+	}
+	e.logger.Info("creating persistent batch ONNX session", "batchSize", rows, "seqLen", e.maxSeqLen)
 	started := time.Now()
-	sess, err := e.newSessionWithFallback(e.batchSize, e.maxSeqLen)
+	sess, err := e.newSessionWithFallback(rows, e.maxSeqLen)
+	// The live CPU tail prevents the generic no-live-session ladder retry.
+	// On Darwin CoreML is the only rung; tear down the tail before retrying.
+	if err != nil && e.staticCoreML() && e.canDegradeAtRuntime() {
+		if fbErr := e.degradeToCPU(err); fbErr != nil {
+			return fmt.Errorf("creating CoreML session: %w; CPU fallback: %w", err, fbErr)
+		}
+		return e.ensureBatchSession()
+	}
 	if err != nil {
 		return fmt.Errorf("creating persistent batch ONNX session: %w", err)
 	}
@@ -1350,7 +1383,7 @@ func (e *Embedder) ensureBatchSession() error {
 	e.batchSess = sess
 	e.telemetry.observeSession(elapsed)
 	e.logger.Info("persistent batch ONNX session ready",
-		"batchSize", e.batchSize, "elapsed", elapsed.Round(time.Millisecond))
+		"batchSize", rows, "elapsed", elapsed.Round(time.Millisecond))
 	return nil
 }
 

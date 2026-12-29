@@ -1888,57 +1888,81 @@ func (s *Service) AddDocuments(ctx context.Context, vecDocs []chromem.Document, 
 // specs/domains/workspace.md). Returns the commit set (input never reordered) and
 // dropped IDs. Caller must hold s.mu (write lock).
 func (s *Service) embedSubBatch(ctx context.Context, sub []chromem.Document) ([]chromem.Document, map[string]struct{}, error) {
-	return s.embedSubBatchFrom(ctx, sub, s.current.embeddingCache)
+	plan := newEmbeddingPlan(s.current.embeddingCache, len(sub))
+	for i := range sub {
+		plan.addDocument(sub[i], s.telemetry)
+	}
+	return s.embedPlanned(ctx, sub, plan)
 }
 
-// embedSubBatchFrom is embedSubBatch with the embedding cache passed in
-// explicitly: the streaming accumulator calls it OUTSIDE the service write
-// window (ADR-123) through the cache captured with the pass's working-store
-// identity, while the in-window caller passes the live state's cache. The
-// cache is internally synchronized and never torn down by state teardown, so
-// a captured pointer stays safe to use across park/eviction.
-func (s *Service) embedSubBatchFrom(ctx context.Context, sub []chromem.Document, cache *embeddingCache) ([]chromem.Document, map[string]struct{}, error) {
-	texts := make([]string, 0, len(sub))
-	targets := make([]int, 0, len(sub))
-	for i := range sub {
-		if len(sub[i].Embedding) == 0 {
-			targets = append(targets, i)
-			texts = append(texts, normalizeEmbeddingChunk(sub[i].Content))
+// embeddingPlan records one cache decision per normalized text. Positions
+// index the original documents, including pre-embedded rows and duplicates.
+type embeddingPlan struct {
+	cache     *embeddingCache
+	positions map[string][]int
+	misses    []string
+	vectors   [][]float32
+}
+
+func newEmbeddingPlan(cache *embeddingCache, size int) *embeddingPlan {
+	return &embeddingPlan{
+		cache:     cache,
+		positions: make(map[string][]int, size),
+		misses:    make([]string, 0, size),
+		vectors:   make([][]float32, 0, size),
+	}
+}
+
+func (p *embeddingPlan) addDocument(doc chromem.Document, telemetry *Telemetry) {
+	if len(doc.Embedding) != 0 {
+		p.vectors = append(p.vectors, doc.Embedding)
+		return
+	}
+	p.add(normalizeEmbeddingChunk(doc.Content), telemetry)
+}
+
+func (p *embeddingPlan) add(text string, telemetry *Telemetry) {
+	positions := p.positions[text]
+	var vec []float32
+	if len(positions) != 0 {
+		vec = p.vectors[positions[0]]
+	} else {
+		if p.cache != nil {
+			var hit bool
+			vec, hit = p.cache.get(text)
+			telemetry.observeEmbeddingCache(hit)
+		}
+		if len(vec) == 0 {
+			p.misses = append(p.misses, text)
 		}
 	}
+	p.positions[text] = append(positions, len(p.vectors))
+	p.vectors = append(p.vectors, vec)
+}
 
-	failedTargets := make(map[int]struct{}) // indices into targets/texts dropped via the per-text fallback
-	vecs, failed, err := s.resolveEmbeddingChunkFrom(ctx, texts, cache)
+func (s *Service) embedPlanned(ctx context.Context, sub []chromem.Document, plan *embeddingPlan) ([]chromem.Document, map[string]struct{}, error) {
+	vecs, failed, err := s.resolveEmbeddingPlan(ctx, plan)
 	if err != nil {
 		return nil, nil, err
 	}
 	for i, vec := range vecs {
 		if _, drop := failed[i]; drop {
-			failedTargets[i] = struct{}{}
 			continue
 		}
 		if len(vec) == 0 {
-			return nil, nil, fmt.Errorf("batch embedder returned an empty vector (text %d of %d)", i, len(texts))
+			return nil, nil, fmt.Errorf("batch embedder returned an empty vector (text %d of %d)", i, len(sub))
 		}
-		sub[targets[i]].Embedding = vec
+		sub[i].Embedding = vec
 	}
-
-	if len(failedTargets) == 0 {
+	if len(failed) == 0 {
 		return sub, nil, nil
 	}
-	dropped := make(map[string]struct{}, len(failedTargets))
-	dropIdx := make(map[int]struct{}, len(failedTargets))
-	for k := range failedTargets {
-		docIdx := targets[k]
-		dropIdx[docIdx] = struct{}{}
-		dropped[sub[docIdx].ID] = struct{}{}
-		s.logger.Warn("dropping document whose embedding failed",
-			"id", sub[docIdx].ID,
-			"file_path", sub[docIdx].Metadata["file_path"])
-	}
-	kept := make([]chromem.Document, 0, len(sub)-len(dropIdx))
+	dropped := make(map[string]struct{}, len(failed))
+	kept := make([]chromem.Document, 0, len(sub)-len(failed))
 	for i := range sub {
-		if _, drop := dropIdx[i]; drop {
+		if _, drop := failed[i]; drop {
+			dropped[sub[i].ID] = struct{}{}
+			s.logger.Warn("dropping document whose embedding failed", "id", sub[i].ID, "file_path", sub[i].Metadata["file_path"])
 			continue
 		}
 		kept = append(kept, sub[i])
@@ -1946,43 +1970,17 @@ func (s *Service) embedSubBatchFrom(ctx context.Context, sub []chromem.Document,
 	return kept, dropped, nil
 }
 
-// resolveEmbeddingChunk fills one ordered chunk from the persistent cache and
-// embeds only unique misses. The returned failed map is keyed by chunk-local
-// index so duplicate poisoned chunks are dropped consistently. Caller must
-// hold s.mu (write lock) — the live state's cache is read directly.
-func (s *Service) resolveEmbeddingChunk(ctx context.Context, texts []string) (vecs [][]float32, failed map[int]struct{}, err error) {
-	return s.resolveEmbeddingChunkFrom(ctx, texts, s.current.embeddingCache)
+func (s *Service) resolveEmbeddingChunk(ctx context.Context, texts []string) (vectors [][]float32, failedPositions map[int]struct{}, err error) {
+	plan := newEmbeddingPlan(s.current.embeddingCache, len(texts))
+	for _, text := range texts {
+		plan.add(text, s.telemetry)
+	}
+	return s.resolveEmbeddingPlan(ctx, plan)
 }
 
-// resolveEmbeddingChunkFrom is resolveEmbeddingChunk with the embedding cache
-// passed in explicitly — the staged-window form the indexing pass uses OUTSIDE
-// the service write window (ADR-123) through the cache captured with the
-// pass's working-store identity.
-func (s *Service) resolveEmbeddingChunkFrom(ctx context.Context, texts []string, cache *embeddingCache) (vecs [][]float32, failed map[int]struct{}, err error) {
-	vecs = make([][]float32, len(texts))
-	positions := make(map[string][]int, len(texts))
-	uniqueTexts := make([]string, 0, len(texts))
-	for i, text := range texts {
-		if _, exists := positions[text]; !exists {
-			uniqueTexts = append(uniqueTexts, text)
-		}
-		positions[text] = append(positions[text], i)
-	}
-
-	misses := make([]string, 0, len(uniqueTexts))
-	for _, text := range uniqueTexts {
-		if cache != nil {
-			vec, ok := cache.get(text)
-			s.telemetry.observeEmbeddingCache(ok)
-			if ok {
-				for _, pos := range positions[text] {
-					vecs[pos] = vec
-				}
-				continue
-			}
-		}
-		misses = append(misses, text)
-	}
+func (s *Service) resolveEmbeddingPlan(ctx context.Context, plan *embeddingPlan) (vectors [][]float32, failedPositions map[int]struct{}, err error) {
+	vecs, misses := plan.vectors, plan.misses
+	cache, positions := plan.cache, plan.positions
 	if len(misses) == 0 {
 		return vecs, nil, nil
 	}
@@ -2015,7 +2013,7 @@ func (s *Service) resolveEmbeddingChunkFrom(ctx context.Context, texts []string,
 		}
 	}
 
-	failed = make(map[int]struct{})
+	failed := make(map[int]struct{})
 	for missIdx, text := range misses {
 		if _, drop := failedMisses[missIdx]; drop {
 			for _, pos := range positions[text] {

@@ -168,4 +168,4 @@ All engines run locally in the webview — bytes never leave the app, no cloud c
 - [git-history.md](git-history.md) — the `c0wrk:graph` pseudo-path page this dispatcher renders
 - [../review.md](../review.md) — the `c0wrk:review` / `c0wrk:commit:<sha>` pseudo-path pages
 - [ui-scale.md](ui-scale.md) — the zoom-safety coordinate model the pan/zoom engine and the engine canvases obey
-- [SECURITY.md](../../SECURITY.md) — the ASI04 untrusted-content posture the canvas-only and bytes-on-explicit-open invariants implement
+- [SECURITY.md](../../../SECURITY.md) — the ASI04 untrusted-content posture the canvas-only and bytes-on-explicit-open invariants implement
