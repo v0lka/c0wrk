@@ -60,14 +60,17 @@ func (h *vectorWorktreeHarness) storeEntryNames(t *testing.T, sub, prefix string
 
 // waitAttached drives a root's manager to a ready, fully attached state, with
 // NO polling and NO wall-clock deadline: service readiness (the collection
-// opened), then the manager's own idle barrier for the init's background
-// incremental pass (WaitReady alone flips while the corpus-adoption walk
-// still has workspace files open, and on Windows removing the tree in that
-// window is a sharing violation; WaitIndexingIdle parks until the pass
-// goroutine's count drop wakes it), then the assertions that the pass's
-// terminal state is IndexStateReady and that wantOverlays distinct overlays
-// are in the shared store (a bare ≥1 wait would be satisfied by ANOTHER
-// root's overlay before this root's attach landed anything).
+// opened), then the manager's own idle barrier for ALL its background work —
+// the init's incremental pass AND the store-migration sweep (WaitReady alone
+// flips while the pass walk still has workspace files open; WaitIndexingIdle
+// counts the sweep too because its git spawns run with their cwd inside the
+// tree, and on Windows removing the tree while one is in flight is a sharing
+// violation on the directory — the exact CI flake this barrier exists to
+// close; it parks on the pass count's drop and the sweep flag's clear,
+// whichever lands last) — then the assertions that the pass's terminal state
+// is IndexStateReady and that wantOverlays distinct overlays are in the
+// shared store (a bare ≥1 wait would be satisfied by ANOTHER root's overlay
+// before this root's attach landed anything).
 func (h *vectorWorktreeHarness) waitAttached(t *testing.T, root string, wantOverlays int) *vectorindex.Manager {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -96,11 +99,13 @@ func (h *vectorWorktreeHarness) waitAttached(t *testing.T, root string, wantOver
 }
 
 // requireWorktreeDirRemoved deletes a managed worktree directory, with NO
-// retry loop and NO wall-clock deadline: every manager over the tree was
-// driven to its idle barrier first (waitAttached) or released synchronously
-// (a registry Release drains and closes the manager's handles before it
-// returns), and os.RemoveAll is synchronous — a removal failure is a real
-// fixture error, not a timing window to absorb.
+// retry loop and NO wall-clock deadline: every member of the manager's
+// background work set over the tree was driven to the idle barrier first
+// (waitAttached — the pass AND the migration sweep, whose git spawns hold
+// the tree as their cwd) or released synchronously (a registry Release
+// drains and closes the manager's handles before it returns), and
+// os.RemoveAll is synchronous — a removal failure is a real fixture error,
+// not a timing window to absorb.
 func requireWorktreeDirRemoved(t *testing.T, dir string) {
 	t.Helper()
 	if err := os.RemoveAll(dir); err != nil {

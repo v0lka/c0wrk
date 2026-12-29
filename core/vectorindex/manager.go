@@ -345,16 +345,36 @@ type Manager struct {
 	// zero while a pass an eviction would cancel is in flight. The
 	// store-migration sweep is replay-safe hygiene (canceled by an
 	// eviction, replayed by the next attach) and is deliberately NOT
-	// counted. Guarded by atomics only: the per-root registry reads it
-	// under its own lock, so it must never take a manager lock.
+	// counted here — evictions must not wait on hygiene — but it is
+	// tracked by migrationInFlight for the quiescence barrier
+	// (WaitIndexingIdle). Guarded by atomics only: the per-root registry
+	// reads it under its own lock, so it must never take a manager lock.
 	indexingPasses atomic.Int64
+
+	// migrationInFlight reports whether the store-migration sweep's
+	// goroutine (kickStoreMigration) is running. The sweep's git spawns
+	// run with their working directory INSIDE the workspace
+	// (workspace.GitCmdInRepo sets cmd.Dir = repoPath) and its source
+	// reads open workspace files, so on Windows a caller that removes the
+	// workspace tree while a sweep is still running hits a sharing
+	// violation on the directory. WaitIndexingIdle therefore parks while
+	// this flag is set even though the sweep never counts toward
+	// Indexing(): evictions stay pass-only (ADR-164) while the QUIESCENCE
+	// barrier covers every member of the manager's background work set.
+	// Set before the sweep goroutine is spawned — kickStoreMigration only
+	// runs from initProject, under the live init count, so a waiter that
+	// observes the count at zero has already observed the flag (atomics
+	// are sequentially consistent); cleared by endMigrationSweep.
+	migrationInFlight atomic.Bool
 
 	// indexingIdleMu guards indexingIdleCh, the broadcast channel
 	// WaitIndexingIdle parks on: it is created by a waiter and closed (and
-	// cleared) by the last endIndexingPass when the count returns to zero.
-	// The count itself stays atomic — Indexing() is read under the per-root
-	// registry's lock and must never take a manager lock — so the channel
-	// and the idle re-check are synchronized on this mutex alone.
+	// cleared) by whichever waker — the last endIndexingPass or
+	// endMigrationSweep — observes the fully idle state (no pass AND no
+	// migration sweep in flight). The count itself stays atomic —
+	// Indexing() is read under the per-root registry's lock and must never
+	// take a manager lock — so the channel and the idle re-check are
+	// synchronized on this mutex alone.
 	indexingIdleMu sync.Mutex
 	indexingIdleCh chan struct{}
 
@@ -433,10 +453,11 @@ type Manager struct {
 	searchWaitTimeout time.Duration
 
 	// indexingWG tracks ALL background indexing goroutines (the
-	// initProject-launched pass and any Reindex/debounce/branch-switch
-	// goroutine). They hold the service write lock during AddDocuments, so
-	// Shutdown must join them before service.Close(). See Shutdown and
-	// addIndexingWork for the Add-vs-Wait ordering rule.
+	// initProject-launched pass, any Reindex/debounce/branch-switch
+	// goroutine, and the store-migration sweep kickStoreMigration
+	// registers there). They hold the service write lock during
+	// AddDocuments, so Shutdown must join them before service.Close(). See
+	// Shutdown and addIndexingWork for the Add-vs-Wait ordering rule.
 	indexingWG sync.WaitGroup
 
 	// initCancel cancels the in-flight async init (initProject); the next
@@ -1153,9 +1174,16 @@ func (m *Manager) beginIndexingPass() {
 }
 
 // endIndexingPass drops one in-flight indexing pass and, when the count
-// reaches zero, wakes every waiter parked in WaitIndexingIdle.
+// reaches zero AND no store-migration sweep is running, wakes every waiter
+// parked in WaitIndexingIdle. With a sweep still in flight the wake is the
+// sweep's to deliver (endMigrationSweep): the sweep's git spawns and source
+// reads hold workspace handles a waiter may be waiting to see closed, so a
+// pass count of zero alone is not quiescence.
 func (m *Manager) endIndexingPass() {
 	if m.indexingPasses.Add(-1) != 0 {
+		return
+	}
+	if m.migrationInFlight.Load() {
 		return
 	}
 	m.indexingIdleMu.Lock()
@@ -1166,28 +1194,43 @@ func (m *Manager) endIndexingPass() {
 	m.indexingIdleMu.Unlock()
 }
 
-// WaitIndexingIdle blocks until no indexing pass is in flight (Indexing()
-// reads false), or ctx is done. It is the lifecycle barrier for callers that
-// must observe a QUIESCENT manager — a diagnostics snapshot compared against
-// Manager.Indexing, or a test fixture waiting for the init's background pass
-// to settle — instead of polling for the transition: a pass that returned
+// backgroundIndexingIdle reports the manager's full background quiescence:
+// no indexing pass in flight (Indexing() reads false) and no store-migration
+// sweep running. Both members hold workspace handles — a pass's walks read
+// workspace files, a sweep's git spawns use the workspace as their cwd — so
+// "settled" for a caller that will touch the tree means BOTH are done.
+// Lock-free (two atomic loads); safe to call from any goroutine, including
+// under the per-root registry's lock.
+func (m *Manager) backgroundIndexingIdle() bool {
+	return m.indexingPasses.Load() == 0 && !m.migrationInFlight.Load()
+}
+
+// WaitIndexingIdle blocks until the manager's background indexing work set
+// is fully quiescent — no indexing pass in flight (Indexing() reads false)
+// and no store-migration sweep running — or ctx is done. It is the
+// lifecycle barrier for callers that must observe a QUIESCENT manager — a
+// diagnostics snapshot compared against Manager.Indexing, or a test fixture
+// waiting for the init's background work to settle before it removes the
+// workspace tree (the sweep's git spawns run with their cwd inside the
+// tree, so a Windows removal that races one hits a sharing violation) —
+// instead of polling for the transition: whichever member finishes last
 // wakes the wait through its channel, no retry loop or wall-clock deadline
-// involved. A pass that returns between the check and the park closes the
-// channel (or leaves the count at zero), so the wait cannot miss the drop.
+// involved. A member that finishes between the check and the park closes
+// the channel (or leaves the idle state set), so the wait cannot miss it.
 func (m *Manager) WaitIndexingIdle(ctx context.Context) error {
 	if m == nil {
 		return nil
 	}
 	for {
-		if !m.Indexing() {
+		if m.backgroundIndexingIdle() {
 			return nil
 		}
 		m.indexingIdleMu.Lock()
-		// Re-check under the mutex the last drop takes: a pass that
-		// returned between the check above and taking the lock already
-		// lowered the count to zero (and would never close a channel this
+		// Re-check under the mutex the wakers take: a member that
+		// finished between the check above and taking the lock already
+		// drove the state idle (and would never close a channel this
 		// waiter has not created yet).
-		if !m.Indexing() {
+		if m.backgroundIndexingIdle() {
 			m.indexingIdleMu.Unlock()
 			return nil
 		}
@@ -2273,7 +2316,11 @@ func (m *Manager) isSealed() bool {
 // The sweep is background hygiene: it delays no readiness, holds no global
 // lock, and joins Shutdown through indexingWG; SwitchProject / Shutdown
 // cancel it and the next attach of any root of the store replays it from
-// the persisted per-unit state.
+// the persisted per-unit state. The sweep never counts toward Indexing()
+// (evictions stay pass-only, ADR-164) but is tracked by migrationInFlight
+// so WaitIndexingIdle parks until it settles: its git spawns run with
+// their cwd inside the workspace, and a caller removing the tree must not
+// race them (a sharing violation on Windows).
 func (m *Manager) kickStoreMigration(workspacePath string) {
 	m.mu.Lock()
 	if m.migrationCancel != nil { // already kicked by this manager
@@ -2294,7 +2341,18 @@ func (m *Manager) kickStoreMigration(workspacePath string) {
 		cancel()
 		return
 	}
+	// The flag goes up before the spawn and while the init's indexing count
+	// is still live (kickStoreMigration only runs from initProject, before
+	// the pass hand-off): a waiter that later observes the count at zero
+	// has therefore already observed the flag, so the barrier cannot miss
+	// an in-flight sweep.
+	m.migrationInFlight.Store(true)
 	go func() {
+		// Declared first, so it runs last: the wake fires only after
+		// RunStoreMigration returned and the Done/cancel defers wound
+		// down — by then the sweep's git spawns and source reads are
+		// finished, and a woken waiter may touch the workspace tree.
+		defer m.endMigrationSweep()
 		defer m.indexingWG.Done()
 		defer cancel()
 		m.service.RunStoreMigration(ctx, m.service.StorageRoot(), StoreMigrationFacts{
@@ -2317,6 +2375,25 @@ func (m *Manager) kickStoreMigration(workspacePath string) {
 			Overlap:      m.chunkOverlap,
 		})
 	}()
+}
+
+// endMigrationSweep clears the sweep's in-flight flag and, when no indexing
+// pass is running either, wakes every waiter parked in WaitIndexingIdle —
+// the sweep's half of the quiescence broadcast (the pass half is
+// endIndexingPass). Whichever member finishes while the other still runs
+// leaves the wake to that member; the shared mutex makes a double close
+// impossible.
+func (m *Manager) endMigrationSweep() {
+	m.migrationInFlight.Store(false)
+	if m.indexingPasses.Load() != 0 {
+		return
+	}
+	m.indexingIdleMu.Lock()
+	if m.indexingIdleCh != nil {
+		close(m.indexingIdleCh)
+		m.indexingIdleCh = nil
+	}
+	m.indexingIdleMu.Unlock()
 }
 
 // readWorkspaceSource reads one occurrence path's RAW bytes from the

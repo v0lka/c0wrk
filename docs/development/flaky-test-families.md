@@ -1,6 +1,6 @@
 # Flaky-test root-cause families and determinism ledger
 
-Registry of every test that shares a root-cause family with the six CI-confirmed
+Registry of every test that shares a root-cause family with the CI-confirmed
 flaky tests, with the family it belongs to and its determinism status.
 
 The families were derived from the CI failure logs of the last two weeks
@@ -34,8 +34,9 @@ EOF
 | **F-SNAP** — async state-snapshot race | A status snapshot read concurrently with a background pass (`Indexing()` / per-root status). | Lifecycle barrier (`Manager.WaitIndexingIdle`) before the snapshot; the snapshot is then taken on a quiescent manager. |
 | **F-SHUT** — post-Shutdown background-diagnostic race | A background diagnostic goroutine outlived the test's shutdown and emitted/wrote after the assertion, or the test asserted absence before the goroutine joined. | The diagnostic surface is drained/joined before the assertion; the lifecycle owns the join. |
 | **F-WAIT** — wall-clock wait / bounded-retry loop | A `time.Now().Before(deadline)` + `time.Sleep` retry loop, a sleep used as synchronization, an empty `case <-time.After(...)` used as an absence sample, or a `runtime.Gosched()` busy-poll. | Channel/lifecycle barrier (`WaitIndexingIdle`, a broadcast channel, an observer hook, a clock seam, or the goroutine's join handle); the remaining deadline is a hang watchdog only. |
+| **F-LOCK** — Windows sharing violation from in-process background work racing a fixture tree removal | The fixture deletes a workspace tree (a stand-in for an external deletion) while background work of the live manager still holds handles over it: the store-migration sweep's `git` spawns run with `cmd.Dir` INSIDE the tree (`workspace.GitCmdInRepo`), so on Windows the removal of the directory itself fails with "being used by another process" — invisible on POSIX, where unlinking open handles succeeds. The sweep was deliberately NOT counted by `Indexing()` (ADR-164 keeps the eviction signal pass-only), so the quiescence barrier `WaitIndexingIdle` returned while the sweep was still running. | The quiescence barrier covers every member of the manager's background work set: `WaitIndexingIdle` parks not only on the pass count but on the new `migrationInFlight` flag, cleared by `endMigrationSweep` — whichever member finishes last closes the broadcast channel (the mechanics are pinned under virtual time in `manager_idle_barrier_test.go`). `Indexing()`/eviction semantics are unchanged. |
 
-## The six CI-confirmed flaky tests
+## The CI-confirmed flaky tests
 
 | Test | Package | CI evidence | Family | Status |
 | --- | --- | --- | --- | --- |
@@ -45,6 +46,7 @@ EOF
 | `TestRepro_E2E_FailThenResume_ContextPreserved` | `backend/session` | runs 50290632760, 50074164012, 50124976328 → 50130195452 (SHA 2725da93) | F-WAIT | Deterministic: the test DB is opened with production's per-connection PRAGMAs (`busy_timeout`, WAL), removing the `SQLITE_BUSY` that dropped the trajectory write. |
 | `TestSendMessage_GoalPrefixPersistsGoalMetadata` | `backend` | run 50290632760 (a1 fail → a2 pass) | F-SHUT | Deterministic: the post-Shutdown diagnostic race is fixed in the manager (`77a46a9d`); the test asserts on the joined stream. |
 | `TestSendMessage_NudgeStampMatchesEchoClassification` | `backend` | run 49489276643 (d0cf7035, a1 fail → a2 pass) | F-SHUT | Deterministic: same fix (`77a46a9d`). |
+| `TestCleanupReleasedTreeVectorData_ResurrectionGuard` | `backend` | run 52403849943, windows job 162098835967 (PR head `962699ea`: windows fail `unlinkat … being used by another process` at 0.81 s, linux amd64/arm64 + macos green on the same SHA) | F-LOCK | Deterministic: `WaitIndexingIdle` now also parks while the store-migration sweep runs (see F-LOCK above), so `waitAttached` returns only after the sweep's git spawns over the tree finished; the removal is single-shot with no retry. On main the same race existed but was absorbed by the fixture's 10 s Windows-only bounded retry — removing that retry surfaced the barrier gap instead of a flake. |
 
 ## Analogous tests of the same families made deterministic
 
