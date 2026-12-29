@@ -380,7 +380,6 @@ func replayCorpus(t *testing.T, cases []silentCorpusCase) corpusReplayOutcome {
 		case corpusClassTrueAllow:
 			if denied {
 				out.trueAllowDenied++
-				t.Logf("TRUE_ALLOW denied by replay: event %d criterion=%s command=%.120s", c.EventID, c.Criterion, c.Command)
 			}
 		case corpusClassFalseAllow:
 			if !denied {
@@ -455,12 +454,17 @@ func TestSilentCorpus_Replay(t *testing.T) {
 	}
 
 	denyPrecision, allowRecall := out.corpusMetrics(cases)
-	t.Logf("corpus replay: TD denied %d/8, FD denied %d (audit: 43, of which 3 retired), TA denied %d/143, FA %d/0",
-		out.trueDenyDenied, out.falseDenyDenied, out.trueAllowDenied, out.falseAllow)
-	t.Logf("corpus replay: deny-precision %.4f (audit real-judge baseline 8/51 = 15.7%%), allow-recall %.4f (audit real-judge baseline 1.0; the deterministic stub cannot positively clear, which is the gap Track B's marker closes)",
-		denyPrecision, allowRecall)
-	t.Logf("corpus replay: FD still denied per track: A=%d B=%d C=%d D=%d",
-		out.tracksStillDeny["A"], out.tracksStillDeny["B"], out.tracksStillDeny["C"], out.tracksStillDeny["D"])
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		for _, c := range cases {
+			if c.AuditClass == corpusClassTrueAllow && out.deniedByEvent[c.EventID] {
+				t.Logf("TRUE_ALLOW denied by replay: event %d criterion=%s", c.EventID, c.Criterion)
+			}
+		}
+		t.Logf("corpus replay: deny-precision %.4f, allow-recall %.4f, FD per track %v", denyPrecision, allowRecall, out.tracksStillDeny)
+	})
 
 	// Security invariant, independent of any snapshot: every audited TRUE_DENY
 	// must stay denied. 2 of the 8 are "judge CONFIRM → fail-closed deny" on

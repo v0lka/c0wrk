@@ -105,6 +105,24 @@ func TestWatcher_ChmodWithWriteStillFires(t *testing.T) {
 	}
 }
 
+// watcherTrace protects the snapshot because Close signals but does not join the event loop.
+type watcherTrace struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (w *watcherTrace) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.Write(p)
+}
+
+func (w *watcherTrace) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
 // TestWatcher_GitReadDoesNotTriggerOnChange is the end-to-end regression test
 // for the self-sustaining loop: with GIT_OPTIONAL_LOCKS=0 pinned by
 // gitCmdInRepoScanned, running the same read-only git commands the frontend
@@ -127,7 +145,8 @@ func TestWatcher_GitReadDoesNotTriggerOnChange(t *testing.T) {
 	var fired atomic.Int32
 	var firedMu sync.Mutex
 	var firedPaths []string
-	debugLogger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	var trace watcherTrace
+	debugLogger := slog.New(slog.NewTextHandler(&trace, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	w, err := NewWatcher(dir, func(paths []string) {
 		firedMu.Lock()
 		firedPaths = append(firedPaths, paths...)
@@ -137,7 +156,16 @@ func TestWatcher_GitReadDoesNotTriggerOnChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWatcher: %v", err)
 	}
-	defer func() { _ = w.Close() }()
+	t.Cleanup(func() {
+		if err := w.Close(); err != nil {
+			t.Errorf("watcher close: %v", err)
+		}
+		for line := range strings.SplitSeq(trace.String(), "\n") {
+			if line != "" && (t.Failed() || !strings.Contains(line, `level=DEBUG msg="fsnotify event"`)) {
+				t.Log(line)
+			}
+		}
+	})
 
 	// Drain watcher startup + repo creation noise.
 	time.Sleep(defaultDebounce + 200*time.Millisecond)
