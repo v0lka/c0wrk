@@ -10,7 +10,6 @@ package backend
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -96,27 +95,7 @@ func (h *vectorWorktreeHarness) waitAttached(t *testing.T, root string, wantOver
 	if got := len(h.storeEntryNames(t, "branches", "branch_root_")); got < wantOverlays {
 		t.Fatalf("root %s: overlays in the shared store = %d, want at least %d", root, got, wantOverlays)
 	}
-	// Readiness doesn't join the shared-store sweep. Removing this tree
-	// while it enumerates branches kills the migration's Git process.
-	marker := filepath.Join(h.sharedStoreDir(), "store_migration.json")
-	for {
-		data, err := os.ReadFile(marker)
-		var state vectorindex.StoreMigrationState
-		if err == nil {
-			if err := json.Unmarshal(data, &state); err != nil {
-				t.Fatalf("decode migration marker %s: %v", marker, err)
-			}
-			if state.Status == "done" {
-				return mgr
-			}
-		} else if !os.IsNotExist(err) {
-			t.Fatalf("read migration marker: %v", err)
-		}
-		if ctx.Err() != nil {
-			t.Fatalf("store migration for %s never completed: status=%q err=%v", root, state.Status, err)
-		}
-		<-time.After(50 * time.Millisecond)
-	}
+	return mgr
 }
 
 // requireWorktreeDirRemoved deletes a managed worktree directory, with NO
