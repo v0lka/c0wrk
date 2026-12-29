@@ -132,6 +132,13 @@ type VectorRoots struct {
 	// focusBuildDelay overrides vectorFocusBuildDelay when positive. Tests
 	// only: the production pause is a UX constant, not a correctness bound.
 	focusBuildDelay time.Duration
+	// onFocusBuild, when non-nil, is called after a deferred focus build fire
+	// decided: reason is "" when the build proceeded (the manager is
+	// registered and the focus status published), otherwise the decision that
+	// declined it (the same reason the Debug line carries). Installed through
+	// SetFocusBuildObserver BEFORE the focus move that arms the timer; tests
+	// park on this instead of polling LiveManager or the decision log.
+	onFocusBuild func(root, reason string)
 
 	// factory builds a fresh manager wired to the process-global embedder; nil
 	// until the desktop background ONNX init succeeds. Once ready is closed
@@ -879,6 +886,17 @@ func (vr *VectorRoots) ApplyFocus(ctx context.Context, root string) error {
 	return nil
 }
 
+// SetFocusBuildObserver installs fn to be called after every deferred focus
+// build fire decides — reason "" when the build proceeded, otherwise the
+// decision that declined it. It is a test seam: install it before the focus
+// move that arms the timer, so a fire parked on the observer is ordered after
+// the installation (the read happens under vr.mu).
+func (vr *VectorRoots) SetFocusBuildObserver(fn func(root, reason string)) {
+	vr.mu.Lock()
+	defer vr.mu.Unlock()
+	vr.onFocusBuild = fn
+}
+
 // armFocusBuildLocked (re)arms the one deferred focus build for the CURRENT
 // focus and generation, replacing any timer a previous focus left behind.
 // Caller holds vr.mu. Nothing is armed without a focus, or while the
@@ -951,10 +969,14 @@ func (vr *VectorRoots) focusBuildFired(generation uint64) {
 	case vr.factory == nil && !vr.readySettledLocked():
 		reason = "factory not ready"
 	}
+	observer := vr.onFocusBuild
 	if reason != "" {
 		root := vr.focus
 		vr.mu.Unlock()
 		vr.f.log().Debug("vector roots: deferred focus build skipped", "root", root, "reason", reason)
+		if observer != nil {
+			observer(root, reason)
+		}
 		return
 	}
 	root := vr.focus
@@ -967,10 +989,16 @@ func (vr *VectorRoots) focusBuildFired(generation uint64) {
 	vr.mu.Unlock()
 	if busy {
 		vr.f.log().Debug("vector roots: deferred focus build deferred again — the corpus build slot is busy", "root", root)
+		if observer != nil {
+			observer(root, "slot-busy")
+		}
 		return
 	}
 	if err := vr.refreshFocusStatus(vr.f.ctx(), root, generation); err != nil {
 		vr.f.log().Debug("vector roots: deferred focus build did not start", "root", root, "error", err)
+	}
+	if observer != nil {
+		observer(root, "")
 	}
 }
 

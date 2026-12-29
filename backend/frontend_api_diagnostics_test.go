@@ -466,9 +466,20 @@ func TestVectorRootsDiagnostics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("focus manager: %v", err)
 	}
-	// Let the manager settle so the snapshot's status is a real one (a
-	// freshly built manager reports an empty state until its first pass).
+	// Let the manager's init settle: WaitReady flips when the collection
+	// opens, while the init's background indexing pass is still in flight —
+	// and Diagnostics copies each manager's Indexing() outside the registry
+	// lock, so a snapshot taken while the pass runs races the later
+	// comparison against Manager.Indexing(). Park on the manager's own idle
+	// signal (the background pass's count drop wakes the wait) so the
+	// snapshot is taken over a quiescent manager; the context bounds a
+	// hang, it is not a retry.
 	waitForVectorBranch(t, mgr, "main")
+	idleCtx, cancelIdle := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelIdle()
+	if err := mgr.WaitIndexingIdle(idleCtx); err != nil {
+		t.Fatalf("manager never settled its indexing pass: %v", err)
+	}
 	live := h.roots.Diagnostics()
 	focus := canonicalRoot(h.proj.WorkspacePath)
 	if live.Focus != focus || !live.FactoryReady || live.Disabled || live.Shutdown {
@@ -487,8 +498,8 @@ func TestVectorRootsDiagnostics(t *testing.T) {
 	if root.Status.State == "" {
 		t.Errorf("live root carries no status: %+v", root)
 	}
-	if want := mgr.Indexing(); root.Indexing != want {
-		t.Errorf("Indexing = %v, want Manager.Indexing() = %v", root.Indexing, want)
+	if root.Indexing || mgr.Indexing() {
+		t.Errorf("Indexing = %v (Manager.Indexing() = %v), want false over the settled manager", root.Indexing, mgr.Indexing())
 	}
 	if root.LastUsed.IsZero() {
 		t.Error("live root has a zero LastUsed")

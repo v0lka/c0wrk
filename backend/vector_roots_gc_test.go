@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 
@@ -60,14 +59,19 @@ func (h *vectorWorktreeHarness) storeEntryNames(t *testing.T, sub, prefix string
 	return out
 }
 
-// waitAttached drives a root's manager to a ready, fully attached state:
-// service readiness (the collection opened), the background incremental
-// pass settled (IndexStateReady is its terminal progress event — WaitReady
-// alone flips while the corpus-adoption walk still has workspace files
-// open, and on Windows removing the tree in that window is a sharing
-// violation), and wantOverlays distinct overlays landed in the shared
-// store (a bare ≥1 wait is satisfied by ANOTHER root's overlay and returns
-// before this root's attach lands anything).
+// waitAttached drives a root's manager to a ready, fully attached state, with
+// NO polling and NO wall-clock deadline: service readiness (the collection
+// opened), then the manager's own idle barrier for ALL its background work —
+// the init's incremental pass AND the store-migration sweep (WaitReady alone
+// flips while the pass walk still has workspace files open; WaitIndexingIdle
+// counts the sweep too because its git spawns run with their cwd inside the
+// tree, and on Windows removing the tree while one is in flight is a sharing
+// violation on the directory — the exact CI flake this barrier exists to
+// close; it parks on the pass count's drop and the sweep flag's clear,
+// whichever lands last) — then the assertions that the pass's terminal state
+// is IndexStateReady and that wantOverlays distinct overlays are in the
+// shared store (a bare ≥1 wait would be satisfied by ANOTHER root's overlay
+// before this root's attach landed anything).
 func (h *vectorWorktreeHarness) waitAttached(t *testing.T, root string, wantOverlays int) *vectorindex.Manager {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -81,22 +85,16 @@ func (h *vectorWorktreeHarness) waitAttached(t *testing.T, root string, wantOver
 	if err := mgr.Service().WaitReady(wctx); err != nil {
 		t.Fatalf("root %s never became ready: %v", root, err)
 	}
-	deadline := time.Now().Add(30 * time.Second)
-	for mgr.GetIndexStatus().State != vectorindex.IndexStateReady {
-		if time.Now().After(deadline) {
-			t.Fatalf("root %s background pass never settled (state=%v status: %+v)",
-				root, mgr.GetIndexStatus().State, mgr.GetIndexStatus())
-		}
-		// Bounded watchdog retry over a real lifecycle signal (not a
-		// scheduler sleep): the receive parks until the next tick.
-		<-time.After(50 * time.Millisecond)
+	// The context bounds a hang (watchdog); the wait itself parks on the
+	// pass count's drop and retries nothing.
+	if err := mgr.WaitIndexingIdle(wctx); err != nil {
+		t.Fatalf("root %s background pass never settled: %v (status: %+v)", root, err, mgr.GetIndexStatus())
 	}
-	deadline = time.Now().Add(30 * time.Second)
-	for len(h.storeEntryNames(t, "branches", "branch_root_")) < wantOverlays {
-		if time.Now().After(deadline) {
-			t.Fatalf("root %s never landed its overlay in the shared store", root)
-		}
-		<-time.After(50 * time.Millisecond)
+	if got := mgr.GetIndexStatus().State; got != vectorindex.IndexStateReady {
+		t.Fatalf("root %s settled in state %v, want %v (status: %+v)", root, got, vectorindex.IndexStateReady, mgr.GetIndexStatus())
+	}
+	if got := len(h.storeEntryNames(t, "branches", "branch_root_")); got < wantOverlays {
+		t.Fatalf("root %s: overlays in the shared store = %d, want at least %d", root, got, wantOverlays)
 	}
 	// Readiness doesn't join the shared-store sweep. Removing this tree
 	// while it enumerates branches kills the migration's Git process.
@@ -121,27 +119,18 @@ func (h *vectorWorktreeHarness) waitAttached(t *testing.T, root string, wantOver
 	}
 }
 
-// removeWorktreeDir deletes a managed worktree directory. On Windows the
-// removal can transiently fail with a sharing violation while the tree's
-// manager is deliberately still live (the resurrection scenario models an
-// EXTERNAL deletion, not the Release-first discipline the sweep test below
-// follows): AV scanners hold freshly-written checkout files, and any
-// in-flight helper process whose cwd sits inside the tree keeps it busy —
-// both invisible on POSIX, where unlinking open handles succeeds. The
-// bounded retry synchronizes with those holders; non-Windows legs fail
-// loudly on the first error.
-func removeWorktreeDir(t *testing.T, dir string) {
+// requireWorktreeDirRemoved deletes a managed worktree directory, with NO
+// retry loop and NO wall-clock deadline: every member of the manager's
+// background work set over the tree was driven to the idle barrier first
+// (waitAttached — the pass AND the migration sweep, whose git spawns hold
+// the tree as their cwd) or released synchronously (a registry Release
+// drains and closes the manager's handles before it returns), and
+// os.RemoveAll is synchronous — a removal failure is a real fixture error,
+// not a timing window to absorb.
+func requireWorktreeDirRemoved(t *testing.T, dir string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		err := os.RemoveAll(dir)
-		if err == nil {
-			return
-		}
-		if runtime.GOOS != "windows" || !time.Now().Before(deadline) {
-			t.Fatalf("removing %s: %v", dir, err)
-		}
-		<-time.After(200 * time.Millisecond)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatalf("removing %s: %v", dir, err)
 	}
 }
 
@@ -184,8 +173,8 @@ func TestCleanupReleasedTreeVectorData_ResurrectionGuard(t *testing.T) {
 
 	// The tree is really gone: its OWN delta goes, the corpus stays (the
 	// branch's reference reaches it — no root does anymore). The manager is
-	// deliberately NOT released first — see removeWorktreeDir.
-	removeWorktreeDir(t, wt)
+	// deliberately NOT released first — the tree's manager is still live.
+	requireWorktreeDirRemoved(t, wt)
 	h.api.cleanupReleasedTreeVectorData(h.proj.WorkspacePath, h.proj.ID, "s-res", wt)
 	if got := len(h.storeEntryNames(t, "branches", "branch_root_")); got != 0 {
 		t.Errorf("released tree's overlay still present: %v", h.storeEntryNames(t, "branches", "branch_root_"))
@@ -222,7 +211,7 @@ func TestSharedStoreSweep_KeepsLiveRootsData(t *testing.T) {
 	if m := h.roots.Release(wtB); m == nil {
 		t.Fatal("tree B had no live manager to release")
 	}
-	removeWorktreeDir(t, wtB)
+	requireWorktreeDirRemoved(t, wtB)
 	h.api.cleanupReleasedTreeVectorData(h.proj.WorkspacePath, h.proj.ID, "tree-gb", wtB)
 
 	mgr, disposable := h.roots.ManagerForCleanup()

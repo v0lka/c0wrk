@@ -71,11 +71,13 @@ type mockTaskPersistence struct {
 	// Control error behavior
 	persistError error
 
-	// Facts-persistence instrumentation: per-call processing delay, an
-	// optional block channel (closed to unblock), and a call counter.
-	factDelay time.Duration
-	factBlock chan struct{}
-	factCalls int
+	// Facts-persistence instrumentation: an optional block channel (closed to
+	// unblock), a channel closed by the first PersistFacts call (the signal
+	// that the worker is inside its write), and a call counter.
+	factBlock   chan struct{}
+	factEntered chan struct{}
+	factOnce    sync.Once
+	factCalls   int
 
 	// For LoadTaskState
 	loadState *core.TaskState
@@ -146,11 +148,11 @@ func (m *mockTaskPersistence) PersistPause(taskID string) error {
 func (m *mockTaskPersistence) PersistFacts(taskID string, facts []conductor.Fact) error {
 	m.mu.Lock()
 	m.factCalls++
-	delay := m.factDelay
 	block := m.factBlock
+	entered := m.factEntered
 	m.mu.Unlock()
-	if delay > 0 {
-		time.Sleep(delay)
+	if entered != nil {
+		m.factOnce.Do(func() { close(entered) })
 	}
 	if block != nil {
 		<-block
@@ -555,10 +557,16 @@ func TestPersistentBlackboard_NotifyChanged(t *testing.T) {
 
 	var changes []string
 	var mu sync.Mutex
+	expected := []string{"plan", "step_result", "reflection", "fact", "completed"}
+	notified := make(chan struct{}, len(expected)*2)
 	pb.SetOnChanged(func(changeType string) {
 		mu.Lock()
 		changes = append(changes, changeType)
 		mu.Unlock()
+		select {
+		case notified <- struct{}{}:
+		default:
+		}
 	})
 
 	// Each write method should trigger a notifyChanged call.
@@ -568,14 +576,26 @@ func TestPersistentBlackboard_NotifyChanged(t *testing.T) {
 	pb.StoreFact(conductor.Fact{Keywords: []string{"k"}, Content: "c"})
 	pb.CompleteTask(1)
 
-	// Wait briefly for async persistence goroutines to finish.
-	time.Sleep(100 * time.Millisecond)
+	// Wait for the notifications the writes emit (each notifies on its
+	// persistence goroutine) — a channel wait with a hang watchdog, never a
+	// quiet window.
+	watchdog := time.NewTimer(10 * time.Second)
+	defer watchdog.Stop()
+	for i := range expected {
+		select {
+		case <-notified:
+		case <-watchdog.C:
+			mu.Lock()
+			got := append([]string{}, changes...)
+			mu.Unlock()
+			t.Fatalf("hang: %d of %d change notifications arrived (got %v)", i, len(expected), got)
+		}
+	}
 
 	mu.Lock()
 	got := append([]string{}, changes...)
 	mu.Unlock()
 
-	expected := []string{"plan", "step_result", "reflection", "fact", "completed"}
 	if len(got) != len(expected) {
 		t.Fatalf("expected %d change notifications, got %d: %v", len(expected), len(got), got)
 	}
@@ -609,10 +629,12 @@ func TestPersistentBlackboard_NotifyChanged_NilSafe(t *testing.T) {
 // tool card showed "Stored". persistSafe must instead wait for queue space
 // (bounded by the persistence timeout) so every write lands.
 func TestPersistentBlackboard_StoreFact_PersistsAllUnderConcurrentBurst(t *testing.T) {
-	// A per-call delay makes the worker slow enough that 12 concurrent callers
-	// overflow the 8-slot buffer. Total drain time (~240ms) stays far below the
-	// 5s enqueue deadline, so the assertion is timing-robust.
-	mock := &mockTaskPersistence{factDelay: 20 * time.Millisecond}
+	// The persistence worker parks inside its first write until the test
+	// releases it, so the 8-slot buffer is provably overflowing while the 12
+	// concurrent callers compete for it — no sleep controls the worker speed.
+	block := make(chan struct{})
+	entered := make(chan struct{})
+	mock := &mockTaskPersistence{factBlock: block, factEntered: entered}
 	pb := NewPersistentBlackboard("t1", "s1", mock, testLogger(os.Stderr))
 
 	var factNotifications atomic.Int64
@@ -631,6 +653,19 @@ func TestPersistentBlackboard_StoreFact_PersistsAllUnderConcurrentBurst(t *testi
 			pb.StoreFact(conductor.Fact{Keywords: []string{"k", "burst"}, Content: fmt.Sprintf("fact %d", i)})
 		}()
 	}
+	// Wait until the worker is parked inside its first write: the callers in
+	// flight then compete for the 8-slot buffer, which is what exercises the
+	// blocking-enqueue path (a non-blocking enqueue dropped the excess).
+	enterWatchdog := time.NewTimer(10 * time.Second)
+	defer enterWatchdog.Stop()
+	select {
+	case <-entered:
+	case <-enterWatchdog.C:
+		close(block)
+		wg.Wait()
+		t.Fatal("hang: the persistence worker never entered its first write")
+	}
+	close(block)
 	wg.Wait()
 
 	mock.mu.Lock()

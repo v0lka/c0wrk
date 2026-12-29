@@ -246,7 +246,7 @@ func PruneMissingBranchDataFS(logger *slog.Logger, projectPath string, keepBranc
 //     conservative upgrade posture. The first marker-writing attach opts the
 //     store into reachability GC.
 func addSharedKeepIdentities(logger *slog.Logger, target string, keepBranches []string, protectedSnapKeys, keepCollections, keepLexical map[string]struct{}) {
-	shared := liveRootReferences(logger, target, keepBranches, protectedSnapKeys)
+	shared := liveRootReferences(logger, target, keepBranches, protectedSnapKeys, true)
 	if shared == nil {
 		shared = onDiskSharedIdentities(logger, target)
 	}

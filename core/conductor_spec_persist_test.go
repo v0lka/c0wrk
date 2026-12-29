@@ -24,13 +24,34 @@ type specRecordingStore struct {
 	mockTaskStoreWithReactivate
 	mu    sync.Mutex
 	specs []coretools.DelegationSpec
+	// written is closed and replaced under mu by every persisted spec, so a
+	// test can await the async child-registry sink instead of polling for the
+	// count.
+	written chan struct{}
 }
 
 func (s *specRecordingStore) PersistDelegationSpec(taskID string, spec coretools.DelegationSpec) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.specs = append(s.specs, spec)
+	prev := s.written
+	s.written = make(chan struct{})
+	s.mu.Unlock()
+	if prev != nil {
+		close(prev)
+	}
 	return nil
+}
+
+// nextWrite returns a channel closed by the next persisted spec. Callers take
+// it BEFORE inspecting the recorded count, so a write in between wakes them
+// instead of being lost.
+func (s *specRecordingStore) nextWrite() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.written == nil {
+		s.written = make(chan struct{})
+	}
+	return s.written
 }
 
 func (s *specRecordingStore) recorded() []coretools.DelegationSpec {

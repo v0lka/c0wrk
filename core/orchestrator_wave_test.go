@@ -954,18 +954,25 @@ func TestResumeWave_NestedPendingDelegateResolvesChildCompletedBeforePause(t *te
 	}
 }
 
-// waitForSpecCount polls the recording store until at least want specs have
-// been persisted (the async child-registry sink may lag the run's return).
+// waitForSpecCount blocks until at least want specs have been persisted (the
+// async child-registry sink may lag the run's return). The wait is the store's
+// write broadcast — one wake-up per persisted spec — behind a hang watchdog;
+// the timer never decides absence.
 func waitForSpecCount(t *testing.T, store *specRecordingStore, want int) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if len(store.recorded()) >= want {
+	watchdog := time.NewTimer(10 * time.Second)
+	defer watchdog.Stop()
+	for {
+		wrote := store.nextWrite()
+		if got := len(store.recorded()); got >= want {
 			return
 		}
-		time.Sleep(2 * time.Millisecond)
+		select {
+		case <-wrote:
+		case <-watchdog.C:
+			t.Fatalf("timed out waiting for %d persisted delegation specs; got %d", want, len(store.recorded()))
+		}
 	}
-	t.Fatalf("timed out waiting for %d persisted delegation specs; got %d", want, len(store.recorded()))
 }
 
 // goalTurnMessageRecorder is a goal-turn runner stand-in that records the
@@ -1154,7 +1161,11 @@ func TestResumeWave_AsyncDelegateSettlesInWave(t *testing.T) {
 	registry.Register(coretools.NewDelegateTool())
 	availableTools := registry.ListFiltered(nil)
 
-	bb := newDelegSpecBB("task-wave-async", recStore)
+	bb := &checkpointSignalBB{
+		delegSpecBB: newDelegSpecBB("task-wave-async", recStore),
+		watchID:     "del_1",
+		pausedCh:    make(chan struct{}),
+	}
 	bb.SetOriginalRequest("delegate in background")
 	plansDir := t.TempDir()
 	ctx := WithComplexity(WithDomain(context.Background(), "general"), 1)
@@ -1198,21 +1209,15 @@ func TestResumeWave_AsyncDelegateSettlesInWave(t *testing.T) {
 		t.Fatal("timeout waiting for run 1 to pause")
 	}
 
-	// The async goroutine checkpoints after the gate release — poll for it.
-	// The pause signal must STAY armed until then (clearing it early would
-	// let the background subagent run past the pause instead of
-	// checkpointing — mirroring production, where the signal lives for the
-	// whole request).
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		sr, ok := bb.GetStepResult("del_1")
-		if ok && isPaused(sr.Error) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("timeout waiting for the async del_1 to write its paused checkpoint")
-		}
-		time.Sleep(2 * time.Millisecond)
+	// The async goroutine checkpoints after the gate release: the blackboard
+	// closes pausedCh on the paused StepResult's write. The pause signal must
+	// STAY armed until then (clearing it early would let the background
+	// subagent run past the pause instead of checkpointing — mirroring
+	// production, where the signal lives for the whole request).
+	select {
+	case <-bb.pausedCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout waiting for the async del_1 to write its paused checkpoint")
 	}
 	clearSignal()
 	bb.specs = recStore.recorded()

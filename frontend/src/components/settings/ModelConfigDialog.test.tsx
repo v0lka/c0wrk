@@ -2,6 +2,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 // Spies created via vi.hoisted so they exist before vi.mock factories run and
 // are referenceable inside test bodies.
@@ -118,7 +119,7 @@ function buttonByText(text: string): HTMLButtonElement {
 
 /** Flush pending microtasks/timers so async effects (getModelConfig) settle. */
 function flush(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 50))
+  return withVirtualTimers(() => {}, 50)
 }
 
 // Canned effective config for gpt-4o: override context window, default

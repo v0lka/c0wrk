@@ -18,7 +18,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -209,7 +208,7 @@ func TestMigrateResearchRoots_RenamesLegacyRoot(t *testing.T) {
 		t.Fatalf("write legacy paper note: %v", err)
 	}
 
-	var papersEvents atomic.Int32
+	var papersEvents emissionSignal
 	papersRoot := config.PaperLibraryPathIn(canonical)
 	w, err := workspace.NewWatcher(ws, func(changed []string) {
 		for _, p := range changed {

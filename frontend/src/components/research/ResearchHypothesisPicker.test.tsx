@@ -25,6 +25,7 @@ import type {
   ResearchGraphResponse,
   ResearchNextStep as ResearchNextStepDTO,
 } from '@/types/models'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 const { sendSpy } = vi.hoisted(() => ({ sendSpy: vi.fn() }))
 
@@ -231,7 +232,7 @@ function menuItems(menu: HTMLElement): HTMLElement[] {
   return Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]'))
 }
 
-const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+const flush = () => withVirtualTimers(() => {})
 
 beforeEach(() => {
   vi.clearAllMocks()

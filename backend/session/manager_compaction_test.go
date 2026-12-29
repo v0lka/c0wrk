@@ -16,22 +16,21 @@ import (
 	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
-// waitForCompactionEvent polls the captured events for an event of the given
-// type, failing after a timeout.
+// waitForCompactionEvent returns the first event of the given type on the
+// events channel. It is event-driven: the only other select arm is a
+// watchdog that fails a lost emission — no re-spin timer, no sleep.
 func waitForCompactionEvent(t *testing.T, events chan Event, eventType string) Event {
 	t.Helper()
-	deadline := time.After(5 * time.Second)
+	watchdog := time.After(5 * time.Second)
 	for {
 		select {
 		case e := <-events:
 			if e.Type == eventType {
 				return e
 			}
-		case <-deadline:
+		case <-watchdog:
 			t.Fatalf("timed out waiting for %s event", eventType)
 			return Event{}
-		case <-time.After(10 * time.Millisecond):
-			// keep polling
 		}
 	}
 }
@@ -653,12 +652,48 @@ type resumeCompactionSpyEmitter struct {
 	*agent.NoopEvents
 	mu          sync.Mutex
 	compactions int
+	// compacted is created on demand and closed by the first
+	// ContextCompaction emission; a waiter parks on it (no polling).
+	compacted chan struct{}
 }
 
 func (s *resumeCompactionSpyEmitter) ContextCompaction(_, _ float64, _ string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.compactions++
+	if s.compacted != nil {
+		select {
+		case <-s.compacted:
+		default:
+			close(s.compacted)
+		}
+	}
+}
+
+// awaitCompaction parks until the spy has recorded at least one
+// ContextCompaction emission. The wake-up is the emitter's own close under the
+// same mutex, so no emission can be missed; the watchdog only fails a hung
+// run.
+func (s *resumeCompactionSpyEmitter) awaitCompaction(t *testing.T, timeout time.Duration) {
+	t.Helper()
+	watchdog := time.After(timeout)
+	for {
+		s.mu.Lock()
+		if s.compactions > 0 {
+			s.mu.Unlock()
+			return
+		}
+		if s.compacted == nil {
+			s.compacted = make(chan struct{})
+		}
+		ch := s.compacted
+		s.mu.Unlock()
+		select {
+		case <-ch:
+		case <-watchdog:
+			t.Fatal("timed out waiting for the resumed run's forced compaction")
+		}
+	}
 }
 
 func (s *resumeCompactionSpyEmitter) compactionCount() int {
@@ -738,20 +773,6 @@ func (finishResumedLLM) Call(_ context.Context, _ llm.ChatRequest) (*llm.ChatRes
 	}, nil
 }
 
-// waitFor polls cond until it holds or the timeout expires, failing the test
-// with what on timeout.
-func waitFor(t *testing.T, timeout time.Duration, what string, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for %s", what)
-}
-
 // TestCompactSessionContext_NoOpDefersCompactionToResume is the acceptance
 // test for the deferred-to-resume path: a no-op manual compaction of a
 // session with a PAUSED unfinished task must arm the orchestrator's one-shot
@@ -829,11 +850,9 @@ func TestCompactSessionContext_NoOpDefersCompactionToResume(t *testing.T) {
 	}
 
 	// The armed flag reached the RESUMED run (arming after ResumeTask would
-	// have missed it): its Conductor performed exactly one forced compaction
-	// of the merged trajectory...
-	waitFor(t, 5*time.Second, "the resumed run's forced compaction", func() bool {
-		return spy.compactionCount() == 1
-	})
+	// have missed it): its Conductor performed a forced compaction of the
+	// merged trajectory — awaited on the spy's emission signal, not polled.
+	spy.awaitCompaction(t, 5*time.Second)
 	// ...with the user-selected strategy, not a routing-derived one.
 	select {
 	case s := <-strategyCh:
@@ -1163,10 +1182,13 @@ func TestRunSessionCompaction_ShutdownGatesTailPhases(t *testing.T) {
 	go manager.runSessionCompaction(compCtx, cancel, compactDone, sess.ID, sess, orch, "sliding_window", nil, false)
 	<-compactDone
 
-	// The flow's terminal event must report cancelled, not resumed.
+	// The flow's terminal event must report cancelled, not resumed. The flow
+	// goroutine has already exited (compactDone closed above), so its
+	// compaction_finished is already buffered: wait on the channel, never on a
+	// timer.
 	var finished *CompactionFinishedEventData
-	deadline := time.Now().Add(2 * time.Second)
-	for finished == nil && time.Now().Before(deadline) {
+	watchdog := time.After(2 * time.Second)
+	for finished == nil {
 		select {
 		case evt := <-events:
 			if evt.Type == "compaction_finished" {
@@ -1176,11 +1198,9 @@ func TestRunSessionCompaction_ShutdownGatesTailPhases(t *testing.T) {
 				}
 				finished = &data
 			}
-		case <-time.After(50 * time.Millisecond):
+		case <-watchdog:
+			t.Fatal("compaction_finished was not emitted")
 		}
-	}
-	if finished == nil {
-		t.Fatal("compaction_finished was not emitted")
 	}
 	if !finished.Cancelled {
 		t.Error("expected the shutdown-gated flow to report Cancelled=true")

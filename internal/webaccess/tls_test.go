@@ -381,6 +381,30 @@ func TestNew_TLSFailClosed(t *testing.T) {
 	}
 }
 
+// awaitSubstringRecord blocks until a captured record whose message contains
+// substr has been handled, and reports whether it arrived. The wait is
+// event-driven — the capture handler closes the channel returned by nextRecord
+// on every handled record — so the timer is a hang watchdog, never an absence
+// sample. The record is written from the server's connection goroutine, which
+// shares no synchronization primitive with the client side (real socket, so no
+// synctest bubble).
+func awaitSubstringRecord(t *testing.T, h *captureHandler, substr string, watchdog time.Duration) bool {
+	t.Helper()
+	timer := time.NewTimer(watchdog)
+	defer timer.Stop()
+	for {
+		next := h.nextRecord()
+		if countSubstringRecords(t, h, substr) > 0 {
+			return true
+		}
+		select {
+		case <-next:
+		case <-timer.C:
+			return false
+		}
+	}
+}
+
 // countSubstringRecords counts captured log records whose message contains
 // substr — the expected server-side diagnostic for refused handshakes,
 // intercepted at the source via the ErrorLog→slog plumbing in Start.
@@ -504,19 +528,7 @@ func TestServer_TLSEndToEnd(t *testing.T) {
 			// primitive (real socket, so no synctest bubble) — so the count
 			// is awaited through a completion channel behind the bounded
 			// hang watchdog instead of being asserted on the first snapshot.
-			records := make(chan int, 1)
-			go func() {
-				for {
-					if n := countSubstringRecords(t, capture, "TLS handshake error"); n > 0 {
-						records <- n
-						return
-					}
-					runtime.Gosched()
-				}
-			}()
-			select {
-			case <-records:
-			case <-time.After(2 * time.Second):
+			if !awaitSubstringRecord(t, capture, "TLS handshake error", 2*time.Second) {
 				t.Errorf("server must record the refused %s handshake", client.name)
 			}
 		}
@@ -558,7 +570,7 @@ func TestServer_TLSEndToEnd(t *testing.T) {
 		if err != nil {
 			// A client-side transport error is the expected shape of the
 			// refusal; the server side must have recorded it as well.
-			if n := countSubstringRecords(t, capture, "TLS handshake error"); n == 0 {
+			if !awaitSubstringRecord(t, capture, "TLS handshake error", 2*time.Second) {
 				t.Error("server must record the refused plaintext connection")
 			}
 			return

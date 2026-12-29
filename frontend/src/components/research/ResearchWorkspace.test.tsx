@@ -17,6 +17,7 @@ import type {
   ResearchStatus,
   ResearchGraphResponse,
 } from '@/types/models'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 vi.mock('@/api/research', () => ({
   getResearchStatus: vi.fn(),
@@ -319,10 +320,9 @@ describe('ResearchWorkspace — edit persistence', () => {
       '[data-testid="hypothesis-save"]',
     )!
     expect(save.disabled).toBe(false)
-    await act(async () => {
+    await withVirtualTimers(() => {
       save.click()
       // Flush the async save (updateHypothesis → loadGraph) inside act.
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     // Only the changed status field is sent; result/timebox are omitted. The
@@ -363,9 +363,8 @@ describe('ResearchWorkspace — edit persistence', () => {
     const save = container.querySelector<HTMLButtonElement>(
       '[data-testid="hypothesis-save"]',
     )!
-    await act(async () => {
+    await withVirtualTimers(() => {
       save.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     // Only the changed fields (result + timebox) are sent; status is unchanged.
@@ -393,9 +392,8 @@ describe('ResearchWorkspace — edit persistence', () => {
       '[data-testid="hypothesis-save"]',
     )!
     expect(save.disabled).toBe(false)
-    await act(async () => {
+    await withVirtualTimers(() => {
       save.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     expect(updateHypothesis).toHaveBeenCalledWith('p1', 'R-001', 'H-001', {
@@ -501,9 +499,8 @@ describe('ResearchWorkspace — edit persistence', () => {
       '[data-testid="hypothesis-save"]',
     )!
     expect(save.disabled).toBe(false)
-    await act(async () => {
+    await withVirtualTimers(() => {
       save.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
     expect(updateHypothesis).toHaveBeenCalledWith('p1', 'R-001', 'H-001', {
       decision: 'kill',

@@ -199,8 +199,15 @@ type Manager struct {
 	envInfoDone          chan struct{}     // closed when the background env-info collection finishes (WriteOnce)
 	envInfoOnce          sync.Once         // guards StartEnvInfoCollection against double-launch
 	stopTimeout          time.Duration     // how long to wait for goroutine on cancel/delete
-	maxSummaryLen        int               // character limit for auto-generated step summaries
-	serviceLLMTimeout    time.Duration     // timeout for one-shot service LLM requests (session title); default 10m
+
+	// backgroundJoinHook, when non-nil, is called by stopBackground right
+	// BEFORE it joins the tracked background goroutines. A test asserts
+	// "Shutdown has not returned while a tracked goroutine still runs" at that
+	// known point instead of sampling the wall clock. Test-only seam (nil in
+	// production).
+	backgroundJoinHook func()
+	maxSummaryLen      int           // character limit for auto-generated step summaries
+	serviceLLMTimeout  time.Duration // timeout for one-shot service LLM requests (session title); default 10m
 	// promoteRename is the fault-injection seam for MoveSessionStorage's
 	// renames; in-package tests assign it directly. nil = os.Rename.
 	promoteRename   func(oldpath, newpath string) error
@@ -399,6 +406,9 @@ func (m *Manager) restoreBlackboardTracked(taskID, sessionID string, store core.
 func (m *Manager) stopBackground() {
 	deadline := time.Now().Add(m.stopTimeout)
 	bgStart := time.Now()
+	if m.backgroundJoinHook != nil {
+		m.backgroundJoinHook()
+	}
 	if !m.bg.closeAndWait(m.stopTimeout) {
 		// Every tracked goroutine is cancellation-driven, so reaching here means
 		// a cancellation path is broken; name the survivors and dump stacks.

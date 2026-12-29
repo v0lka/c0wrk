@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -430,7 +429,7 @@ func TestPapersFileChanged_EmitsWithoutResearch(t *testing.T) {
 		t.Fatalf("seed paper.md: %v", err)
 	}
 
-	var treeChanged, researchChanged, papersChangedCount atomic.Int32
+	var treeChanged, researchChanged, papersChangedCount emissionSignal
 	f := &FrontendAPI{
 		agentDir: base,
 		emitEvent: func(name string, _ ...any) {
@@ -481,12 +480,12 @@ func TestPapersFileChanged_EmitsWithoutResearch(t *testing.T) {
 	if err := watcher.WatchTree(papersRoot); err != nil {
 		t.Fatalf("WatchTree: %v", err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	// WatchTree registers the watch synchronously, so the next write is delivered.
 
 	if err := os.WriteFile(card, []byte("---\nid: P-001\ntitle: updated\n---\n"), 0o644); err != nil {
 		t.Fatalf("modify paper.md: %v", err)
 	}
-	if !waitForEmission(&papersChangedCount, 1, 3*time.Second) {
+	if !papersChangedCount.Wait(1, 3*time.Second) {
 		t.Fatal("papers:changed NOT emitted for a paper edit with RESEARCH off")
 	}
 	if researchChanged.Load() != 0 {
@@ -515,7 +514,7 @@ func TestComparisonsFileChanged_EmitsWithoutResearch(t *testing.T) {
 		t.Fatalf("seed comparison: %v", err)
 	}
 
-	var papersChangedCount atomic.Int32
+	var papersChangedCount emissionSignal
 	f := &FrontendAPI{
 		agentDir: base,
 		emitEvent: func(name string, _ ...any) {
@@ -558,12 +557,12 @@ func TestComparisonsFileChanged_EmitsWithoutResearch(t *testing.T) {
 	if err := watcher.WatchTree(comparisonsRoot); err != nil {
 		t.Fatalf("WatchTree: %v", err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	// WatchTree registers the watch synchronously, so the next write is delivered.
 
 	if err := os.WriteFile(comparison, []byte("# A vs B (revised)\n"), 0o644); err != nil {
 		t.Fatalf("modify comparison: %v", err)
 	}
-	if !waitForEmission(&papersChangedCount, 1, 3*time.Second) {
+	if !papersChangedCount.Wait(1, 3*time.Second) {
 		t.Fatal("papers:changed NOT emitted for a comparison write with RESEARCH off")
 	}
 }
@@ -693,7 +692,7 @@ func TestSwitchProjectSetupWatcher_WatchesHybridLibrary(t *testing.T) {
 		t.Fatalf("mkdir ws: %v", err)
 	}
 
-	var papersChanged atomic.Int32
+	var papersChanged emissionSignal
 	f := &FrontendAPI{
 		agentDir: base,
 		emitEvent: func(name string, _ ...any) {
@@ -726,9 +725,36 @@ func TestSwitchProjectSetupWatcher_WatchesHybridLibrary(t *testing.T) {
 	f.switchProjectSetupWatcher(context.Background(), p)
 	f.watcherMu.Lock()
 	created := f.watcher != nil
+	watcher := f.watcher
 	f.watcherMu.Unlock()
 	if !created {
 		t.Fatal("switchProjectSetupWatcher did not create a watcher for a CODE project")
+	}
+
+	// A tree created on demand is auto-added by the watcher's event loop, which
+	// is asynchronous: park on the watch observer until the directory is in the
+	// watch set instead of hoping a fixed sleep covered it.
+	watched := make(chan string, 64)
+	watcher.SetWatchObserver(func(dir string) {
+		select {
+		case watched <- dir:
+		default:
+		}
+	})
+	awaitWatched := func(dir string) {
+		t.Helper()
+		watchdog := time.NewTimer(3 * time.Second)
+		defer watchdog.Stop()
+		for {
+			select {
+			case got := <-watched:
+				if got == dir {
+					return
+				}
+			case <-watchdog.C:
+				t.Fatalf("watcher never auto-added %s", dir)
+			}
+		}
 	}
 
 	// Issue 52: nothing is materialized at switch time.
@@ -742,11 +768,11 @@ func TestSwitchProjectSetupWatcher_WatchesHybridLibrary(t *testing.T) {
 	if err := os.MkdirAll(cardDir, 0o755); err != nil {
 		t.Fatalf("mkdir card dir: %v", err)
 	}
-	time.Sleep(300 * time.Millisecond) // let the recursive root auto-add the new tree
+	awaitWatched(cardDir)
 	if err := os.WriteFile(filepath.Join(cardDir, papers.PaperFileName), []byte("---\nid: P-001\n---\n"), 0o644); err != nil {
 		t.Fatalf("write card: %v", err)
 	}
-	if !waitForEmission(&papersChanged, 1, 3*time.Second) {
+	if !papersChanged.Wait(1, 3*time.Second) {
 		t.Fatal("papers:changed NOT emitted via the production switchProjectSetupWatcher wiring (hybrid mode)")
 	}
 
@@ -755,11 +781,11 @@ func TestSwitchProjectSetupWatcher_WatchesHybridLibrary(t *testing.T) {
 	if err := os.MkdirAll(comparisonsRoot, 0o755); err != nil {
 		t.Fatalf("mkdir comparisons dir: %v", err)
 	}
-	time.Sleep(300 * time.Millisecond)
+	awaitWatched(comparisonsRoot)
 	if err := os.WriteFile(filepath.Join(comparisonsRoot, "a-vs-b.md"), []byte("# A vs B\n"), 0o644); err != nil {
 		t.Fatalf("write comparison: %v", err)
 	}
-	if !waitForEmission(&papersChanged, 2, 3*time.Second) {
+	if !papersChanged.Wait(2, 3*time.Second) {
 		t.Fatal("papers:changed NOT emitted for a comparison write via the production wiring")
 	}
 }

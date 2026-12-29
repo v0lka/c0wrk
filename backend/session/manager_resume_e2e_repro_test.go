@@ -104,15 +104,16 @@ func TestRepro_E2E_FailThenResume_ContextPreserved(t *testing.T) {
 
 	// File-backed SQLite: the manager's task goroutines query the store
 	// concurrently with the test goroutine, and a pooled second :memory:
-	// connection would see an empty database.
+	// connection would see an empty database. The DSN carries the SAME
+	// per-connection PRAGMAs production's OpenDatabase applies
+	// (backend/database.go): without busy_timeout a concurrent writer gets an
+	// immediate SQLITE_BUSY, which silently drops the best-effort trajectory
+	// write — the failed run then leaves no resumed checkpoint and the
+	// continued task restarts without its prior trajectory.
 	dbPath := filepath.Join(runtimeTempDir(t), "repro.db")
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)")
 	if err != nil {
 		t.Fatalf("failed to open test db: %v", err)
-	}
-	if _, err := db.ExecContext(context.Background(), "PRAGMA foreign_keys=ON"); err != nil {
-		_ = db.Close()
-		t.Fatalf("failed to enable foreign keys: %v", err)
 	}
 	createProjectsTable(t, db)
 	insertTestProject(t, db, testProjectID)

@@ -533,6 +533,9 @@ func (f *FrontendAPI) GetLastActiveProjectID() string {
 // all assume single-project context; switching tears down the previous
 // project's resources before activating the new one.
 func (f *FrontendAPI) SwitchProject(id string) error {
+	if f.switchEnterHook != nil {
+		f.switchEnterHook(id)
+	}
 	f.seedAcquire()
 	if f.projectManager == nil {
 		return errors.New("project subsystem not initialized")
@@ -701,6 +704,7 @@ func (f *FrontendAPI) SwitchProject(id string) error {
 	// the quiet-failure contract live inside autoFetchOnce; app-startup
 	// restoration rides along (the frontend replays the last project through
 	// this same call). See specs/domains/git-auto-fetch.md.
+	f.launchAutoFetch(autoFetchTriggerSwitch)
 	go f.autoFetchOnce(autoFetchTriggerSwitch)
 
 	// Same real-switch seam, same fire-and-forget silence: sweep the vector +

@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,38 +26,61 @@ func markNoProjectActive(f *FrontendAPI) {
 	f.activeProjectMu.Unlock()
 }
 
-// waitForEmission polls counter until it reaches target or timeout elapses.
-// fsnotify/FSEvents on macOS has latency, so polling is more robust than a
-// fixed sleep.
-func waitForEmission(counter *atomic.Int32, target int32, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if counter.Load() >= target {
-			return true
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	return counter.Load() >= target
+// emissionSignal counts emissions and wakes every waiter on each increment, so
+// a wait is event-driven — the emit callback signals, the waiter blocks — and
+// the only timer left is the hang watchdog.
+type emissionSignal struct {
+	n       atomic.Int32
+	mu      sync.Mutex
+	changed chan struct{}
 }
 
-// writeUntilEmitted writes path and waits for the watcher's emission; if the
-// event does not arrive within a bounded window it rewrites and re-waits
-// until the overall deadline. That covers watch-registration latency on
-// every fsnotify backend (the write is only meaningful once the watch is
-// live) with an event-driven bounded retry instead of sleep debt.
-func writeUntilEmitted(t *testing.T, path string, data []byte, events *atomic.Int32, target int32) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+func (e *emissionSignal) Add(delta int32) {
+	e.n.Add(delta)
+	e.mu.Lock()
+	if e.changed != nil {
+		close(e.changed)
+		e.changed = nil
+	}
+	e.mu.Unlock()
+}
+
+func (e *emissionSignal) Load() int32   { return e.n.Load() }
+func (e *emissionSignal) Store(v int32) { e.n.Store(v) }
+
+// Wait blocks until the counter reaches target. It returns false only when the
+// watchdog expires — a hang detector, never an elapsed-time expectation.
+func (e *emissionSignal) Wait(target int32, timeout time.Duration) bool {
+	watchdog := time.NewTimer(timeout)
+	defer watchdog.Stop()
 	for {
-		if err := os.WriteFile(path, data, 0o644); err != nil {
-			t.Fatalf("write %s: %v", path, err)
+		if e.n.Load() >= target {
+			return true
 		}
-		if waitForEmission(events, target, 750*time.Millisecond) {
-			return
+		e.mu.Lock()
+		if e.changed == nil {
+			e.changed = make(chan struct{})
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("watcher event for %s not emitted", path)
+		changed := e.changed
+		e.mu.Unlock()
+		select {
+		case <-changed:
+		case <-watchdog.C:
+			return e.n.Load() >= target
 		}
+	}
+}
+
+// writeUntilEmitted writes path and waits for the watcher's emission. The
+// watch is registered synchronously by WatchTree, so the single write produces
+// the emission; the only timer is the hang watchdog.
+func writeUntilEmitted(t *testing.T, path string, data []byte, events *emissionSignal, target int32) {
+	t.Helper()
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	if !events.Wait(target, 10*time.Second) {
+		t.Fatalf("hang: watcher event for %s not emitted", path)
 	}
 }
 
@@ -74,7 +98,7 @@ func TestWatchDirectory_NoProject_ReScopesAcrossSessions(t *testing.T) {
 	wsA := filepath.Join(noProjectDir, "sess-a", "workspace")
 	wsB := filepath.Join(noProjectDir, "sess-b", "workspace")
 
-	var emitted atomic.Int32
+	var emitted emissionSignal
 	f := &FrontendAPI{
 		agentDir:  base,
 		emitEvent: func(string, ...any) { emitted.Add(1) },
@@ -100,7 +124,7 @@ func TestWatchDirectory_NoProject_ReScopesAcrossSessions(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wsA, "a.txt"), []byte("a"), 0o644); err != nil {
 		t.Fatalf("WriteFile A: %v", err)
 	}
-	if !waitForEmission(&emitted, 1, 2*time.Second) {
+	if !emitted.Wait(1, 2*time.Second) {
 		t.Fatal("expected workspace:tree_changed emission after file change in session A")
 	}
 
@@ -118,7 +142,7 @@ func TestWatchDirectory_NoProject_ReScopesAcrossSessions(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wsB, "b.txt"), []byte("b"), 0o644); err != nil {
 		t.Fatalf("WriteFile B: %v", err)
 	}
-	if !waitForEmission(&emitted, 1, 2*time.Second) {
+	if !emitted.Wait(1, 2*time.Second) {
 		t.Fatal("expected workspace:tree_changed emission after file change in session B")
 	}
 }
@@ -205,7 +229,7 @@ func TestUnwatchDirectory_CodeMode_IsNoOp(t *testing.T) {
 		t.Fatalf("MkdirAll: %v", err)
 	}
 
-	var emitted atomic.Int32
+	var emitted emissionSignal
 	f := &FrontendAPI{
 		agentDir:  base,
 		emitEvent: func(string, ...any) { emitted.Add(1) },
@@ -238,7 +262,7 @@ func TestUnwatchDirectory_CodeMode_IsNoOp(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ws, "a.txt"), []byte("a"), 0o644); err != nil {
 		t.Fatalf("WriteFile a: %v", err)
 	}
-	if !waitForEmission(&emitted, 1, 2*time.Second) {
+	if !emitted.Wait(1, 2*time.Second) {
 		t.Fatal("expected workspace:tree_changed emission before unwatch")
 	}
 
@@ -254,7 +278,7 @@ func TestUnwatchDirectory_CodeMode_IsNoOp(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ws, "b.txt"), []byte("b"), 0o644); err != nil {
 		t.Fatalf("WriteFile b: %v", err)
 	}
-	if !waitForEmission(&emitted, 1, 2*time.Second) {
+	if !emitted.Wait(1, 2*time.Second) {
 		t.Fatal("expected workspace:tree_changed emission after unwatch; UnwatchDirectory must not remove the root in CODE mode")
 	}
 }
@@ -377,7 +401,7 @@ func TestSwitchProjectSetupWatcher_CodeSessionTreeEventsEmit(t *testing.T) {
 	tree := managed.WorkspaceBinding.WorkspacePath
 	t.Cleanup(closeAPIWatcher(f))
 
-	var treeEvents atomic.Int32
+	var treeEvents emissionSignal
 	f.emitEvent = func(name string, _ ...any) {
 		if name == EventWorkspaceTreeChanged {
 			treeEvents.Add(1)
@@ -411,37 +435,38 @@ func TestSwitchProjectSetupWatcher_TreeChangedPayloadCarriesPaths(t *testing.T) 
 	// buffered channel (non-blocking send; a burst that overflows it keeps
 	// the emission counters honest and merely drops inspection copies).
 	payloadCh := make(chan []string, 64)
-	var treeEvents atomic.Int32
+	var treeEvents emissionSignal
 	f.emitEvent = func(name string, data ...any) {
 		if name != EventWorkspaceTreeChanged {
 			return
 		}
+		// Publish the batch BEFORE signalling: a waiter woken by this emission
+		// must find its payload already in the channel.
+		if len(data) > 0 {
+			payload, _ := data[0].(map[string]any)
+			raw, _ := payload["paths"].([]string)
+			select {
+			case payloadCh <- raw:
+			default:
+			}
+		}
 		treeEvents.Add(1)
-		if len(data) == 0 {
-			return
-		}
-		payload, _ := data[0].(map[string]any)
-		raw, _ := payload["paths"].([]string)
-		select {
-		case payloadCh <- raw:
-		default:
-		}
 	}
 
 	f.switchProjectSetupWatcher(context.Background(), h.project)
 
 	probe := filepath.Join(tree, "scoped.txt")
-	deadline := time.Now().Add(5 * time.Second)
-	found := false
-	for !found {
-		if time.Now().After(deadline) {
-			t.Fatalf("no workspace:tree_changed payload carried the changed path %s", probe)
-		}
-		if err := os.WriteFile(probe, []byte("scoped\n"), 0o644); err != nil {
-			t.Fatalf("write probe: %v", err)
-		}
-		if !waitForEmission(&treeEvents, treeEvents.Load()+1, 750*time.Millisecond) {
-			continue
+	// Arm the signal before the write: switchProjectSetupWatcher registered
+	// the watch synchronously, so the single write below produces the emission
+	// this test waits for. Every iteration parks on the signal (the only timer
+	// is the hang watchdog) and drains the batches the callback handed over.
+	target := treeEvents.Load() + 1
+	if err := os.WriteFile(probe, []byte("scoped\n"), 0o644); err != nil {
+		t.Fatalf("write probe: %v", err)
+	}
+	for ; ; target++ {
+		if !treeEvents.Wait(target, 10*time.Second) {
+			t.Fatalf("hang: no workspace:tree_changed payload carried the changed path %s", probe)
 		}
 	drain:
 		for {
@@ -449,7 +474,7 @@ func TestSwitchProjectSetupWatcher_TreeChangedPayloadCarriesPaths(t *testing.T) 
 			case batch := <-payloadCh:
 				for _, changed := range batch {
 					if changed == probe {
-						found = true
+						return
 					}
 				}
 			default:

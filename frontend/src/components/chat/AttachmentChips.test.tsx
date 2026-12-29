@@ -11,6 +11,7 @@ import {
 import { useAttachmentsStore } from '@/stores/attachmentsStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import type { AttachmentInfoUI } from '@/types/models'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 // Enable React's act() flushing in this jsdom environment.
 
@@ -212,9 +213,8 @@ describe('AttachmentChips — Study (PDF only)', () => {
     const study = container.querySelector<HTMLButtonElement>('[data-testid="attachment-study"]')
     expect(study).not.toBeNull()
 
-    await act(async () => {
+    await withVirtualTimers(() => {
       study!.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
 
     expect(sendMock).toHaveBeenCalledTimes(1)

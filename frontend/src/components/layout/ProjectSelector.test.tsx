@@ -18,6 +18,7 @@ import { useSessionWorkspaceStore } from '@/stores/sessionWorkspaceStore'
 import { useGitPanelStore } from '@/stores/gitPanelStore'
 import { useUIStore } from '@/stores/uiStore'
 import type { ProjectInfo, SessionInfo } from '@/types/models'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 const { switchProjectWithStateMock, deleteProjectMock, renameProjectMock, dropProjectSnapshotMock, archiveProjectMock, emitMock } = vi.hoisted(() => ({
   switchProjectWithStateMock: vi.fn<(id: string) => Promise<void>>(),
@@ -102,14 +103,13 @@ async function render(el: ReactNode): Promise<HTMLElement> {
   return container
 }
 
-const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+const flush = () => withVirtualTimers(() => {})
 
 async function openMenu(container: HTMLElement): Promise<HTMLElement> {
   const trigger = container.querySelector<HTMLButtonElement>('button')!
-  await act(async () => {
+  await withVirtualTimers(() => {
     trigger.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-    await new Promise((r) => setTimeout(r, 10))
-  })
+  }, 10)
   const menu = document.body.querySelector('[role="menu"]')
   expect(menu).not.toBeNull()
   return menu as HTMLElement

@@ -174,6 +174,13 @@ type FrontendAPI struct {
 	// the periodic ticker loop. Test-only seam (nil in production).
 	autoFetchTickFn func(trigger string)
 
+	// autoFetchLaunchHook, when non-nil, is called synchronously in the caller
+	// goroutine at the project-switch launch point — BEFORE the fire-and-forget
+	// goroutine starts. A test that asserts "the already-active early return
+	// launched nothing" observes this synchronously instead of sleeping for a
+	// wrongly started goroutine to show up. Test-only seam (nil in production).
+	autoFetchLaunchHook func(trigger string)
+
 	// Tool-install status store: the transport-neutral, RPC-recoverable twin
 	// of the startup tool-install splash (specs/contracts/desktop-frontend.md,
 	// GetToolInstallStatus). Wails drops events emitted before the webview
@@ -277,6 +284,19 @@ type FrontendAPI struct {
 	// switchInProgressHook is a test-only seam invoked inside SwitchProject
 	// while switchMu is held (i.e. mid-switch). Nil in production.
 	switchInProgressHook func(id string)
+
+	// switchEnterHook is a test-only seam invoked at the top of SwitchProject,
+	// BEFORE the switch lock is acquired: a concurrency test parks on it to
+	// know a switch reached the serialization point instead of sampling the
+	// wall clock. Nil in production.
+	switchEnterHook func(id string)
+
+	// configEnterHook is a test-only seam invoked at the top of the config
+	// RPCs that serialize on saveMu/configMu, BEFORE any lock is taken. A
+	// concurrency test parks on it to know the goroutine reached its
+	// serialization point instead of sampling the wall clock. Nil in
+	// production; installed before the goroutines it observes are launched.
+	configEnterHook func(name string)
 
 	// switchProjectSetupVectorFn, when non-nil, overrides
 	// switchProjectSetupVector from SwitchProject. Test-only seam (nil in

@@ -2,6 +2,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 // Mock the API layer: the component must not touch real Wails bindings.
 // updateExperimentalFeatures toggles the experimental-features switch, whose
@@ -185,10 +186,9 @@ const selectorTrigger = () => buttonByLabel('Select Model Profiles profile')
 async function openSelector(): Promise<void> {
   const btn = selectorTrigger()
   expect(btn).not.toBeNull()
-  await act(async () => {
+  await withVirtualTimers(() => {
     btn!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-    await new Promise((r) => setTimeout(r, 10))
-  })
+  }, 10)
 }
 
 const menuItems = () => Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'))
@@ -254,9 +254,8 @@ describe('ModelProfilesSettings — profile selector', () => {
       .mockResolvedValueOnce(resp({ active_id: 'generic' }))
     await render()
     await openSelector()
-    await act(async () => {
+    await withVirtualTimers(() => {
       menuItem('generic').dispatchEvent(new MouseEvent('click', { bubbles: true }))
-      await new Promise((r) => setTimeout(r, 0))
     })
     expect(selectModelProfileMock).toHaveBeenCalledWith('generic')
     expect(getModelProfilesMock).toHaveBeenCalledTimes(2)
@@ -279,9 +278,8 @@ describe('ModelProfilesSettings — profile selector', () => {
       .mockResolvedValueOnce(resp({ active_id: 'qwen3.8-27b' }))
     await render()
     await openSelector()
-    await act(async () => {
+    await withVirtualTimers(() => {
       menuItem('qwen3.8-27b').dispatchEvent(new MouseEvent('click', { bubbles: true }))
-      await new Promise((r) => setTimeout(r, 0))
     })
     expect(selectModelProfileMock).toHaveBeenCalledTimes(1)
     expect(updateExperimentalFeaturesMock).not.toHaveBeenCalled()
@@ -340,9 +338,8 @@ describe('ModelProfilesSettings — predefined active profile (read-only view)',
     expect(nameInput()?.value).toBe('Generic (model-agnostic) (copy)')
 
     await setName(nameInput()!, 'My Copy')
-    await act(async () => {
+    await withVirtualTimers(() => {
       dialogButton('Confirm duplicate profile')?.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
     expect(createModelProfileMock).toHaveBeenCalledWith('generic', 'My Copy')
     expect(selectModelProfileMock).toHaveBeenCalledWith('my-copy')
@@ -380,9 +377,8 @@ describe('ModelProfilesSettings — custom profile CRUD', () => {
     expect(nameInput()?.value).toBe('Test Tuned')
 
     await setName(nameInput()!, 'Renamed')
-    await act(async () => {
+    await withVirtualTimers(() => {
       dialogButton('Confirm rename profile')?.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
     expect(updateModelProfileMock).toHaveBeenCalledWith('test-tuned', { name: 'Renamed' })
     expect(dialogEl('rename')).toBeNull()
@@ -402,9 +398,8 @@ describe('ModelProfilesSettings — custom profile CRUD', () => {
     // No RPC before the confirmation button is pressed.
     expect(deleteModelProfileMock).not.toHaveBeenCalled()
 
-    await act(async () => {
+    await withVirtualTimers(() => {
       dialogButton('Confirm delete profile')?.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
     expect(deleteModelProfileMock).toHaveBeenCalledWith('test-tuned')
     expect(dialogEl('delete')).toBeNull()
@@ -448,9 +443,8 @@ describe('ModelProfilesSettings — suggestion banner', () => {
     expect(banner).not.toBeNull()
     expect(banner?.textContent).toContain('Qwen3.8-27B (minimal)')
 
-    await act(async () => {
+    await withVirtualTimers(() => {
       buttonByLabel('Apply suggested profile')?.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
     // Apply is an explicit select — never an auto-apply on load.
     expect(selectModelProfileMock).toHaveBeenCalledTimes(1)
@@ -470,9 +464,8 @@ describe('ModelProfilesSettings — suggestion banner', () => {
     // A reload (any profile op) keeps the same suggestion dismissed.
     getModelProfilesMock.mockResolvedValue(resp({ active_id: 'generic', suggested: 'qwen3.8-27b' }))
     await openSelector()
-    await act(async () => {
+    await withVirtualTimers(() => {
       menuItem('generic').dispatchEvent(new MouseEvent('click', { bubbles: true }))
-      await new Promise((r) => setTimeout(r, 0))
     })
     expect(suggestionBanner()).toBeNull()
   })
@@ -488,9 +481,8 @@ describe('ModelProfilesSettings — suggestion banner', () => {
     expect(suggestionBanner()).toBeNull()
     // Switching the default model changes the suggestion — banner returns.
     await openSelector()
-    await act(async () => {
+    await withVirtualTimers(() => {
       menuItem('generic').dispatchEvent(new MouseEvent('click', { bubbles: true }))
-      await new Promise((r) => setTimeout(r, 0))
     })
     const banner = suggestionBanner()
     expect(banner).not.toBeNull()
@@ -573,9 +565,8 @@ describe('ModelProfilesSettings — master toggle (model_profiles.enabled)', () 
   const masterToggle = () => toggleFor('Enable the Model Profiles profile')
 
   const clickMasterToggle = () =>
-    act(async () => {
+    withVirtualTimers(() => {
       masterToggle()?.click()
-      await new Promise((r) => setTimeout(r, 0))
     })
 
   it('hides every profile control while disabled, showing only the toggle and a hint', async () => {

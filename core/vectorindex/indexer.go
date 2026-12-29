@@ -1045,8 +1045,12 @@ type prepUnit struct {
 // The stream closes after every path has been prepared, skipped, or dropped:
 // every send and the feeder select on ctx.Done(), so a consumer that returns
 // early never deadlocks the pool — the feeder stops feeding, workers abandon
-// in-flight sends, all goroutines exit.
-func (idx *Indexer) streamPreparedFiles(ctx context.Context, paths []string, root, skipLogLabel string, budget *readSkipBudget, wd *passWatchdog) <-chan prepUnit {
+// in-flight sends, all goroutines exit. The returned join waits for every
+// prep worker to return: the consumer calls it after an early return so a
+// worker that already logged its skip Warn (or is about to) has finished
+// before the pass reports its terminal error — the pass's diagnostic surface
+// is complete when indexPrepared returns.
+func (idx *Indexer) streamPreparedFiles(ctx context.Context, paths []string, root, skipLogLabel string, budget *readSkipBudget, wd *passWatchdog) (stream <-chan prepUnit, join func()) {
 	in := make(chan string)
 	out := make(chan prepUnit)
 
@@ -1108,7 +1112,7 @@ func (idx *Indexer) streamPreparedFiles(ctx context.Context, paths []string, roo
 		}
 	}()
 
-	return out
+	return out, wg.Wait
 }
 
 // indexPass is one full/incremental pass's staged-acquisition guard (ADR-123):
@@ -1495,7 +1499,7 @@ func (idx *Indexer) indexPrepared(ctx context.Context, paths []string, o indexPi
 	defer cancel()
 
 	budget := newReadSkipBudget(fileReadTimeoutSkipBudget)
-	units := idx.streamPreparedFiles(poolCtx, paths, o.root, o.skipLogLabel, budget, pass.wd)
+	units, joinPrep := idx.streamPreparedFiles(poolCtx, paths, o.root, o.skipLogLabel, budget, pass.wd)
 
 	progress := o.progressStart
 	var vecBatch []chromem.Document
@@ -1516,8 +1520,15 @@ func (idx *Indexer) indexPrepared(ctx context.Context, paths []string, o indexPi
 		// The read-timeout skip budget refusal: the pass's one explicit
 		// per-file failure. Returning cancels the pool, so already-fed
 		// paths are dropped without reads instead of stranding further
-		// reader goroutines.
+		// reader goroutines. The cancel is issued before joining: a worker
+		// that already spent an allowance logs its skip Warn after
+		// processFile returns, so the join waits for the diagnostic surface
+		// to be complete before the refusal is reported to the caller. The
+		// join is bounded by the per-file read watchdog (every in-flight
+		// read times out at its deadline and returns).
 		if unit.fatalErr != nil {
+			cancel()
+			joinPrep()
 			return progress, unit.fatalErr
 		}
 		if unit.skipped && !o.countSkipped {

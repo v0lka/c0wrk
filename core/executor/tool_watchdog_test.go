@@ -51,19 +51,27 @@ func (b *blockingToolExecutor) CacheStrategy(context.Context, string, json.RawMe
 	return tools.CacheModeDefault
 }
 
-// delayedToolExecutor returns successfully after a fixed delay, modelling a
-// slow-but-finite tool. Used to prove the watchdog is opt-in: with no timeout
-// the run still completes normally.
+// delayedToolExecutor returns successfully once the test releases its gate,
+// modelling a slow-but-finite tool. Used to prove the watchdog is opt-in: with
+// no timeout the run still completes normally. The tool parks on a channel the
+// test closes — "slow" is an explicit release, not a wall-clock delay.
 type delayedToolExecutor struct {
-	delay  time.Duration
-	result tools.ToolResult
-	runs   atomic.Int32
+	started chan struct{} // signalled when the tool enters its execution
+	gate    chan struct{} // closed by the test to release the answer
+	result  tools.ToolResult
+	runs    atomic.Int32
 }
 
 func (d *delayedToolExecutor) Execute(ctx context.Context, _ string, _ json.RawMessage) (tools.ToolResult, error) {
 	d.runs.Add(1)
+	if d.started != nil {
+		select {
+		case d.started <- struct{}{}:
+		default:
+		}
+	}
 	select {
-	case <-time.After(d.delay):
+	case <-d.gate:
 		return d.result, nil
 	case <-ctx.Done():
 		return tools.ToolResult{}, ctx.Err()
@@ -179,9 +187,20 @@ func TestExecutor_Run_ToolCallWatchdog_PauseWhileToolBlocked(t *testing.T) {
 }
 
 func TestExecutor_Run_ToolCallTimeoutDisabled_RunCompletes(t *testing.T) {
-	// With no timeout configured (the default) a slow-but-finite tool must run
-	// to completion: the watchdog is strictly opt-in.
-	delayed := &delayedToolExecutor{delay: 20 * time.Millisecond, result: tools.ToolResult{Content: "hello world"}}
+	// With no timeout configured (the default) a tool that is still blocked
+	// must run to completion: the watchdog is strictly opt-in. The test
+	// releases the tool through its gate once the tool is in flight — no
+	// wall-clock delay stands in for "the tool is slow".
+	gate := make(chan struct{})
+	delayed := &delayedToolExecutor{
+		started: make(chan struct{}, 1),
+		gate:    gate,
+		result:  tools.ToolResult{Content: "hello world"},
+	}
+	go func() {
+		<-delayed.started
+		close(gate)
+	}()
 	mockLLM := &mockLLMCaller{
 		responses: []*llm.ChatResponse{
 			llmResponseWithToolCall("read", "read_file", json.RawMessage(`{"path": "/tmp/x"}`)),

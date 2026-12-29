@@ -5,6 +5,7 @@ import { SETTINGS_SEARCH_UNITS } from './search/settingsSearchUnits'
 import type { SettingsSearchFlags } from '@/lib/settingsSearch'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { withVirtualTimers } from '@/test/virtualTime'
 
 // Mock the API layer: the component must not touch real Wails bindings.
 const updateModelProfileMock = vi.fn()
@@ -439,10 +440,9 @@ describe('ModelProfilesSettings — essential tools picker (combobox)', () => {
   async function openPicker(): Promise<void> {
     const btn = picker()
     expect(btn).not.toBeNull()
-    await act(async () => {
+    await withVirtualTimers(() => {
       btn!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-      await new Promise((r) => setTimeout(r, 10))
-    })
+    }, 10)
   }
 
   const menuItems = (): string[] =>
@@ -461,11 +461,10 @@ describe('ModelProfilesSettings — essential tools picker (combobox)', () => {
   /** Hover a menu item long enough for its Radix tooltip to open (real delay). */
   async function hoverMenuItem(label: string): Promise<void> {
     const el = menuItem(label)
-    await act(async () => {
+    await withVirtualTimers(() => {
       el.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true, pointerType: 'mouse' }))
       el.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
-      await new Promise((r) => setTimeout(r, TOOLTIP_DELAY_MS + 50))
-    })
+    }, TOOLTIP_DELAY_MS + 50)
   }
 
   const lastSent = () =>

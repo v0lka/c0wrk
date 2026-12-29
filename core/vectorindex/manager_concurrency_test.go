@@ -177,11 +177,17 @@ func TestManagerSwitchProject_RapidDoubleSwitchCancelsInFlight(t *testing.T) {
 	var gateOnce sync.Once
 	release := func() { gateOnce.Do(func() { close(block) }) }
 
+	// embedReached is closed by the first embed call: the ordering proof that
+	// A's indexing is genuinely in flight — a channel, not a polled counter.
+	embedReached := make(chan struct{})
+	var reachedOnce sync.Once
+
 	// ctx-aware embedder: blocks on `block` until released OR the index
 	// context is cancelled. The ctx path is what lets SwitchProject's
 	// indexCancel deterministically unblock an in-flight pass.
 	embed := func(ctx context.Context, _ string) ([]float32, error) {
 		embedCalls.Add(1)
+		reachedOnce.Do(func() { close(embedReached) })
 		select {
 		case <-block:
 		case <-ctx.Done():
@@ -224,16 +230,7 @@ func TestManagerSwitchProject_RapidDoubleSwitchCancelsInFlight(t *testing.T) {
 	if err := mgr.SwitchProject("project-a", wsA, viPathA, ProjectCallbacks{}); err != nil {
 		t.Fatalf("SwitchProject A: %v", err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if embedCalls.Load() > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if embedCalls.Load() == 0 {
-		t.Fatal("project A indexing never reached the embedder before the double-switch")
-	}
+	awaitVectorSignal(t, embedReached, "project A indexing to reach the embedder")
 
 	// 2) Rapid double-switch to B while A's indexing is in flight. This must
 	//    cancel A's index context (unblocking the embedder + releasing the
@@ -268,14 +265,13 @@ func TestManagerSwitchProject_RapidDoubleSwitchCancelsInFlight(t *testing.T) {
 		}
 	}
 
-	// 5) No leaked indexing pass: the indexing flag settles to false (A's
-	//    goroutine exited via ctx cancellation; B's completed normally).
-	settleDeadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(settleDeadline) {
-		if !mgr.indexing.Load() {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
+	// 5) No leaked indexing pass: the lifecycle barrier waits for every pass
+	//    in flight (A's goroutine exited via ctx cancellation; B's completed
+	//    normally) instead of polling a flag.
+	idleCtx, idleCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer idleCancel()
+	if err := mgr.WaitIndexingIdle(idleCtx); err != nil {
+		t.Fatalf("indexing did not settle after double-switch: %v (Indexing()=%v)", err, mgr.Indexing())
 	}
 	if mgr.indexing.Load() {
 		t.Error("expected indexing flag to settle to false after double-switch")
@@ -368,11 +364,17 @@ func TestShutdownReturnsWhenIndexingGoroutineIsStuck(t *testing.T) {
 
 	var embedCalls atomic.Int32
 
+	// embedReached is closed by the first embed call, proving the indexing
+	// goroutine reached the embedder (and holds the write lock).
+	embedReached := make(chan struct{})
+	var reachedOnce sync.Once
+
 	// Non-ctx-aware embedder: blocks on releaseEmbed, simulating a hung ONNX
 	// inference. The key property is that it does NOT select on ctx.Done(),
 	// so Shutdown's indexCancel cannot unblock it.
 	embed := func(_ context.Context, _ string) ([]float32, error) {
 		embedCalls.Add(1)
+		reachedOnce.Do(func() { close(embedReached) })
 		<-releaseEmbed
 		return nil, errors.New("embedder released after shutdown skip")
 	}
@@ -417,16 +419,7 @@ func TestShutdownReturnsWhenIndexingGoroutineIsStuck(t *testing.T) {
 
 	// Wait for the indexing goroutine to reach the embedder (and thus hold
 	// the service write lock), so Shutdown faces a genuinely stuck goroutine.
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if embedCalls.Load() > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if embedCalls.Load() == 0 {
-		t.Fatal("indexing goroutine never reached the embedder before Shutdown")
-	}
+	awaitVectorSignal(t, embedReached, "the indexing goroutine to reach the embedder")
 
 	// Shutdown must return within a bounded time despite the stuck goroutine.
 	start := time.Now()
