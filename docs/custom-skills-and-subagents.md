@@ -202,9 +202,15 @@ like a file inside the workspace or a work directory. The
 `skills.allow_resource_roots` key governs this (default on; see
 [§4.3](#43-configuration-keys)) — an explicit `false` restores
 confirmation-gated reads through the ordinary read tools, while
-`read_skill_resource` keeps working. The roots relax reads only: writing into
-a skill directory stays under the `local_write` policy (a confirmation card) in
-every position of the switch.
+`read_skill_resource` keeps working. The roots are not read-only: a skill
+directory is a full session root, so a write into it takes the ordinary
+`local_write` write path — a confirmation card under the default posture, and
+silent execution when you enable `security.auto_approve_workspace_writes` (the
+skill directory then counts as an auto-approved write area, with skill bodies
+injected into future prompts — see [the security
+model](../specs/architecture/security-model.md#active-skill-directories)).
+Keep that switch off, or set `skills.allow_resource_roots: false`, if you want
+writes into skill directories to stay carded.
 
 ### 2.6 Validation and failure modes
 
@@ -772,7 +778,7 @@ In `~/.c0wrk/config.yaml`:
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `skills.dirs` | `["~/.c0wrk/.agents/skills", "~/.agents/skills"]` | Skill discovery directories, highest priority first. Omitting the key keeps the default; an explicit list replaces it. The current project's `.agents/skills` is always added at highest priority. |
-| `skills.allow_resource_roots` | `true` | Whether the directories of active skills join the session's allowed containment roots, so reading their bundled files through `read_file`/`glob`/`list_directory` passes without a confirmation card (see [§2.5](#25-reading-bundled-resources)). Unset means on (the loader seeds the explicit switch). `false` restores confirmation-gated reads — `read_skill_resource` is unaffected; writing into skill directories stays confirmation-gated either way. |
+| `skills.allow_resource_roots` | `true` | Whether the directories of active skills join the session's allowed containment roots, so reading their bundled files through `read_file`/`glob`/`list_directory` passes without a confirmation card (see [§2.5](#25-reading-bundled-resources)). Unset means on (the loader seeds the explicit switch). `false` restores confirmation-gated reads — `read_skill_resource` is unaffected. Writes into skill directories follow the ordinary `local_write` write path either way: confirmation-gated under the default posture, auto-approved together with the other session roots when `security.auto_approve_workspace_writes` is on. |
 | `agents.dirs` | `["~/.c0wrk/.agents/agents", "~/.agents/agents"]` | The same, for Subagent Profiles. |
 | `agents.max_parallel_subagents` | `4` | Max concurrently running subagents (all dispatch paths). `0` ⇒ 4. |
 | `orchestration.maxRedelegationDepth` | `2` | Max recursive delegation depth when `allow-redelegate` is used. |

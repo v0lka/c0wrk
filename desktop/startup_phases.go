@@ -626,6 +626,14 @@ func (a *App) buildConfirmCallback(uiEmit func(session.Event)) sdktools.ConfirmF
 		requestID := uuid.New().String()
 		ch := make(chan sdktools.ConfirmationResponse, 1)
 
+		// Capture the escalation-time containment scope: the task context at
+		// this moment carries the live task's allowed roots (aux work dirs,
+		// implicit temp roots, and — when skills are active — their
+		// directories, attached host-side by attachActiveSkills and invisible
+		// to any store-based reconstruction). The on-demand "Judge" action
+		// later evaluates against exactly this set, mirroring the live task.
+		escalationRoots := sdktools.SessionRoots(ctx)
+
 		// Resolve the triggering tool_call's id: the emitter records the most
 		// recent tool_call_id per session, and confirmation fires sequentially
 		// after that ToolCall (same goroutine), so the recorded id is the one
@@ -647,6 +655,7 @@ func (a *App) buildConfirmCallback(uiEmit func(session.Event)) sdktools.ConfirmF
 			reasoning:    req.JudgeReasoning,
 			toolCallID:   toolCallID,
 			disableJudge: req.DisableJudge,
+			sessionRoots: escalationRoots,
 		})
 
 		payload := session.ToolConfirmPayload{

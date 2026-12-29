@@ -492,8 +492,10 @@ skills:
   # (read_file / glob / list_directory) passes without a confirmation card,
   # exactly like a file inside a work directory. Default: true (unset means
   # on; the loader seeds the explicit switch). Explicit false restores
-  # confirmation-gated reads of skill resource files. Writing into skill
-  # directories stays governed by the local_write policy either way.
+  # confirmation-gated reads of skill resource files. Skill directories are
+  # full session roots, not read-only ones: writes into them follow the
+  # ordinary local_write path — carded by default, auto-approved like other
+  # session roots when security.auto_approve_workspace_writes is enabled.
   allow_resource_roots: true
 
 # ---------------------------------------------------------------------------

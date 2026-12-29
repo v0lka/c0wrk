@@ -299,11 +299,16 @@ func (m *Manager) SetSkillResourceRoots(allowed *bool) {
 }
 
 // injectSkillResourceRoots applies the skills.allow_resource_roots gate to
-// the task context, next to injectWorkDirectories at both build sites: nil
-// stays unwritten (context absence = enabled, the default posture core's
-// attachActiveSkills honors), an explicit value — true or false — is recorded
-// through core.WithSkillResourceRoots so every context derived from the task
-// context (subagent tasks, E2S runs, the verifier) inherits the decision. See
+// the task context, next to injectWorkDirectories at both task-context build
+// sites (sendMessage, ResumeTask): nil stays unwritten (context absence =
+// enabled, the default posture core's attachActiveSkills honors), an
+// explicit value — true or false — is recorded through
+// core.WithSkillResourceRoots so every context derived from the task context
+// (subagent tasks, E2S runs, the verifier) inherits the decision. JudgeContext
+// deliberately does NOT inject the gate: it is consumed only by the
+// host-side attachActiveSkills, never on the judge path — the manual judge
+// mirrors the gate's RESULT instead, replaying the escalation-time root set
+// captured with the pending confirmation (manager_judge.go). See
 // core/skills_roots.go and specs/architecture/security-model.md.
 func (m *Manager) injectSkillResourceRoots(ctx context.Context) context.Context {
 	m.mu.RLock()

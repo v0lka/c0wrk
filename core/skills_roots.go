@@ -61,9 +61,12 @@ func SkillResourceRootsAllowed(ctx context.Context) bool {
 // directories, implicit temp roots) are preserved, only absolute skill
 // directories are appended, exact duplicates (against the existing roots
 // and within the skill set) are dropped, and a call that would add nothing
-// leaves the roots untouched. A nil ActiveSkills is a no-op. Writing into a
-// skill directory stays governed by the local_write policy
-// (security.groups): the roots relax reads only.
+// leaves the roots untouched. A nil ActiveSkills is a no-op. Skill
+// directories are full session roots, not read-only ones: writes into them
+// stay governed by the local_write policy (security.groups) exactly like
+// writes into any other root — carded under the standard posture, silently
+// executed under auto_approve_workspace_writes (see
+// specs/architecture/security-model.md, Active-Skill Directories).
 func attachActiveSkills(ctx context.Context, as *ActiveSkills) context.Context {
 	if as == nil {
 		return ctx

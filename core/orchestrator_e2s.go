@@ -81,19 +81,24 @@ var e2sCorePresetGroups = map[sdktools.ToolGroup]struct{}{
 }
 
 // e2sCorePresetTools are the system-group plumbing the E2S protocol depends on
-// (memory trio, batch/tool_result_read, ask_user, and the wall-clock `wait`:
+// (memory trio, batch/tool_result_read, ask_user, the wall-clock `wait`:
 // both E2S prompts tell the model to pause with `wait(seconds)` and never
-// with a shell sleep, so the default preset must admit it — ADR-136); the
-// rest of the system group stays out unless re-included via e2s.tools.allow.
-// See specs/domains/e2s.md.
+// with a shell sleep, so the default preset must admit it — ADR-136; and
+// read_skill_resource: the Active Skills prompt section tells the model to
+// read bundled skill materials through it, so the default preset must admit
+// it too — a prompt line naming a tool the catalog rejects is an
+// invalid_call invitation, and the loop's dispatch gate enforces catalog
+// membership); the rest of the system group stays out unless re-included
+// via e2s.tools.allow. See specs/domains/e2s.md.
 var e2sCorePresetTools = map[string]struct{}{
-	"batch":            {},
-	"tool_result_read": {},
-	"ask_user":         {},
-	"store_fact":       {},
-	"search_facts":     {},
-	"read_attachment":  {},
-	"wait":             {},
+	"batch":               {},
+	"tool_result_read":    {},
+	"ask_user":            {},
+	"store_fact":          {},
+	"search_facts":        {},
+	"read_attachment":     {},
+	"wait":                {},
+	"read_skill_resource": {},
 }
 
 // filterE2SToolsByConfig applies the e2s.tools narrowing to the raw
