@@ -472,6 +472,49 @@ func TestEventPersister_E2SStateTransient(t *testing.T) {
 	}
 }
 
+// TestEventPersister_PromptSuggestionsTransient verifies that
+// prompt_suggestions — the session's full active suggestion set, emitted after
+// every generation pass that saves suggestions — is never persisted. Its durable
+// source is the prompt_suggestions table, served by GetPromptSuggestions on
+// session open (specs/contracts/event-catalog.md); a persisted row would store
+// the set as an event_unknown message and log a schema-drift warning per emit.
+func TestEventPersister_PromptSuggestionsTransient(t *testing.T) {
+	store := &captureStore{}
+	p := NewEventPersister(store)
+
+	p.Persist(Event{
+		SessionID: "s1",
+		Type:      "prompt_suggestions",
+		Data: PromptSuggestionsData{
+			SessionID: "s1",
+			Suggestions: []core.PromptSuggestion{
+				{ID: "ps-1", SessionID: "s1", TaskID: "t1", Kind: core.SuggestionKindNextTask, Text: "next step", Status: "active"},
+			},
+		},
+	})
+
+	if rows := store.snapshot(); len(rows) != 0 {
+		t.Fatalf("expected 0 persisted rows for prompt_suggestions, got %d: %+v", len(rows), rows)
+	}
+}
+
+// TestEventPersister_SessionPauseEventsAreTransient verifies that
+// session_paused and session_resumed are never persisted. Their durable source
+// is the task row's status (specs/contracts/event-catalog.md); a persisted row
+// would add an empty event_unknown message and a schema-drift warning per
+// pause or resume.
+func TestEventPersister_SessionPauseEventsAreTransient(t *testing.T) {
+	store := &captureStore{}
+	p := NewEventPersister(store)
+
+	p.Persist(Event{SessionID: "s1", Type: "session_paused"})
+	p.Persist(Event{SessionID: "s1", Type: "session_resumed"})
+
+	if rows := store.snapshot(); len(rows) != 0 {
+		t.Fatalf("expected 0 persisted rows for session_paused/session_resumed, got %d: %+v", len(rows), rows)
+	}
+}
+
 // TestEventPersister_GoalStatusPersisted_GoalProgressTransient verifies that a
 // goal_status snapshot survives a reload (role "goal_status", full metadata) so
 // the frontend can rebuild the goal store and re-render the turn-transition
