@@ -789,6 +789,14 @@ func TestBuildSystemPrompt_PlanWithActiveSkills(t *testing.T) {
 	if !strings.Contains(result, "Step 1: Read the PDF file") {
 		t.Error("plan mode prompt should contain the skill body")
 	}
+	// The skill's directory renders so read_skill_resource paths resolve, and
+	// the section preamble names the read_skill_resource contract.
+	if !strings.Contains(result, "Directory: /skills/pdf-processing") {
+		t.Error("plan mode prompt should contain the skill Directory line")
+	}
+	if !strings.Contains(result, "read_skill_resource") {
+		t.Error("plan mode prompt should mention read_skill_resource in the Active Skills preamble")
+	}
 	// Plan Context should also be present (plan mode)
 	if !strings.Contains(result, "Plan Context") {
 		t.Error("plan mode prompt should contain Plan Context section")
@@ -829,6 +837,15 @@ func TestBuildSystemPrompt_ReactWithActiveSkills(t *testing.T) {
 	}
 	if !strings.Contains(result, "Read the dataset") {
 		t.Error("react mode prompt should contain the skill body")
+	}
+	// The skill's directory renders so read_skill_resource paths resolve, and
+	// the section preamble names the read_skill_resource contract — the same
+	// shared renderer covers Plan and ReAct modes (and subagents).
+	if !strings.Contains(result, "Directory: /skills/data-analysis") {
+		t.Error("react mode prompt should contain the skill Directory line")
+	}
+	if !strings.Contains(result, "read_skill_resource") {
+		t.Error("react mode prompt should mention read_skill_resource in the Active Skills preamble")
 	}
 	if strings.Contains(result, "Allowed tools:") {
 		t.Error("react mode prompt must NOT contain an 'Allowed tools:' line — the skill policy layer was removed (ADR-024)")
@@ -900,6 +917,42 @@ func TestBuildSystemPrompt_NoActiveSkills(t *testing.T) {
 				t.Errorf("%s mode prompt should NOT contain Active Skills section when no skills are active", name)
 			}
 		})
+	}
+}
+
+// TestResolveE2SSkills_CarriesDirPath verifies the E2S mirror fills each
+// SkillSection with the skill's directory so the prompt's "Directory:" line
+// (and read_skill_resource resolution) survives the orchestrator → e2s
+// boundary. Unknown names stay skipped as before.
+func TestResolveE2SSkills_CarriesDirPath(t *testing.T) {
+	root := t.TempDir()
+	skillDir := filepath.Join(root, "code-check")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	md := "---\nname: code-check\ndescription: Run static analysis\n---\nbody\n"
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(md), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	sm := skills.NewSkillManager([]string{root}, nil)
+	if err := sm.Scan(); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+
+	o := &Orchestrator{skillManager: sm}
+	sections, active := o.resolveE2SSkills([]string{"code-check", "ghost-skill"})
+
+	if len(sections) != 1 {
+		t.Fatalf("resolved sections = %d, want 1 (unknown name skipped)", len(sections))
+	}
+	if sections[0].DirPath != skillDir {
+		t.Errorf("SkillSection.DirPath = %q, want %q", sections[0].DirPath, skillDir)
+	}
+	if sections[0].Name != "code-check" || sections[0].Body != "body\n" {
+		t.Errorf("SkillSection = %+v, want name code-check with verbatim body", sections[0])
+	}
+	if active == nil || len(active.Skills) != 1 || active.Skills[0].DirPath != skillDir {
+		t.Errorf("ActiveSkills = %+v, want the same skill with its DirPath", active)
 	}
 }
 

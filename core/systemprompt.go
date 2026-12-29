@@ -274,6 +274,14 @@ func formatActiveSkills(ctx context.Context, preamble string) string {
 		if s.Metadata.Description != "" {
 			sb.WriteString("Description: " + s.Metadata.Description + "\n")
 		}
+		// The directory line advertises where the skill's bundled materials
+		// (references/, scripts/…) live so read_skill_resource paths are
+		// resolvable by the model; an unknown DirPath ("" — the resolver
+		// found no backing directory) renders no line rather than an empty
+		// one. See ADR-037 (skill resources).
+		if s.DirPath != "" {
+			sb.WriteString("Directory: " + s.DirPath + "\n")
+		}
 		// No tool-permission line: the skill policy layer was removed by
 		// ADR-024 (budgets are capability-group based); a stale grant line
 		// would promise what the engine no longer enforces.
@@ -629,8 +637,13 @@ func buildSystemPromptWith(ctx context.Context, userMessage string, modelMeta ll
 	b.Core(formatAgentsMD(ctx))
 	// The research-awareness block is deliberately NOT in the cacheable prefix
 	// — its contents evolve across turns; it renders in the volatile tail.
+	// The skill preamble names the read_skill_resource contract: the
+	// per-skill Directory line carries where bundled materials live.
 	b.Core(formatActiveSkills(ctx,
-		"The following skills have been activated for this task. Follow their instructions carefully.",
+		"The following skills have been activated for this task. Follow their instructions carefully. "+
+			"Each skill's bundled materials (references/, scripts/ and other supporting files) live under its "+
+			"Directory path and are read through the read_skill_resource tool: "+
+			"read_skill_resource(skill, <path relative to the skill's directory>).",
 	))
 
 	// Subagent roster sections — Conductor-only. The discovered catalog is

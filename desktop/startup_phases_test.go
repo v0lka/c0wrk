@@ -174,6 +174,16 @@ func TestBuildConfirmCallback_NoSessionID_DenyAndStop(t *testing.T) {
 	}
 }
 
+// containsRootStr reports whether want appears verbatim in roots.
+func containsRootStr(roots []string, want string) bool {
+	for _, r := range roots {
+		if r == want {
+			return true
+		}
+	}
+	return false
+}
+
 func TestBuildConfirmCallback_HappyPath(t *testing.T) {
 	a := &App{ctx: context.Background()}
 	// A channel collector replaces a slice+poll: the event arrival itself is
@@ -184,6 +194,17 @@ func TestBuildConfirmCallback_HappyPath(t *testing.T) {
 	cb := a.buildConfirmCallback(uiEmit)
 
 	ctx := session.ContextWithSessionID(context.Background(), "sess-xyz")
+	// The task context at escalation carries the live scope — workspace,
+	// temp dir, allowed roots (aux + implicit temp) and, while a skill is
+	// active, its directory: the callback must capture exactly that root
+	// set with the pending confirmation so the on-demand judge later
+	// evaluates against the same scope.
+	skillDir := t.TempDir()
+	ws := t.TempDir()
+	liveTemp := t.TempDir()
+	ctx = sdktools.WithWorkspacePathNoProbe(ctx, ws)
+	ctx = sdktools.WithTempDir(ctx, liveTemp)
+	ctx = sdktools.WithAllowedRoots(ctx, []string{skillDir})
 	done := make(chan struct{})
 	var resp sdktools.ConfirmationResponse
 	go func() {
@@ -219,6 +240,18 @@ func TestBuildConfirmCallback_HappyPath(t *testing.T) {
 	if !ok {
 		t.Fatalf("pending entry has wrong type: %T", val)
 	}
+	// The escalation-time scope is captured verbatim: the judge request
+	// built from this entry carries the same roots the live task had.
+	captured := pd.sessionRoots
+	for _, want := range []string{ws, liveTemp, skillDir} {
+		if !containsRootStr(captured, want) {
+			t.Errorf("captured session roots %v missing %q", captured, want)
+		}
+	}
+	if len(captured) != 3 {
+		t.Errorf("captured session roots = %v; want exactly [workspace temp skill-dir]", captured)
+	}
+
 	pd.ch <- sdktools.ConfirmAllowOnce
 
 	select {

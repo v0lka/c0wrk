@@ -125,8 +125,10 @@ delegate.Execute(ctx, input)
 │     │   session, ADR-123) rides the caller and the launch event's model key
 │     ├─ Skills = when the profile declares `skills:`, resolve each name
 │     │   against the skill catalog (fail-closed) and merge with inherited
-│     │   active skills → `## Active Skills` in the prompt + a per-subagent
-│     │   ToolExecutor decorator so read_skill_resource still resolves them
+│     │   active skills → `## Active Skills` in the prompt (each block with
+│     │   its Directory line) + a per-subagent ToolExecutor decorator so
+│     │   read_skill_resource still resolves them and the skill directories
+│     │   stay allowed containment roots for the subagent's reads
 │     ├─ ContextManager via contextFactory (isolated per subagent)
 │     ├─ Cooperative-pause checkpoint (when the blackboard result for this ID
 │     │   has Error == agent.ErrPaused): seed its Steps into both the
@@ -252,10 +254,10 @@ Application at `buildSubAgentTask`:
 - **Strict parse.** `agents.Agent.RequiredSkills()` splits/trims and validates the list fail-closed — empty item, duplicate, or invalid name is a parse error, and the malformed profile is skipped from the catalog with a Warn. Absent/empty (whitespace tolerated) returns no requirements.
 - **Fail-closed resolution.** Each required name is resolved against the skill catalog via the launcher's `skillResolver` (built from the skill manager). A required name with no matching skill — or a non-empty requirement list when no skill manager is configured — fails the delegation with an error naming both the skill and the profile. The subagent never launches without the skills its profile mandates.
 - **Merge with inherited skills.** Resolved skills are merged with any skills already active in the context (inherited from the parent), inherited-first and deduplicated by name (first occurrence wins); the result is attached as the subagent's active skills.
-- **Verbatim prompt render.** The merged set renders through the same `formatActiveSkills` path as the main Conductor: an `## Active Skills` section with a `### Skill: <name>` block per skill and the **full skill body emitted verbatim** (bodies are never truncated).
-- **Tool addressability.** Because the context handed to the subagent runner cannot be mutated by `buildSubAgentTask` (a parallel wave shares one context across subagents), the profile skills also travel on a per-subagent `ToolExecutor` decorator that injects them into every tool call's context — so `read_skill_resource` resolves the profile's skills inside the subagent even when a wave carries several profiles with different skill sets.
+- **Verbatim prompt render.** The merged set renders through the same `formatActiveSkills` path as the main Conductor: an `## Active Skills` section with a `### Skill: <name>` block per skill — `Description:` plus a `Directory:` line naming the skill's on-disk directory (omitted when the skill has no backing directory) — and the **full skill body emitted verbatim** (bodies are never truncated).
+- **Tool addressability.** Because the context handed to the subagent runner cannot be mutated by `buildSubAgentTask` (a parallel wave shares one context across subagents), the profile skills also travel on a per-subagent `ToolExecutor` decorator that injects them into every tool call's context — so `read_skill_resource` resolves the profile's skills inside the subagent even when a wave carries several profiles with different skill sets. The decorator injects through `attachActiveSkills`, so every call also re-applies the skill directories as allowed containment roots (idempotently, under the `skills.allow_resource_roots` gate): the subagent reads bundled resources through the ordinary read tools by absolute path without a confirmation card, exactly like the main loop, and inherits the gate decision from the task context.
 - **Inheritance on redelegation.** A redelegating subagent's `delegate` calls run through its decorator, so the parent's active skills are present in the context the child reads. The child inherits them, merged ahead of its own profile requirements.
-- **No trust-boundary change.** Skills contribute guidance text and a resolvable resource path only; they grant no permissions and never widen the tool budget or the policy applied to a tool call (see [ADR-024](../../decisions/024-group-policies.md)).
+- **No trust-boundary change.** Skills contribute guidance text and a resolvable resource path only; they grant no permissions and never widen the tool budget (see [ADR-024](../../decisions/024-group-policies.md)). The skill directories joining the session's allowed containment roots is the one containment effect — operator-gated (`skills.allow_resource_roots`, default on) and host-side-only; reads and writes inside them follow the same paths as every other session root (a write into a skill directory takes the full `local_write` workspace-write pipeline — carded under the standard posture, silent under `security.auto_approve_workspace_writes`, strict-judged in assisted mode), see [Active-Skill Directories](../../architecture/security-model.md#active-skill-directories).
 
 A profile without `skills:` (and projects without skills) behave exactly as before — no decorator is installed and the exit path is untouched.
 

@@ -443,6 +443,12 @@ func NewApplication(cfg ApplicationConfig) (*Application, error) {
 	modelProfile, _ := effectiveModelProfilesConfig(cfg.Config, modelProfilesCatalog)
 	manager.SetModelProfile(modelProfile, activeModelProfile(cfg.Config.ModelProfiles, modelProfilesCatalog))
 	manager.SetServiceLLMTimeout(time.Duration(cfg.Config.Timeouts.ServiceLLMRequestTimeout) * time.Second)
+	// skills.allow_resource_roots — the runtime twin of the 3b skill-discovery
+	// wiring: the gate the manager threads into every task context, deciding
+	// whether the directories of activated skills join the allowed containment
+	// roots. The loaded config always carries the switch (ApplyDefaults seeds
+	// absent → true); nil (an unwired manager, tests) keeps the default-on.
+	manager.SetSkillResourceRoots(cfg.Config.Skills.AllowResourceRoots)
 	if cfg.SessionStore != nil {
 		manager.SetSessionStore(cfg.SessionStore)
 	}

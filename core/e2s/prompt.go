@@ -16,10 +16,14 @@ import (
 
 // SkillSection is one activated skill body injected into the E2S system
 // prompt; the host owns skill resolution, the loop treats the section as a
-// directive (the orchestrator's "Active Skills" analog).
+// directive (the orchestrator's "Active Skills" analog). DirPath carries the
+// skill's directory (rendered as the per-skill "Directory:" line, mirrored
+// from the Conductor's formatActiveSkills — read_skill_resource resolves
+// bundled materials against it); empty renders no line.
 type SkillSection struct {
 	Name        string
 	Description string
+	DirPath     string
 	Body        string
 }
 
@@ -62,7 +66,7 @@ func BuildSystemPrompt(cfg Config, descriptors []sdktools.ToolDescriptor) string
 	}
 	sb.WriteString(workspaceSection(cfg))
 	sb.WriteString(availableToolsSection(descriptors))
-	sb.WriteString(skillsSection(cfg.Skills))
+	sb.WriteString(skillsSection(cfg.Skills, descriptors))
 	return sb.String()
 }
 
@@ -187,18 +191,45 @@ func stripSchemaDescriptions(v any) any {
 }
 
 // skillsSection renders the active-skill bodies. Skill bodies are emitted
-// verbatim — truncating guidance silently degrades execution fidelity.
-func skillsSection(skills []SkillSection) string {
+// verbatim — truncating guidance silently degrades execution fidelity. The
+// preamble and per-skill "Directory:" line mirror the Conductor's
+// formatActiveSkills (ADR-037 — one common skill path): the preamble's
+// bundled-materials sentence names a read route strictly from the resolved
+// catalog — read_skill_resource while the preset carries it (the default;
+// protected against Model Profiles narrowing), read_file while only that
+// survived an e2s.tools.deny, and no specific tool when the narrowing removed
+// both (read_file carries no Model Profiles pin). The skill directories are
+// attached as allowed containment roots either way (core/skills_roots.go),
+// so the prompt never instructs a call the dispatch gate would reject as an
+// invalid_call. Every branch is deterministic per config + descriptors, so
+// the prefix cache holds.
+func skillsSection(skills []SkillSection, descriptors []sdktools.ToolDescriptor) string {
 	if len(skills) == 0 {
 		return ""
 	}
 	var sb strings.Builder
 	sb.WriteString("\n\n## Active Skills\n")
-	sb.WriteString("The following skills have been activated for this task. Follow their instructions carefully.\n\n")
+	sb.WriteString("The following skills have been activated for this task. Follow their instructions carefully. " +
+		"Each skill's bundled materials (references/, scripts/ and other supporting files) live under its " +
+		"Directory path and are read ")
+	switch {
+	case catalogHas(descriptors, "read_skill_resource"):
+		sb.WriteString("through the read_skill_resource tool: " +
+			"read_skill_resource(skill, <path relative to the skill's directory>).\n\n")
+	case catalogHas(descriptors, "read_file"):
+		sb.WriteString("with the read_file tool by absolute path under the skill's " +
+			"Directory.\n\n")
+	default:
+		sb.WriteString("by absolute path under the skill's Directory, with whichever read " +
+			"tool the Available Tools catalog provides.\n\n")
+	}
 	for _, s := range skills {
 		sb.WriteString("### Skill: " + s.Name + "\n")
 		if s.Description != "" {
 			sb.WriteString("Description: " + s.Description + "\n")
+		}
+		if s.DirPath != "" {
+			sb.WriteString("Directory: " + s.DirPath + "\n")
 		}
 		sb.WriteString("\n")
 		sb.WriteString(s.Body)

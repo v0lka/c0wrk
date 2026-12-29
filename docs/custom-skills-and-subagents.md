@@ -170,25 +170,47 @@ Active skills are rendered into the system prompt as:
 
 ```
 ## Active Skills
-The following skills have been activated for this task. Follow their instructions carefully.
+The following skills have been activated for this task. Follow their instructions carefully. Each skill's bundled materials (references/, scripts/ and other supporting files) live under its Directory path and are read through the read_skill_resource tool: read_skill_resource(skill, <path relative to the skill's directory>).
 
 ### Skill: <name>
 Description: <description>
+Directory: <skill directory>
 
 <body, verbatim>
 ```
 
-One `### Skill:` block per active skill. Because this section is
-session-invariant for a task, it sits in the cacheable prefix of the prompt — no
-action is needed on your side to benefit from prompt caching.
+One `### Skill:` block per active skill, each carrying `Description:` (the
+frontmatter description) and `Directory:` — the skill's directory, where its
+bundled materials live (rendered only when a backing directory exists). Because
+this section is session-invariant for a task, it sits in the cacheable prefix
+of the prompt — no action is needed on your side to benefit from prompt
+caching.
 
-### 2.5 Reading bundled resources: `read_skill_resource`
+### 2.5 Reading bundled resources
 
 The agent has a `read_skill_resource` tool (always-allowed, read-only). It takes
 a skill name and a path relative to that skill's directory and returns the file
 contents. Only **currently active** skills are addressable — a skill that is not
 active on this request cannot have its resources read. This is how a body like
 "see `references/forms.md`" becomes actionable.
+
+The same files are also readable through the ordinary read tools (`read_file`,
+`glob`, `list_directory`) by their **absolute path** under the skill's
+`Directory`: while a skill is active, its directory joins the session's allowed
+containment roots, so reads inside it pass without a confirmation card, exactly
+like a file inside the workspace or a work directory. The
+`skills.allow_resource_roots` key governs this (default on; see
+[§4.3](#43-configuration-keys)) — an explicit `false` restores
+confirmation-gated reads through the ordinary read tools, while
+`read_skill_resource` keeps working. The roots are not read-only: a skill
+directory is a full session root, so a write into it takes the ordinary
+`local_write` write path — a confirmation card under the default posture, and
+silent execution when you enable `security.auto_approve_workspace_writes` (the
+skill directory then counts as an auto-approved write area, with skill bodies
+injected into future prompts — see [the security
+model](../specs/architecture/security-model.md#active-skill-directories)).
+Keep that switch off, or set `skills.allow_resource_roots: false`, if you want
+writes into skill directories to stay carded.
 
 ### 2.6 Validation and failure modes
 
@@ -756,6 +778,7 @@ In `~/.c0wrk/config.yaml`:
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `skills.dirs` | `["~/.c0wrk/.agents/skills", "~/.agents/skills"]` | Skill discovery directories, highest priority first. Omitting the key keeps the default; an explicit list replaces it. The current project's `.agents/skills` is always added at highest priority. |
+| `skills.allow_resource_roots` | `true` | Whether the directories of active skills join the session's allowed containment roots, so reading their bundled files through `read_file`/`glob`/`list_directory` passes without a confirmation card (see [§2.5](#25-reading-bundled-resources)). Unset means on (the loader seeds the explicit switch). `false` restores confirmation-gated reads — `read_skill_resource` is unaffected. Writes into skill directories follow the ordinary `local_write` write path either way: confirmation-gated under the default posture, auto-approved together with the other session roots when `security.auto_approve_workspace_writes` is on. |
 | `agents.dirs` | `["~/.c0wrk/.agents/agents", "~/.agents/agents"]` | The same, for Subagent Profiles. |
 | `agents.max_parallel_subagents` | `4` | Max concurrently running subagents (all dispatch paths). `0` ⇒ 4. |
 | `orchestration.maxRedelegationDepth` | `2` | Max recursive delegation depth when `allow-redelegate` is used. |

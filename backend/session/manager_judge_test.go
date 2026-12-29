@@ -2,7 +2,10 @@ package session
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
@@ -103,6 +106,96 @@ func TestJudgeContext_SetsSessionScope(t *testing.T) {
 	dirs := core.WorkDirectoriesFrom(ctx)
 	if len(dirs) != 1 || dirs[0].Path != auxDir || dirs[0].Description != "shared SDK checkout" {
 		t.Errorf("WorkDirectoriesFrom = %+v; want the aux dir with description", dirs)
+	}
+}
+
+// TestJudgeContext_EscalationRootsReplaceReconstruction pins the
+// escalation-time capture contract: when the judge request carries the live
+// task's session roots (captured at the moment the confirmation fired — aux
+// work dirs, implicit temp roots, AND the active-skill directories the
+// store-based reconstruction cannot see), those roots REPLACE the
+// reconstructed allowed roots, so the judge evaluates against the exact
+// scope the live task used — its session-roots fast-path fires for a
+// skill-directory path and its roots block lists the skill directory.
+func TestJudgeContext_EscalationRootsReplaceReconstruction(t *testing.T) {
+	ws := testWorkspacePath(t)
+	skillDir := t.TempDir()
+	staleAux := "/aux/stale-after-escalation"
+	if runtime.GOOS == "windows" {
+		staleAux = `C:\aux\stale-after-escalation`
+	}
+
+	m, _, _ := testManager(t)
+	// A work directory added to the store AFTER the escalation: the captured
+	// scope must win over the reconstruction, or the judge would reason over
+	// a root the live task never had.
+	m.SetSessionStore(&workDirsSessionStore{
+		mockSessionStoreForRestore: newMockSessionStore(),
+		dirs: []project.WorkDirectoryRecord{
+			{ID: "wdir-late", Path: staleAux, Description: "added after the task"},
+		},
+	})
+
+	info, err := m.CreateSession(testProjectID, ws)
+	if err != nil {
+		t.Fatalf("CreateSession failed: %v", err)
+	}
+
+	// The escalation-time capture a live task would produce: workspace,
+	// temp, the as-of-then aux dirs, implicit temp roots, and the skill dir.
+	liveTemp, err := os.MkdirTemp("", "judge-escalation-temp-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(liveTemp) })
+	captured := []string{ws, liveTemp, skillDir}
+
+	ctx := m.JudgeContext(context.Background(), info.ID, captured...)
+
+	roots := sdktools.SessionRoots(ctx)
+	if !containsRoot(roots, ws) {
+		t.Errorf("session roots %v missing workspace %q", roots, ws)
+	}
+	if !containsRoot(roots, skillDir) {
+		t.Errorf("session roots %v missing the active-skill directory %q the live task carried", roots, skillDir)
+	}
+	if !containsRoot(roots, liveTemp) {
+		t.Errorf("session roots %v missing the captured temp root %q", roots, liveTemp)
+	}
+	if containsRoot(roots, staleAux) {
+		t.Errorf("session roots %v contain the post-escalation work dir %q — the capture must replace the reconstruction", roots, staleAux)
+	}
+	if allowed := sdktools.AllowedRootsFrom(ctx); len(allowed) != len(captured) {
+		t.Errorf("AllowedRootsFrom = %v; want exactly the captured set %v", allowed, captured)
+	}
+
+	// The judge's session-roots fast-path fires for a skill-directory path —
+	// the parity the capture exists for (with the reconstruction alone the
+	// path reads as outside the session roots).
+	skillFile := filepath.Join(skillDir, "references", "forms.md")
+	input := fmt.Sprintf(`{"skill":"forms","path":%q}`, skillFile)
+	if !sdktools.AllPathsInSessionRoots(ctx, json.RawMessage(input)) {
+		t.Errorf("AllPathsInSessionRoots = false for the skill-dir path %q; want true under the captured scope", skillFile)
+	}
+
+	// The prompt-facing work-directory list rides only the reconstruction
+	// path; under the capture the judge's scope is the roots channel.
+	if dirs := core.WorkDirectoriesFrom(ctx); len(dirs) != 0 {
+		t.Errorf("WorkDirectoriesFrom = %+v under the captured scope; want none (no reconstruction ran)", dirs)
+	}
+}
+
+// TestJudgeContext_EscalationRootsUnknownSessionIgnored pins the graceful
+// degradation order: an unresolvable session returns the context unchanged
+// even when escalation roots were supplied — the judge is advisory, and a
+// missing session still degrades rather than synthesizing a half scope.
+func TestJudgeContext_EscalationRootsUnknownSessionIgnored(t *testing.T) {
+	m, _, _ := testManager(t)
+
+	ctx := m.JudgeContext(context.Background(), "missing-session", "/captured/root")
+
+	if roots := sdktools.SessionRoots(ctx); len(roots) != 0 {
+		t.Errorf("SessionRoots = %v for unknown session; want none", roots)
 	}
 }
 

@@ -39,6 +39,14 @@ type pendingConfirmData struct {
 	reasoning    string
 	toolCallID   string // tool_call_id of the triggering tool_call (for precise frontend correlation)
 	disableJudge bool   // true when strict judge already ran (Smart Approve) — hide advisory Ask Agent
+	// sessionRoots is the escalation-time containment scope of the live task
+	// (sdktools.SessionRoots of the task context at the moment this
+	// confirmation fired): work directories, implicit temp roots, and the
+	// directories of the skills active on that task. The on-demand judge
+	// evaluates against it (JudgeContext replaces its store-based
+	// reconstruction with this capture), so its verdict matches the scope
+	// the live task actually used.
+	sessionRoots []string
 }
 
 // pendingStepLimitEntry wraps the step-limit response channel with the

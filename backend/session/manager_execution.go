@@ -287,6 +287,39 @@ func (m *Manager) injectWorkDirectories(ctx context.Context, dirs []core.WorkDir
 	return core.WithWorkDirectories(ctx, dirs)
 }
 
+// SetSkillResourceRoots records the skills.allow_resource_roots decision the
+// manager threads into every task context. nil keeps the documented
+// default-on posture — an unwired manager, tests; an explicit false restores
+// confirmation-gated reads of skill resource files (the opt-out the loaded
+// config carries once ApplyDefaults seeds the switch).
+func (m *Manager) SetSkillResourceRoots(allowed *bool) {
+	m.mu.Lock()
+	m.skillResourceRoots = allowed
+	m.mu.Unlock()
+}
+
+// injectSkillResourceRoots applies the skills.allow_resource_roots gate to
+// the task context, next to injectWorkDirectories at both task-context build
+// sites (sendMessage, ResumeTask): nil stays unwritten (context absence =
+// enabled, the default posture core's attachActiveSkills honors), an
+// explicit value — true or false — is recorded through
+// core.WithSkillResourceRoots so every context derived from the task context
+// (subagent tasks, E2S runs, the verifier) inherits the decision. JudgeContext
+// deliberately does NOT inject the gate: it is consumed only by the
+// host-side attachActiveSkills, never on the judge path — the manual judge
+// mirrors the gate's RESULT instead, replaying the escalation-time root set
+// captured with the pending confirmation (manager_judge.go). See
+// core/skills_roots.go and specs/architecture/security-model.md.
+func (m *Manager) injectSkillResourceRoots(ctx context.Context) context.Context {
+	m.mu.RLock()
+	allowed := m.skillResourceRoots
+	m.mu.RUnlock()
+	if allowed == nil {
+		return ctx
+	}
+	return core.WithSkillResourceRoots(ctx, *allowed)
+}
+
 // researchProjectInfo reports whether RESEARCH is active for the session's
 // project and returns its root, derived from the session's own execution
 // workspace. See specs/decisions/099-research-root-follows-active-session.md.
@@ -852,6 +885,7 @@ func (m *Manager) sendMessage(ctx context.Context, id, text, echoText, clientSen
 	// temp roots are always in the allowed roots (also No Project).
 	dirs := m.loadWorkDirectories(session)
 	taskCtx = m.injectWorkDirectories(taskCtx, dirs)
+	taskCtx = m.injectSkillResourceRoots(taskCtx)
 	taskCtx = m.injectIgnoreChecker(taskCtx, session, dirs)
 
 	// Skipped for a presented relaunch (already emitted when queued into the
@@ -1565,6 +1599,7 @@ func (m *Manager) ResumeTask(ctx context.Context, id, modelOverride, reasoningEf
 	// Same contract as the sendMessage path (one DB-hitting load per task).
 	dirs := m.loadWorkDirectories(session)
 	taskCtx = m.injectWorkDirectories(taskCtx, dirs)
+	taskCtx = m.injectSkillResourceRoots(taskCtx)
 	taskCtx = m.injectIgnoreChecker(taskCtx, session, dirs)
 
 	// Resume event so the frontend knows a task is resuming.

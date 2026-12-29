@@ -169,6 +169,11 @@ func (a *App) handleToolJudgeRequest(payload map[string]any, uiEmit func(session
 			ToolName:    pendingData.toolName,
 			Input:       pendingData.input,
 			TaskContext: pendingData.taskContext,
+			// The escalation-time containment scope captured with the
+			// confirmation (aux work dirs + implicit temp roots + the
+			// active-skill directories): the judge evaluates against the
+			// exact scope the live task used, not a reconstruction.
+			SessionRoots: pendingData.sessionRoots,
 		}, log)
 		uiEmit(session.Event{SessionID: pendingData.sessionID, Type: "tool_judge_response", Data: payload})
 		log.Debug("judge: response event emitted", "confirm_id", confirmID)

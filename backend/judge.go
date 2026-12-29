@@ -26,6 +26,14 @@ type JudgeRequest struct {
 	ToolName    string
 	Input       json.RawMessage
 	TaskContext string
+	// SessionRoots is the escalation-time containment scope of the live task
+	// that produced the confirmation — sdktools.SessionRoots captured when
+	// the confirmation fired (work directories, implicit temp roots, and the
+	// directories of the skills active on that task). Non-empty, it replaces
+	// the store-based reconstruction inside JudgeContext so the judge
+	// evaluates against the exact scope the live task used; empty keeps the
+	// reconstruction (the fallback for callers that cannot capture it).
+	SessionRoots []string
 }
 
 // JudgeService owns the on-demand judge evaluation lifecycle: the in-flight
@@ -97,7 +105,9 @@ func (s *JudgeService) Run(parentCtx context.Context, app *Application, req Judg
 
 	// Inject the session dump writer (judge-call observability), then enrich
 	// the judge context with the session's security scope so the judge LLM
-	// sees the session's directory scope (explicit + implicit work dirs).
+	// sees the session's directory scope (explicit + implicit work dirs, and
+	// — via the escalation-time capture — the active-skill directories the
+	// live task carried).
 	sess, sessOK := app.Manager().GetSession(req.SessionID)
 	if sessOK {
 		// SHARED session writer (one appendcodec encoder per path), never
@@ -106,7 +116,7 @@ func (s *JudgeService) Run(parentCtx context.Context, app *Application, req Judg
 			judgeCtx = agent.WithDumpWriter(judgeCtx, dumpFile)
 		}
 	}
-	judgeCtx = app.Manager().JudgeContext(judgeCtx, req.SessionID)
+	judgeCtx = app.Manager().JudgeContext(judgeCtx, req.SessionID, req.SessionRoots...)
 
 	payload = session.JudgeResponsePayload{ConfirmID: req.ConfirmID}
 
