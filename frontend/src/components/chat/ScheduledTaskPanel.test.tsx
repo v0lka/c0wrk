@@ -253,6 +253,40 @@ it('keeps unsaved edits after failure and honors a first run arriving during edi
   }))
 })
 
+it('replaces the empty history with a retryable error and shows loading during retry', async () => {
+  vi.mocked(listScheduledTaskRuns).mockRejectedValueOnce(new Error('ledger offline'))
+  await act(async () => root.render(<ScheduledTaskPanel />))
+  expect(host.textContent).toContain('ledger offline')
+  expect(host.textContent).not.toContain('No runs yet')
+  let resolve!: () => void
+  vi.mocked(listScheduledTaskRuns).mockImplementationOnce(() => new Promise((done) => { resolve = () => done([]) }))
+  act(() => button('[data-testid="scheduled-runs-error"] button').click())
+  const pending = host.textContent
+  await act(async () => resolve())
+  expect(listScheduledTaskRuns).toHaveBeenCalledTimes(2)
+  expect(listScheduledTaskRuns).toHaveBeenLastCalledWith('t')
+  expect(pending).toContain('Loading runs')
+  expect(pending).not.toContain('No runs yet')
+  expect(host.textContent).toContain('No runs yet')
+  expect(host.textContent).not.toContain('ledger offline')
+})
+
+it('keeps cached runs visible on failure and clears only the ledger error on identical retry', async () => {
+  const run = { id: 'run', task_id: 't', session_id: 's', started_at: original.created_at, status: 'dispatched' as const }
+  store.applyRuns('t', [run])
+  store.setError('list offline')
+  vi.mocked(listScheduledTaskRuns).mockRejectedValueOnce(new Error('refresh failed')).mockResolvedValueOnce([{ ...run }])
+  await act(async () => root.render(<ScheduledTaskPanel />))
+  expect(host.textContent).toContain('refresh failed')
+  expect(host.textContent).not.toContain('list offline')
+  expect(host.querySelector('[data-testid="scheduled-run-row"]')).not.toBeNull()
+  await act(async () => button('[data-testid="scheduled-runs-error"] button').click())
+  expect(host.textContent).not.toContain('refresh failed')
+  expect(host.textContent).not.toContain('Loading runs')
+  expect(host.querySelector('[data-testid="scheduled-run-row"]')).not.toBeNull()
+  expect(useScheduledStore.getState().error).toBe('list offline')
+})
+
 it('renders dispatch statistics, resolves session status and navigates to the instance', async () => {
   const last = { id: 'run', task_id: 't', session_id: 's', started_at: original.created_at, status: 'dispatched' as const }
   store.applyTasks('p', [{ ...original, runs: { total: 2, dispatched: 1, failed: 1, skipped: 0, last } }])

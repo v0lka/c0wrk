@@ -214,6 +214,42 @@ func TestSeedSessionPendingAttachments_SessionNotFound(t *testing.T) {
 	}
 }
 
+func TestSeedSessionPendingAttachments_RollbackPartialBatch(t *testing.T) {
+	mgr, _, agentDir := testManager(t)
+	info, err := mgr.CreateSession(testProjectID, runtimeTempDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := ImageSeed{ID: "kept", MediaType: "image/png", Base64Data: base64.StdEncoding.EncodeToString([]byte("original"))}
+	if err := mgr.SeedSessionPendingAttachments(info.ID, nil, []ImageSeed{kept}); err != nil {
+		t.Fatal(err)
+	}
+	dir := config.SessionImagesDir(agentDir, testProjectID, info.ID)
+	for _, id := range []string{"first", "second", "collision"} {
+		good := ImageSeed{ID: id, MediaType: "image/png", Base64Data: base64.StdEncoding.EncodeToString([]byte("new"))}
+		bad := ImageSeed{ID: "broken", MediaType: "image/png", Base64Data: "!!!"}
+		if id == "collision" {
+			bad = good
+			bad.ID = "history"
+			if err := os.Mkdir(filepath.Join(dir, "history.png"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := mgr.SeedSessionPendingAttachments(info.ID, nil, []ImageSeed{good, bad}); err == nil {
+			t.Fatalf("%s: expected second image to fail", id)
+		}
+		if _, err := os.Stat(filepath.Join(dir, id+".png")); !os.IsNotExist(err) {
+			t.Errorf("%s: unreferenced image remains: %v", id, err)
+		}
+		if got, err := os.ReadFile(filepath.Join(dir, "kept.png")); err != nil || string(got) != "original" {
+			t.Fatalf("%s: prior file = %q, err=%v", id, got, err)
+		}
+		if chips, err := mgr.GetSessionAttachments(info.ID); err != nil || len(chips) != 1 || chips[0].ID != kept.ID {
+			t.Fatalf("%s: prior attachments changed: %+v, err=%v", id, chips, err)
+		}
+	}
+}
+
 // TestSeedSessionPendingAttachments_BadImageFails — an undecodable image
 // seed fails the seeding before anything is staged.
 func TestSeedSessionPendingAttachments_BadImageFails(t *testing.T) {
@@ -258,11 +294,6 @@ func stageFrozenOrigin(t *testing.T, mgr *Manager, sessionID string, imgBytes []
 	sess.mu.Unlock()
 }
 
-// TestFreezeScheduledTaskAttachments_OriginSnapshotAndDirCopy pins the
-// origin-session half of the freeze: the pending snapshot exports read-only
-// (docs verbatim with their markdown, images as seeds carrying the processed
-// base64), and every frozen image's bytes are copied into the task-owned
-// scheduled dir.
 func TestFreezeScheduledTaskAttachments_OriginSnapshotAndDirCopy(t *testing.T) {
 	mgr, _, agentDir := testManager(t)
 	info, err := mgr.CreateSession(testProjectID, runtimeTempDir(t))
@@ -273,10 +304,7 @@ func TestFreezeScheduledTaskAttachments_OriginSnapshotAndDirCopy(t *testing.T) {
 	stageFrozenOrigin(t, mgr, info.ID, imgBytes)
 	destDir := config.ProjectScheduledDir(agentDir, testProjectID, "stask-freeze-1")
 
-	frozen, failures, err := mgr.FreezeScheduledTaskAttachments(t.Context(), FrozenAttachments{}, info.ID, nil, destDir)
-	if err != nil {
-		t.Fatalf("FreezeScheduledTaskAttachments: %v", err)
-	}
+	frozen, failures := mgr.FreezeScheduledTaskAttachments(t.Context(), FrozenAttachments{}, info.ID, nil)
 	if len(failures) != 0 {
 		t.Fatalf("failures = %+v, want none", failures)
 	}
@@ -294,6 +322,10 @@ func TestFreezeScheduledTaskAttachments_OriginSnapshotAndDirCopy(t *testing.T) {
 		t.Error("frozen seed base64 must carry the processed bytes")
 	}
 
+	if _, err := os.Stat(destDir); !os.IsNotExist(err) {
+		t.Fatalf("freeze touched task dir: %v", err)
+	}
+	mgr.ReconcileFrozenImageDir(frozen.Images, destDir)
 	// The task-owned durable copy holds the frozen bytes.
 	got, err := os.ReadFile(filepath.Join(destDir, "o-img.png"))
 	if err != nil {
@@ -321,10 +353,7 @@ func TestFreezeScheduledTaskAttachments_NewImageConverts(t *testing.T) {
 	}
 	destDir := config.ProjectScheduledDir(agentDir, testProjectID, "stask-freeze-2")
 
-	frozen, failures, err := mgr.FreezeScheduledTaskAttachments(t.Context(), FrozenAttachments{}, "", []string{imgPath}, destDir)
-	if err != nil {
-		t.Fatalf("FreezeScheduledTaskAttachments: %v", err)
-	}
+	frozen, failures := mgr.FreezeScheduledTaskAttachments(t.Context(), FrozenAttachments{}, "", []string{imgPath})
 	if len(failures) != 0 {
 		t.Fatalf("failures = %+v, want none", failures)
 	}
@@ -342,6 +371,10 @@ func TestFreezeScheduledTaskAttachments_NewImageConverts(t *testing.T) {
 	if !bytes.Equal(decoded, pngBytes(t)) {
 		t.Error("a within-limit png must freeze byte-identical (no re-encode)")
 	}
+	if _, err := os.Stat(destDir); !os.IsNotExist(err) {
+		t.Fatalf("freeze touched task dir: %v", err)
+	}
+	mgr.ReconcileFrozenImageDir(frozen.Images, destDir)
 	got, err := os.ReadFile(filepath.Join(destDir, seed.ID+".png"))
 	if err != nil {
 		t.Fatalf("read scheduled dir copy: %v", err)
@@ -356,14 +389,10 @@ func TestFreezeScheduledTaskAttachments_NewImageConverts(t *testing.T) {
 // ride the failures list (partial success — nothing is staged, nothing
 // fatal), with the AttachFiles message texts.
 func TestFreezeScheduledTaskAttachments_NewPathFailures(t *testing.T) {
-	mgr, _, agentDir := testManager(t)
-	destDir := config.ProjectScheduledDir(agentDir, testProjectID, "stask-freeze-3")
+	mgr, _, _ := testManager(t)
 
-	frozen, failures, err := mgr.FreezeScheduledTaskAttachments(t.Context(), FrozenAttachments{}, "",
-		[]string{filepath.Join(runtimeTempDir(t), "doc.xyz"), filepath.Join(runtimeTempDir(t), "missing.png")}, destDir)
-	if err != nil {
-		t.Fatalf("FreezeScheduledTaskAttachments: %v", err)
-	}
+	frozen, failures := mgr.FreezeScheduledTaskAttachments(t.Context(), FrozenAttachments{}, "",
+		[]string{filepath.Join(runtimeTempDir(t), "doc.xyz"), filepath.Join(runtimeTempDir(t), "missing.png")})
 	if len(frozen.Docs) != 0 || len(frozen.Images) != 0 {
 		t.Fatalf("frozen = %+v, want nothing from failed picks", frozen)
 	}
@@ -378,11 +407,7 @@ func TestFreezeScheduledTaskAttachments_NewPathFailures(t *testing.T) {
 	}
 }
 
-// TestFreezeScheduledTaskAttachments_RetainedMergeSweepsDir pins the
-// update path: retained entries survive verbatim, their bytes are
-// re-written into the scheduled dir, and the dir is reconciled to exactly
-// the merged set (dropped and orphaned files are swept).
-func TestFreezeScheduledTaskAttachments_RetainedMergeSweepsDir(t *testing.T) {
+func TestFreezeScheduledTaskAttachments_RetainedMergePostCommitSweep(t *testing.T) {
 	mgr, _, agentDir := testManager(t)
 	destDir := config.ProjectScheduledDir(agentDir, testProjectID, "stask-freeze-4")
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
@@ -401,10 +426,7 @@ func TestFreezeScheduledTaskAttachments_RetainedMergeSweepsDir(t *testing.T) {
 		}},
 	}
 
-	frozen, failures, err := mgr.FreezeScheduledTaskAttachments(t.Context(), retained, "", nil, destDir)
-	if err != nil {
-		t.Fatalf("FreezeScheduledTaskAttachments: %v", err)
-	}
+	frozen, failures := mgr.FreezeScheduledTaskAttachments(t.Context(), retained, "", nil)
 	if len(failures) != 0 {
 		t.Fatalf("failures = %+v, want none", failures)
 	}
@@ -412,6 +434,11 @@ func TestFreezeScheduledTaskAttachments_RetainedMergeSweepsDir(t *testing.T) {
 		t.Fatalf("frozen = %+v, want the retained set verbatim", frozen)
 	}
 
+	entries, err := os.ReadDir(destDir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "orphan-junk.png" {
+		t.Fatalf("freeze changed existing directory: %v, %v", entries, err)
+	}
+	mgr.ReconcileFrozenImageDir(frozen.Images, destDir)
 	got, err := os.ReadFile(filepath.Join(destDir, "r-img.png"))
 	if err != nil {
 		t.Fatalf("read retained dir copy: %v", err)
@@ -419,12 +446,13 @@ func TestFreezeScheduledTaskAttachments_RetainedMergeSweepsDir(t *testing.T) {
 	if !bytes.Equal(got, retainedBytes) {
 		t.Errorf("retained dir copy = %q, want the frozen bytes", got)
 	}
-	entries, err := os.ReadDir(destDir)
+
+	entries, err = os.ReadDir(destDir)
 	if err != nil {
-		t.Fatalf("read destDir: %v", err)
+		t.Fatalf("read destDir (post-commit): %v", err)
 	}
 	if len(entries) != 1 || entries[0].Name() != "r-img.png" {
-		t.Fatalf("destDir = %v, want exactly the merged image set (orphan swept)", entries)
+		t.Fatalf("destDir after the reconcile = %v, want exactly the merged image set (orphan swept)", entries)
 	}
 }
 
@@ -435,10 +463,7 @@ func TestFreezeScheduledTaskAttachments_NonResidentOriginContributesNothing(t *t
 	mgr, _, agentDir := testManager(t)
 	destDir := config.ProjectScheduledDir(agentDir, testProjectID, "stask-freeze-5")
 
-	frozen, failures, err := mgr.FreezeScheduledTaskAttachments(t.Context(), FrozenAttachments{}, "no-such-session", nil, destDir)
-	if err != nil {
-		t.Fatalf("FreezeScheduledTaskAttachments: %v", err)
-	}
+	frozen, failures := mgr.FreezeScheduledTaskAttachments(t.Context(), FrozenAttachments{}, "no-such-session", nil)
 	if len(failures) != 0 || len(frozen.Docs) != 0 || len(frozen.Images) != 0 {
 		t.Fatalf("frozen = %+v failures = %+v, want an empty freeze", frozen, failures)
 	}
@@ -451,23 +476,19 @@ func TestFreezeScheduledTaskAttachments_NonResidentOriginContributesNothing(t *t
 // retained entries win over an origin snapshot's same-ID entries — a
 // re-freeze of the same pending attachments is idempotent.
 func TestFreezeScheduledTaskAttachments_DedupesById(t *testing.T) {
-	mgr, _, agentDir := testManager(t)
+	mgr, _, _ := testManager(t)
 	info, err := mgr.CreateSession(testProjectID, runtimeTempDir(t))
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
 	imgBytes := pngBytes(t)
 	stageFrozenOrigin(t, mgr, info.ID, imgBytes)
-	destDir := config.ProjectScheduledDir(agentDir, testProjectID, "stask-freeze-6")
 
 	retained := FrozenAttachments{
 		Docs:   []conductor.Attachment{{ID: "o-doc", OriginalName: "kept.md", Format: "md", MarkdownContent: "# Kept"}},
 		Images: []ImageSeed{{ID: "o-img", OriginalName: "kept.png", MediaType: "image/png", Base64Data: base64.StdEncoding.EncodeToString(imgBytes)}},
 	}
-	frozen, _, err := mgr.FreezeScheduledTaskAttachments(t.Context(), retained, info.ID, nil, destDir)
-	if err != nil {
-		t.Fatalf("FreezeScheduledTaskAttachments: %v", err)
-	}
+	frozen, _ := mgr.FreezeScheduledTaskAttachments(t.Context(), retained, info.ID, nil)
 	if len(frozen.Docs) != 1 || frozen.Docs[0].MarkdownContent != "# Kept" {
 		t.Fatalf("docs = %+v, want the retained doc to win the ID dedupe", frozen.Docs)
 	}

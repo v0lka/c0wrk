@@ -169,6 +169,11 @@ type FrontendAPI struct {
 	scheduledTasksMu sync.Mutex
 	scheduledTasks   *scheduledtasks.Manager
 
+	// Serialize each row write through its image reconciliation. After a
+	// delete, cleanup waits out any committed writer; later edits are
+	// update-only, so they cannot recreate the directory.
+	scheduledImagesMu sync.Mutex
+
 	// Only the suggesting RPC removes its request ID, even during cancellation.
 	scheduledTitleCancels sync.Map // request ID -> context.CancelFunc
 

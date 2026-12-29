@@ -3,6 +3,7 @@ package backend
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"image"
@@ -30,6 +31,7 @@ import (
 // stub orchestrator factory (no dispatch reaches task start here), and a
 // captured emit funnel for the scheduled:changed assertions.
 type scheduledTaskTestHarness struct {
+	db           *sql.DB
 	api          *FrontendAPI
 	manager      *session.Manager
 	sessionStore *session.SQLiteSessionStore
@@ -84,6 +86,7 @@ func newScheduledTaskHarness(t *testing.T) *scheduledTaskTestHarness {
 	api.seedPublished.Store(true)
 
 	return &scheduledTaskTestHarness{
+		db:           dbConn,
 		api:          api,
 		manager:      manager,
 		sessionStore: sessionStore,
@@ -439,6 +442,16 @@ func TestCreateScheduledTask_Validation(t *testing.T) {
 			in.Recurrence = &ScheduledTaskRecurrenceDTO{Time: "09:00"}
 		}, "one-shot"},
 		{"empty_message", func(in *ScheduledTaskInput) { in.MessageText = "   " }, "message"},
+		{"goal", func(in *ScheduledTaskInput) { in.MessageText = "/goal audit" }, "/goal"},
+		{"goal_after_mentions", func(in *ScheduledTaskInput) {
+			in.ActiveAgents = []string{" reviewer "}
+			in.ActiveMCPServers = []string{"tools"}
+			in.MessageText = "/research-paper /reviewer /tools /goal:3 audit"
+		}, "/goal"},
+		{"ghost_goal", func(in *ScheduledTaskInput) {
+			in.ActiveSkills = []string{"goal"}
+			in.MessageText = "/goal audit"
+		}, "/goal"},
 		{"empty_project", func(in *ScheduledTaskInput) { in.ProjectID = "" }, "project"},
 		{"unknown_project", func(in *ScheduledTaskInput) { in.ProjectID = "no-such-project" }, "not found"},
 	}
@@ -575,6 +588,53 @@ func TestUpdateScheduledTask_KeepsRetainedAndSweepsDropped(t *testing.T) {
 	}
 }
 
+func TestScheduledTaskLegacyGoalFailsBeforeSession(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		params     json.RawMessage
+	}{
+		{"direct", "/goal audit", nil},
+		{"after_mention", "/reviewer /goal:3 audit", json.RawMessage(`{"active_agents":["reviewer"]}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newScheduledTaskHarness(t)
+			h.api.config = modelProfilesNarrowingConfig("")
+			engine, err := scheduledtasks.NewManager(scheduledtasks.Deps{
+				Store: h.sessionStore, Sessions: h.manager, API: &scheduledTasksAdapter{f: h.api},
+				Location: time.UTC, Logger: h.api.log(),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			start := time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC)
+			task := session.ScheduledTask{
+				ID: "legacy", Name: "Audit", ProjectID: h.projectID, MessageText: tc.text, Params: tc.params,
+				CreatedAt: start, NextRunAt: &start, Recurrence: json.RawMessage(`{"kind":"daily","time":"09:00"}`),
+			}
+			if err := h.sessionStore.SaveScheduledTask(ctx, task); err != nil {
+				t.Fatal(err)
+			}
+			for day := range 2 {
+				engine.Tick(ctx, start.AddDate(0, 0, day))
+				runs, err := h.sessionStore.ListScheduledTaskRuns(ctx, task.ID)
+				if err != nil || len(runs) != day+1 || runs[0].Status != session.ScheduledRunFailed ||
+					runs[0].SessionID != "" || !strings.Contains(runs[0].Error, "/goal") {
+					t.Errorf("attempt %d: runs=%+v err=%v", day+1, runs, err)
+				}
+				if rows, err := h.sessionStore.ListSessionsByScheduledTask(ctx, task.ID); err != nil || len(rows) != 0 {
+					t.Errorf("attempt %d: created %d sessions, err=%v", day+1, len(rows), err)
+				}
+				for len(h.emitted) > 0 {
+					if <-h.emitted == EventSessionsChanged {
+						t.Errorf("attempt %d announced a session", day+1)
+					}
+				}
+			}
+		})
+	}
+}
+
 // TestUpdateScheduledTask_Rules pins the update's fail-closed rules:
 // not-found, project immutability, empty id, and the same schedule
 // validation as create.
@@ -591,6 +651,14 @@ func TestUpdateScheduledTask_Rules(t *testing.T) {
 	}
 	if _, err := h.api.UpdateScheduledTask("", in); err == nil {
 		t.Fatal("empty task id must fail")
+	}
+	goal := in
+	goal.MessageText = "/research-paper /goal audit"
+	if _, err := h.api.UpdateScheduledTask(result.Task.ID, goal); err == nil || !strings.Contains(err.Error(), "/goal") {
+		t.Fatalf("update with goal prefix = %v, want /goal rejection", err)
+	}
+	if got := h.taskRow(t, result.Task.ID).MessageText; got != in.MessageText {
+		t.Fatalf("rejected edit changed stored text to %q", got)
 	}
 	moved := in
 	moved.ProjectID = "other-project"
@@ -617,7 +685,10 @@ func TestUpdateScheduledTask_RevivesParkedTask(t *testing.T) {
 	}
 	taskID := result.Task.ID
 
-	if err := h.sessionStore.UpdateScheduledTaskSchedule(context.Background(), taskID, nil, nil); err != nil {
+	// Simulate the engine parking the task: the CAS write clears
+	// next_run_at, matching the row's current value.
+	row := h.taskRow(t, taskID)
+	if err := h.sessionStore.UpdateScheduledTaskSchedule(context.Background(), taskID, row.NextRunAt, nil, nil); err != nil {
 		t.Fatalf("park the task: %v", err)
 	}
 	parked := h.taskRow(t, taskID)

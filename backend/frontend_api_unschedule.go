@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/v0lka/c0wrk/backend/config"
 	"github.com/v0lka/c0wrk/backend/scheduledtasks"
 	"github.com/v0lka/c0wrk/backend/session"
 )
@@ -61,13 +60,8 @@ func (f *FrontendAPI) PrepareScheduledTaskDraft(taskID, projectID string, keepID
 	}
 	frozen := retained
 	if len(paths) > 0 {
-		// Freeze reconciles its destination, so never use the live task's directory here.
-		dest := config.SessionImagesDir(f.agentDir, projectID, info.ID)
 		var failures []session.AttachmentFailure
-		frozen, failures, err = mgr.FreezeScheduledTaskAttachments(f.ctx(), retained, "", paths, dest)
-		if err != nil {
-			return nil, fmt.Errorf("prepare draft attachments: %w", err)
-		}
+		frozen, failures = mgr.FreezeScheduledTaskAttachments(f.ctx(), retained, "", paths)
 		if len(failures) != 0 {
 			return nil, fmt.Errorf("prepare attachment %s: %s", failures[0].Path, failures[0].Error)
 		}

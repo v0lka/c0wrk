@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -41,6 +42,10 @@ type SessionAPI interface {
 	GetSessionRuntimeStatus(sessionID string) (session.SessionRuntimeStatus, error)
 	// SeedSessionPendingAttachments stages the frozen attachments.
 	SeedSessionPendingAttachments(sessionID string, docs []conductor.Attachment, images []session.ImageSeed) error
+	// RemovePendingAttachment unstages one seeded attachment — the
+	// dispatch's rollback seam: a send rejected at a pre-manager gate must
+	// not leave the frozen chips staged for a later, unrelated send.
+	RemovePendingAttachment(sessionID, attachmentID string) error
 }
 
 // SendRequest is one frozen send materialized for dispatch — the SendMessage
@@ -68,13 +73,23 @@ type SendRequest struct {
 // (scheduledtasks_bridge.go) so this package never imports backend (which
 // would cycle).
 type BackendAPI interface {
+	// ValidateMessage checks the effective command before any session side effects.
+	ValidateMessage(text string, skills, agents, servers []string) error
 	// SendMessage dispatches one frozen send through the existing
 	// SendMessage gates.
 	SendMessage(req SendRequest) error
-	// ProjectRoot resolves a project's repository path ("" for No Project).
-	ProjectRoot(projectID string) (string, error)
+	// ProjectRoot resolves a project's repository path ("" for No Project)
+	// and refuses an unavailable project (archived): the firing must fail
+	// BEFORE any session is minted for it.
+	ProjectRoot(projectID string, choice *FrozenWorkspace) (string, error)
+	// CreateWorkspaceSession commits the scheduled marker only with the resolved binding.
+	CreateWorkspaceSession(ctx context.Context, info session.SessionInfo, root string, choice FrozenWorkspace) error
 	// InsertSessionWorkDir adds a session-scoped auxiliary directory.
 	InsertSessionWorkDir(sessionID, path, description string) error
+	// RemoveTaskDir sweeps a task's frozen-attachment directory
+	// (best-effort, logged) — the engine-side counterpart of the explicit
+	// delete RPC's sweep, run after the row delete of a fired one-shot.
+	RemoveTaskDir(projectID, taskID string)
 	// EmitScheduledChanged announces a scheduled-task mutation.
 	EmitScheduledChanged()
 	// EmitSessionsChanged announces a session-list mutation.
@@ -162,7 +177,9 @@ func NewManager(deps Deps) (*Manager, error) {
 // Start starts the ticker loop — idempotent. The first tick runs
 // immediately on the loop goroutine (the startup catch-up: everything
 // missed while the app was closed fires once and advances past now), the
-// minute cadence follows.
+// minute cadence follows. Each tick runs behind its own panic guard (see
+// runTick); the goroutine-level recover below stays as the last resort for
+// a panic outside a tick.
 func (m *Manager) Start() {
 	m.mu.Lock()
 	if m.cancel != nil {
@@ -178,7 +195,7 @@ func (m *Manager) Start() {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				m.log.Error("scheduled-tasks ticker loop panicked", "panic", r)
+				m.log.Error("scheduled-tasks ticker loop panicked outside a tick", "panic", r, "stack", string(debug.Stack()))
 			}
 		}()
 		m.loop(ctx, done)
@@ -186,9 +203,7 @@ func (m *Manager) Start() {
 }
 
 // Stop cancels the loop and waits up to budget for the in-flight tick to
-// finish (the serial dispatch: store writes, session creation, the
-// SendMessage call — the spawned task itself runs asynchronously and is
-// joined by the application teardown). Idempotent.
+// finish. Cancellation stops new attempts; see specs/domains/scheduled-tasks.md.
 func (m *Manager) Stop(budget time.Duration) {
 	m.mu.Lock()
 	cancel, done := m.cancel, m.done
@@ -208,7 +223,7 @@ func (m *Manager) Stop(budget time.Duration) {
 // Stop (and tests) can observe the goroutine's termination.
 func (m *Manager) loop(ctx context.Context, done chan<- struct{}) {
 	defer close(done)
-	m.tick(ctx, m.now())
+	m.runTick(ctx)
 	ticker := time.NewTicker(m.interval)
 	defer ticker.Stop()
 	for {
@@ -216,9 +231,20 @@ func (m *Manager) loop(ctx context.Context, done chan<- struct{}) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			m.tick(ctx, m.now())
+			m.runTick(ctx)
 		}
 	}
+}
+
+// runTick also guards failures outside individual dispatches (clock and due read).
+func (m *Manager) runTick(ctx context.Context) {
+	defer func() {
+		if r := recover(); r != nil {
+			m.log.Error("scheduled tasks: tick panicked — continuing with the next tick",
+				"panic", r, "stack", string(debug.Stack()))
+		}
+	}()
+	m.tick(ctx, m.now())
 }
 
 // tick dispatches one cycle, honoring the test seam.
@@ -237,6 +263,9 @@ func (m *Manager) Tick(ctx context.Context, now time.Time) {
 	opCtx, cancel := context.WithTimeout(ctx, storeOpTimeout)
 	tasks, err := m.store.ListDueScheduledTasks(opCtx, now)
 	cancel()
+	if ctx.Err() != nil {
+		return
+	}
 	if err != nil {
 		m.log.Warn("scheduled tasks: due read failed", "error", err)
 		return
@@ -245,8 +274,32 @@ func (m *Manager) Tick(ctx context.Context, now time.Time) {
 		if ctx.Err() != nil {
 			return
 		}
-		m.fireTask(ctx, task, now)
+		m.fireCurrent(ctx, task, now)
 	}
+}
+
+// Catch-up can take minutes. Don't send a stale snapshot after an edit or delete.
+func (m *Manager) fireCurrent(ctx context.Context, snapshot session.ScheduledTask, now time.Time) {
+	defer func() {
+		if r := recover(); r != nil {
+			m.log.Error("scheduled task firing panicked", "task_id", snapshot.ID, "panic", r, "stack", string(debug.Stack()))
+		}
+	}()
+	opCtx, cancel := context.WithTimeout(ctx, storeOpTimeout)
+	defer cancel()
+	current, err := m.store.LoadScheduledTask(opCtx, snapshot.ID)
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		m.log.Warn("scheduled task recheck failed", "task_id", snapshot.ID, "error", err)
+		return
+	}
+	if current == nil || current.NextRunAt == nil || snapshot.NextRunAt == nil || !current.NextRunAt.Equal(*snapshot.NextRunAt) {
+		return
+	}
+	// An accepted send must finish its bookkeeping even if Stop cancels the loop.
+	m.fireTask(context.WithoutCancel(ctx), *current, now)
 }
 
 // firingOutcome is one firing attempt's terminal outcome for the run
@@ -286,12 +339,13 @@ func (m *Manager) fireTask(ctx context.Context, task session.ScheduledTask, now 
 			m.parkTask(ctx, task, now)
 			return
 		}
-		m.updateSchedule(ctx, task.ID, &next, &now)
+		m.updateSchedule(ctx, task, &next, &now)
 	} else {
-		// One-shot: the firing (dispatched, failed or skipped) was the
-		// task's single attempt — its life ends here. The run row's
-		// cascade is the designed consequence: the ledger of a deleted
-		// task is its session and the log, not a run row.
+		// The delete cascades to the run, and a rejected send may have no session.
+		if outcome.status != session.ScheduledRunDispatched {
+			m.log.Warn("scheduled one-shot not dispatched", "task_id", task.ID,
+				"status", outcome.status, "error", outcome.err)
+		}
 		m.deleteTask(ctx, task)
 	}
 	m.api.EmitScheduledChanged()
@@ -309,22 +363,42 @@ func firingAnchor(task session.ScheduledTask, now time.Time) time.Time {
 // dispatch resolves the firing's target session, seeds the frozen
 // attachments and workdirs, and sends the frozen message through the
 // existing SendMessage gates.
-func (m *Manager) dispatch(ctx context.Context, task session.ScheduledTask, recurring bool) firingOutcome {
-	sessionID, fresh, early := m.targetSession(ctx, task, recurring)
+func (m *Manager) dispatch(ctx context.Context, task session.ScheduledTask, recurring bool) (out firingOutcome) {
+	var sessionID string
+	defer func() {
+		if r := recover(); r != nil {
+			m.log.Error("scheduled dispatch panicked", "task_id", task.ID, "panic", r, "stack", string(debug.Stack()))
+			out = firingOutcome{status: session.ScheduledRunFailed, sessionID: sessionID, err: errors.New("scheduled dispatch panicked")}
+		}
+	}()
+	send, err := ParseFrozenSend(task.Params)
+	if err != nil {
+		return firingOutcome{status: session.ScheduledRunFailed, err: fmt.Errorf("decode frozen params: %w", err)}
+	}
+	if err := m.api.ValidateMessage(task.MessageText, send.ActiveSkills, send.ActiveAgents, send.ActiveMCPServers); err != nil {
+		return firingOutcome{status: session.ScheduledRunFailed, err: err}
+	}
+	sessionID, _, early := m.targetSession(ctx, task, recurring, send.Workspace)
 	if early != nil {
 		return *early
 	}
-
-	send, err := ParseFrozenSend(task.Params)
-	if err != nil {
-		return firingOutcome{status: session.ScheduledRunFailed, sessionID: sessionID,
-			err: fmt.Errorf("decode frozen params: %w", err)}
-	}
-
 	if len(send.Attachments) > 0 || len(send.Images) > 0 {
+		// Session image paths derive from IDs. Rollback must never unlink an
+		// earlier message's image or unstage a pre-existing chip.
+		for i := range send.Attachments {
+			send.Attachments[i].ID = uuid.NewString()
+		}
+		for i := range send.Images {
+			send.Images[i].ID = uuid.NewString()
+		}
 		if err := m.sessions.SeedSessionPendingAttachments(sessionID, send.Attachments, send.Images); err != nil {
 			return firingOutcome{status: session.ScheduledRunFailed, sessionID: sessionID, err: err}
 		}
+		defer func() {
+			if out.status != session.ScheduledRunDispatched {
+				m.rollbackSeededAttachments(sessionID, send)
+			}
+		}()
 	}
 
 	// Frozen workdirs are best-effort: a directory that vanished since the
@@ -338,14 +412,8 @@ func (m *Manager) dispatch(ctx context.Context, task session.ScheduledTask, recu
 		}
 	}
 
-	// The workspace choice applies at the FIRST binding only: a session
-	// this firing created. A reused dedicated session is already bound —
-	// re-threading the choice would fail the send on the freshness gate.
-	var workspace *FrozenWorkspace
-	if fresh {
-		workspace = send.Workspace
-	}
-
+	// The target already has its execution workspace. Never bind a second
+	// time after publication, even for a branch held by the main checkout.
 	if err := m.api.SendMessage(SendRequest{
 		SessionID:        sessionID,
 		Text:             task.MessageText,
@@ -354,7 +422,6 @@ func (m *Manager) dispatch(ctx context.Context, task session.ScheduledTask, recu
 		ActiveMCPServers: send.ActiveMCPServers,
 		ModelOverride:    send.ModelOverride,
 		ReasoningEffort:  send.ReasoningEffort,
-		Workspace:        workspace,
 	}); err != nil {
 		return firingOutcome{status: session.ScheduledRunFailed, sessionID: sessionID,
 			err: fmt.Errorf("dispatch send: %w", err)}
@@ -362,12 +429,31 @@ func (m *Manager) dispatch(ctx context.Context, task session.ScheduledTask, recu
 	return firingOutcome{status: session.ScheduledRunDispatched, sessionID: sessionID}
 }
 
+// rollbackSeededAttachments unstages the frozen attachments a rejected
+// dispatch leaves behind — the engine knows exactly which IDs it staged.
+// Best-effort (warned on failure): a send rejected after the manager's
+// snapshot-and-clear no-ops here (the IDs are no longer staged).
+func (m *Manager) rollbackSeededAttachments(sessionID string, send FrozenSend) {
+	for _, doc := range send.Attachments {
+		if err := m.sessions.RemovePendingAttachment(sessionID, doc.ID); err != nil {
+			m.log.Warn("failed to unstage a frozen attachment after the rejected dispatch",
+				"session_id", sessionID, "attachment_id", doc.ID, "error", err)
+		}
+	}
+	for _, img := range send.Images {
+		if err := m.sessions.RemovePendingAttachment(sessionID, img.ID); err != nil {
+			m.log.Warn("failed to unstage a frozen image after the rejected dispatch",
+				"session_id", sessionID, "attachment_id", img.ID, "error", err)
+		}
+	}
+}
+
 // targetSession resolves the firing's target session: a dedicated session
 // for single-session tasks (adopted from the marker read, created at the
 // first firing), a freshly created named session otherwise. An unfinished
 // task in the dedicated session skips the firing — the frozen send would
 // interject into live work.
-func (m *Manager) targetSession(ctx context.Context, task session.ScheduledTask, recurring bool) (sessionID string, fresh bool, early *firingOutcome) {
+func (m *Manager) targetSession(ctx context.Context, task session.ScheduledTask, recurring bool, choice *FrozenWorkspace) (sessionID string, fresh bool, early *firingOutcome) {
 	if task.SingleSession {
 		opCtx, cancel := context.WithTimeout(ctx, storeOpTimeout)
 		sessions, err := m.store.ListSessionsByScheduledTask(opCtx, task.ID)
@@ -394,18 +480,29 @@ func (m *Manager) targetSession(ctx context.Context, task session.ScheduledTask,
 			return target.ID, false, nil
 		}
 	}
-	return m.createTargetSession(ctx, task, recurring)
+	return m.createTargetSession(ctx, task, recurring, choice)
 }
 
-// createTargetSession creates the firing's named session and persists its
-// row (the birth marker rides the INSERT). The persist is best-effort —
-// the CreateSession RPC contract: the dispatch continues on a failed save
-// (the session works in memory), and the announcement follows the attempt.
-func (m *Manager) createTargetSession(ctx context.Context, task session.ScheduledTask, recurring bool) (sessionID string, fresh bool, early *firingOutcome) {
-	repoPath, err := m.api.ProjectRoot(task.ProjectID)
+// Workspace sessions require a durable binding before publication; only
+// ordinary sessions can run memory-only. See specs/domains/scheduled-tasks.md.
+func (m *Manager) createTargetSession(ctx context.Context, task session.ScheduledTask, recurring bool, choice *FrozenWorkspace) (sessionID string, fresh bool, early *firingOutcome) {
+	repoPath, err := m.api.ProjectRoot(task.ProjectID, choice)
 	if err != nil {
 		return "", false, &firingOutcome{status: session.ScheduledRunFailed,
 			err: fmt.Errorf("resolve project %s: %w", task.ProjectID, err)}
+	}
+	if choice != nil {
+		info := session.SessionInfo{
+			ID: uuid.NewString(), ProjectID: task.ProjectID, Name: task.Name,
+			CreatedAt:       time.Now().UTC().Format(time.RFC3339),
+			ScheduledTaskID: task.ID, ScheduledTaskRecurring: recurring,
+		}
+		if err := m.api.CreateWorkspaceSession(ctx, info, repoPath, *choice); err != nil {
+			return "", false, &firingOutcome{status: session.ScheduledRunFailed,
+				err: fmt.Errorf("create workspace session: %w", err)}
+		}
+		m.api.EmitSessionsChanged()
+		return info.ID, true, nil
 	}
 	info, err := m.sessions.CreateScheduledSession(task.ProjectID, repoPath, task.Name, task.ID, recurring)
 	if err != nil {
@@ -449,29 +546,39 @@ func (m *Manager) recordRun(ctx context.Context, task session.ScheduledTask, out
 // cleared so the ticker stops picking it up, and last_run_at records the
 // attempted firing.
 func (m *Manager) parkTask(ctx context.Context, task session.ScheduledTask, now time.Time) {
-	m.updateSchedule(ctx, task.ID, nil, &now)
+	m.updateSchedule(ctx, task, nil, &now)
 	m.api.EmitScheduledChanged()
 }
 
-// updateSchedule advances the firing bookkeeping in one write.
-func (m *Manager) updateSchedule(ctx context.Context, taskID string, nextRunAt, lastRunAt *time.Time) {
+// updateSchedule advances only the fired occurrence.
+func (m *Manager) updateSchedule(ctx context.Context, task session.ScheduledTask, nextRunAt, lastRunAt *time.Time) {
 	opCtx, cancel := context.WithTimeout(ctx, storeOpTimeout)
-	err := m.store.UpdateScheduledTaskSchedule(opCtx, taskID, nextRunAt, lastRunAt)
+	err := m.store.UpdateScheduledTaskSchedule(opCtx, task.ID, task.NextRunAt, nextRunAt, lastRunAt)
 	cancel()
 	if err != nil {
+		if errors.Is(err, session.ErrScheduledTaskScheduleRace) {
+			m.log.Warn("scheduled task rescheduled under the firing — the user's schedule stands",
+				"task_id", task.ID)
+			return
+		}
 		m.log.Error("failed to update scheduled task schedule",
-			"task_id", taskID, "next_run_at", nextRunAt, "error", err)
+			"task_id", task.ID, "next_run_at", nextRunAt, "error", err)
 	}
 }
 
-// deleteTask removes a fired one-shot (runs and session markers cascade or
-// clear in the store's transaction).
+// deleteTask sweeps images only if this occurrence actually ended the task.
 func (m *Manager) deleteTask(ctx context.Context, task session.ScheduledTask) {
 	opCtx, cancel := context.WithTimeout(ctx, storeOpTimeout)
-	err := m.store.DeleteScheduledTask(opCtx, task.ID)
+	err := m.store.DeleteFiredScheduledTask(opCtx, task.ID, *task.NextRunAt)
 	cancel()
+	if errors.Is(err, session.ErrScheduledTaskScheduleRace) {
+		m.log.Debug("one-shot changed during dispatch", "task_id", task.ID)
+		return
+	}
 	if err != nil {
 		m.log.Error("failed to delete fired one-shot task",
 			"task_id", task.ID, "error", err)
+		return
 	}
+	m.api.RemoveTaskDir(task.ProjectID, task.ID)
 }

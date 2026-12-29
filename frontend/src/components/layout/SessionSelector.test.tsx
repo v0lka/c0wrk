@@ -137,6 +137,7 @@ vi.mock('@/api/runtime', () => runtimeMocks)
 // --- Mock the scheduled-task API (the SCHEDULED section's row actions) ---
 const { scheduledApiMocks } = vi.hoisted(() => ({
   scheduledApiMocks: {
+    getScheduledTasks: vi.fn(),
     pinScheduledTask: vi.fn(),
     renameScheduledTask: vi.fn(),
     deleteScheduledTask: vi.fn(),
@@ -1705,6 +1706,24 @@ describe('SessionSelector — grouped order with an active session', () => {
 })
 
 describe('SessionSelector — SCHEDULED section', () => {
+  it('keeps the menu open for a retry and clears the error after an identical result', async () => {
+    const task = makeTask({ name: 'Cached task' })
+    useScheduledStore.getState().applyTasks('proj-1', [task])
+    useScheduledStore.getState().setError('list offline')
+    scheduledApiMocks.getScheduledTasks.mockResolvedValueOnce([{ ...task }])
+    const container = await render(<SessionSelector />)
+    const menu = await openMenu(container)
+    const error = menu.querySelector('[data-testid="scheduled-tasks-error"]')!
+    expect(error.textContent).toContain('list offline')
+    expect(menu.textContent).toContain('Cached task')
+    await act(async () => error.querySelector<HTMLElement>('[role="menuitem"]')!.click())
+    expect(scheduledApiMocks.getScheduledTasks).toHaveBeenCalledWith('proj-1')
+    expect(menu.isConnected).toBe(true)
+    expect(menu.querySelector('[data-testid="scheduled-tasks-error"]')).toBeNull()
+    expect(menu.textContent).not.toContain('Loading scheduled tasks')
+    expect(menu.textContent).toContain('Cached task')
+  })
+
   /** Section header item — found by its exact label (the label carries a count). */
   function sectionHeader(menu: HTMLElement, label: string): HTMLElement {
     const btn = Array.from(menu.querySelectorAll('[role="menuitem"]')).find((b) => {

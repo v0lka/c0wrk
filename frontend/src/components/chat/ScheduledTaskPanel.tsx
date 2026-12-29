@@ -8,6 +8,8 @@ import {
   useActiveScheduledTask,
   useScheduledTaskRuns,
   useScheduledTaskRunsLoading,
+  useScheduledTaskRunsError,
+  useScheduledStore,
   fetchScheduledTaskRuns,
 } from '@/stores/scheduledStore'
 import type { ScheduledRunInfo, SessionInfo } from '@/types/models'
@@ -142,15 +144,7 @@ function RunRow({ run, session, projectId }: { run: ScheduledRunInfo; session: S
 function RunHistory({ runs, loading, projectId }: { runs: ScheduledRunInfo[]; loading: boolean; projectId: string }): React.JSX.Element {
   const sessions = useSessionStore((s) => s.sessions)
   const byId = useMemo(() => new Map(sessions?.map((s) => [s.id, s])), [sessions])
-  if (loading && runs.length === 0) {
-    return (
-      <div className="flex items-center justify-center gap-2 py-4 text-muted-foreground" data-testid="scheduled-runs-loading">
-        <Loader2 className="size-4 animate-spin" />
-        <span className="text-xs">Loading runs…</span>
-      </div>
-    )
-  }
-  if (runs.length === 0) {
+  if (!loading && runs.length === 0) {
     return (
       <p className="px-3 py-2 text-xs text-muted-foreground/70" data-testid="scheduled-runs-empty">
         No runs yet — the first firing lands here.
@@ -159,6 +153,12 @@ function RunHistory({ runs, loading, projectId }: { runs: ScheduledRunInfo[]; lo
   }
   return (
     <div className="flex flex-col gap-0.5">
+      {loading && (
+        <div role="status" className="flex items-center justify-center gap-2 py-4 text-muted-foreground" data-testid="scheduled-runs-loading">
+          <Loader2 className="size-4 animate-spin" />
+          <span className="text-xs">Loading runs…</span>
+        </div>
+      )}
       {runs.map((run) => (
         <RunRow
           key={run.id}
@@ -181,6 +181,8 @@ export function ScheduledTaskPanel(): React.JSX.Element {
   const taskId = task?.id ?? ''
   const runs = useScheduledTaskRuns(taskId)
   const runsLoading = useScheduledTaskRunsLoading(taskId)
+  const runsError = useScheduledTaskRunsError(taskId)
+  const hasLedger = useScheduledStore((s) => s.runsByTaskId[taskId] !== undefined)
 
   // Reload only when the selected task's ledger advances, not on unrelated saves.
   useEffect(() => {
@@ -295,7 +297,17 @@ export function ScheduledTaskPanel(): React.JSX.Element {
 
       <section className="flex flex-col gap-1 rounded-md border border-border bg-card p-3">
         <SectionTitle>Run history</SectionTitle>
-        <RunHistory runs={runs} loading={runsLoading} projectId={task.project_id} />
+        {runsError !== null && !runsLoading && (
+          <div className="flex items-center gap-2 text-xs" data-testid="scheduled-runs-error">
+            <span role="alert" className="min-w-0 break-words text-destructive">Failed to load runs: {runsError}</span>
+            <button type="button" className="shrink-0 underline" onClick={() => void fetchScheduledTaskRuns(taskId)}>
+              Retry
+            </button>
+          </div>
+        )}
+        {(runs.length > 0 || runsLoading || runsError === null) && (
+          <RunHistory runs={runs} loading={runsLoading || !hasLedger} projectId={task.project_id} />
+        )}
       </section>
     </div>
   )

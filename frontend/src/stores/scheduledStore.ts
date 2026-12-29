@@ -49,6 +49,11 @@ interface ScheduledState {
   runsByTaskId: Record<string, ScheduledRunInfo[]>
   /** Task ids whose run-ledger fetch is in flight. */
   runsLoadingByTaskId: Record<string, boolean>
+  /** Per-task run-ledger fetch errors (null-ish: absent = clean). A failed
+   *  runs fetch keeps any previously loaded ledger and records its error
+   *  here — the task detail view renders it above the run history instead
+   *  of the lying "No runs yet" empty state. */
+  runsErrorByTaskId: Record<string, string>
   /** The task whose detail view is open — mutually exclusive with
    *  sessionStore.activeSessionId. In-memory only (never persisted): either
    *  null or the id of a task present in `tasks`. */
@@ -81,6 +86,8 @@ interface ScheduledActions {
   /** Record a task-list RPC failure (also settles the spinner). */
   setError: (error: string | null) => void
   setRunsLoading: (taskId: string, loading: boolean) => void
+  /** Record one task's run-ledger fetch failure (null clears it). */
+  setRunsError: (taskId: string, error: string | null) => void
   /** Clear everything (project switch, No Project) AND invalidate any
    *  in-flight fetches so they cannot repopulate the store they just
    *  cleared. */
@@ -98,6 +105,7 @@ const EMPTY_TASK_BY_ID: Record<string, ScheduledTaskInfo> = {}
 const EMPTY_RUNS: ScheduledRunInfo[] = []
 const EMPTY_RUNS_BY_TASK_ID: Record<string, ScheduledRunInfo[]> = {}
 const EMPTY_RUNS_LOADING: Record<string, boolean> = {}
+const EMPTY_RUNS_ERROR: Record<string, string> = {}
 
 const initialState: ScheduledState = {
   projectId: null,
@@ -105,6 +113,7 @@ const initialState: ScheduledState = {
   taskById: EMPTY_TASK_BY_ID,
   runsByTaskId: EMPTY_RUNS_BY_TASK_ID,
   runsLoadingByTaskId: EMPTY_RUNS_LOADING,
+  runsErrorByTaskId: EMPTY_RUNS_ERROR,
   activeScheduledTaskId: null,
   isLoading: false,
   error: null,
@@ -126,6 +135,18 @@ function runsContentEqual(a: ScheduledRunInfo[], b: ScheduledRunInfo[]): boolean
   return a === b || (a.length === b.length && JSON.stringify(a) === JSON.stringify(b))
 }
 
+function omitKey(errors: Record<string, string>, id: string): Record<string, string> {
+  if (errors[id] === undefined) return errors
+  const next = { ...errors }
+  delete next[id]
+  return next
+}
+
+function loadError(err: unknown, fallback: string): string {
+  const message = err instanceof Error ? err.message : err
+  return typeof message === 'string' && message.trim() ? message : fallback
+}
+
 // --- Store ---
 
 export const useScheduledStore = create<ScheduledStore>((set) => ({
@@ -134,11 +155,15 @@ export const useScheduledStore = create<ScheduledStore>((set) => ({
   applyTasks: (projectId, tasks) =>
     set((state) => {
       // A different project's list must not inherit the previous project's
-      // index or run ledgers (task ids collide across projects).
+      // index, run ledgers or their fetch state (task ids collide across
+      // projects).
       const crossProject = state.projectId !== null && state.projectId !== projectId
       const previousTasks = crossProject ? EMPTY_TASKS : state.tasks
       const previousById = crossProject ? EMPTY_TASK_BY_ID : state.taskById
       const previousRuns = crossProject ? EMPTY_RUNS_BY_TASK_ID : state.runsByTaskId
+      const previousRunsState = crossProject
+        ? { loading: EMPTY_RUNS_LOADING, errors: EMPTY_RUNS_ERROR }
+        : { loading: state.runsLoadingByTaskId, errors: state.runsErrorByTaskId }
 
       // Incremental merge: reuse the previous task object when the content
       // is unchanged, so memoized consumers stay referentially stable across
@@ -155,33 +180,44 @@ export const useScheduledStore = create<ScheduledStore>((set) => ({
       // (the backend deleted it — the refetch is the first the store hears
       // of it).
       const activeScheduledTaskId =
-        state.activeScheduledTaskId !== null && taskById[state.activeScheduledTaskId] === undefined
+        crossProject || (state.activeScheduledTaskId !== null && taskById[state.activeScheduledTaskId] === undefined)
           ? null
           : state.activeScheduledTaskId
 
-      // Run ledgers of tasks that vanished from the list are dropped with
-      // them; when the list is unchanged nothing is dropped.
+      // Run ledgers (and their per-task fetch state) of tasks that vanished
+      // from the list are dropped with them; when the list is unchanged
+      // nothing is dropped.
       const keptRuns: Record<string, ScheduledRunInfo[]> = {}
+      const keptRunsLoading: Record<string, boolean> = {}
+      const keptRunsErrors: Record<string, string> = {}
       for (const [taskId, runs] of Object.entries(previousRuns)) {
         if (taskById[taskId] !== undefined) keptRuns[taskId] = runs
       }
+      for (const [taskId, loading] of Object.entries(previousRunsState.loading)) {
+        if (taskById[taskId] !== undefined) keptRunsLoading[taskId] = loading
+      }
+      for (const [taskId, err] of Object.entries(previousRunsState.errors)) {
+        if (taskById[taskId] !== undefined) keptRunsErrors[taskId] = err
+      }
 
-      // A genuinely unchanged delivery (same project, same task objects in
-      // the same order, selection intact) is a no-op: no re-render for a
-      // duplicate event/RPC delivery.
+      // An identical response still settles a refresh without replacing the list.
       const unchanged =
         !crossProject &&
         state.projectId === projectId &&
         activeScheduledTaskId === state.activeScheduledTaskId &&
         previousTasks.length === merged.length &&
         merged.every((task, i) => task === previousTasks[i])
-      if (unchanged) return state
+      if (unchanged) {
+        return state.isLoading || state.error !== null ? { isLoading: false, error: null } : state
+      }
 
       return {
         projectId,
         tasks: merged,
         taskById,
         runsByTaskId: keptRuns,
+        runsLoadingByTaskId: keptRunsLoading,
+        runsErrorByTaskId: keptRunsErrors,
         activeScheduledTaskId,
         isLoading: false,
         error: null,
@@ -190,17 +226,25 @@ export const useScheduledStore = create<ScheduledStore>((set) => ({
 
   applyRuns: (taskId, runs) =>
     set((state) => {
+      // A ledger write for a task the loaded project does not own (a late
+      // continuation after a delete, or a task that left the list) can
+      // never land — the map would hold entries no current view reads.
+      if (state.taskById[taskId] === undefined) return state
       const previous = state.runsByTaskId[taskId]
       // A duplicate delivery of the same ledger keeps the previous array
       // reference (stable selectors, no needless re-render).
       if (previous !== undefined && runsContentEqual(previous, runs)) {
-        return state.runsLoadingByTaskId[taskId] === true
-          ? { runsLoadingByTaskId: { ...state.runsLoadingByTaskId, [taskId]: false } }
+        return state.runsLoadingByTaskId[taskId] === true || state.runsErrorByTaskId[taskId] !== undefined
+          ? {
+              runsLoadingByTaskId: { ...state.runsLoadingByTaskId, [taskId]: false },
+              runsErrorByTaskId: omitKey(state.runsErrorByTaskId, taskId),
+            }
           : state
       }
       return {
         runsByTaskId: { ...state.runsByTaskId, [taskId]: runs },
         runsLoadingByTaskId: { ...state.runsLoadingByTaskId, [taskId]: false },
+        runsErrorByTaskId: omitKey(state.runsErrorByTaskId, taskId),
       }
     }),
 
@@ -226,14 +270,22 @@ export const useScheduledStore = create<ScheduledStore>((set) => ({
 
   setRunsLoading: (taskId, loading) =>
     set((s) => {
-      if (s.runsLoadingByTaskId[taskId] === loading) return s
+      if (s.taskById[taskId] === undefined || s.runsLoadingByTaskId[taskId] === loading) return s
       return { runsLoadingByTaskId: { ...s.runsLoadingByTaskId, [taskId]: loading } }
     }),
 
+  setRunsError: (taskId, error) =>
+    set((s) => {
+      if (s.taskById[taskId] === undefined) return s
+      return {
+        runsLoadingByTaskId: { ...s.runsLoadingByTaskId, [taskId]: false },
+        runsErrorByTaskId: error === null
+          ? omitKey(s.runsErrorByTaskId, taskId)
+          : { ...s.runsErrorByTaskId, [taskId]: error },
+      }
+    }),
+
   reset: () => {
-    // Invalidate every in-flight fetch (bumping the tickets makes them
-    // stale) BEFORE clearing, so a slow fetch for the departed project
-    // cannot resolve later and repopulate the store that was just cleared.
     invalidatePendingFetches()
     set(initialState)
   },
@@ -314,6 +366,10 @@ export function useScheduledTaskRunsLoading(taskId: string): boolean {
   return useScheduledStore((s) => s.runsLoadingByTaskId[taskId] === true)
 }
 
+export function useScheduledTaskRunsError(taskId: string): string | null {
+  return useScheduledStore((s) => s.runsErrorByTaskId[taskId] ?? null)
+}
+
 // --- Backend sync (module-level; the store reducer stays pure) ---
 
 /** Ticket of the last-STARTED task-list fetch. A fetch applies its payload
@@ -323,11 +379,12 @@ export function useScheduledTaskRunsLoading(taskId: string): boolean {
  *  initiation order). */
 let latestTasksFetch = 0
 
-/** Invalidate every in-flight task-list fetch. Bumping the ticket makes any
- *  fetch started before this call stale, so `reset()` can drop a fetch that
- *  would otherwise repopulate the cleared store. */
+// Symbols cannot be reused when the same task id is fetched after a reset.
+const runsFetchTickets = new Map<string, symbol>()
+
 export function invalidatePendingFetches(): void {
   latestTasksFetch += 1
+  runsFetchTickets.clear()
 }
 
 /**
@@ -335,7 +392,7 @@ export function invalidatePendingFetches(): void {
  * when the fetched payload was actually APPLIED, `false` when it failed or
  * was superseded by a newer fetch / a `reset()` — so a caller can tell an
  * applied refresh from a dropped one. On failure the previous list is kept
- * and the error is recorded (the panel renders it).
+ * and the session lists offer a retry.
  */
 export async function fetchScheduledTasks(projectId: string): Promise<boolean> {
   const ticket = ++latestTasksFetch
@@ -352,39 +409,33 @@ export async function fetchScheduledTasks(projectId: string): Promise<boolean> {
     if (ticket !== latestTasksFetch) return false
     useScheduledStore
       .getState()
-      .setError(err instanceof Error ? err.message : 'Failed to load scheduled tasks')
+      .setError(loadError(err, 'Failed to load scheduled tasks'))
     return false
   }
 }
 
-/** Per-task tickets of the last-STARTED run-ledger fetch (the same
- *  supersede guard as the task list, scoped per task: refetching one task's
- *  runs must not drop another task's in-flight fetch). */
-const runsFetchTickets = new Map<string, number>()
-
-/**
- * Fetch and apply one task's run ledger. Never throws. Returns `true` when
- * the fetched ledger was actually APPLIED, `false` when it failed or was
- * superseded by a newer fetch for the same task. On failure the previously
- * loaded ledger (if any) is kept and the error is surfaced through the
- * task-list error line.
- */
+/** Returns false on failure or invalidation. The panel retains cached rows on failure. */
 export async function fetchScheduledTaskRuns(taskId: string): Promise<boolean> {
-  const ticket = (runsFetchTickets.get(taskId) ?? 0) + 1
+  const store = useScheduledStore.getState()
+  if (store.taskById[taskId] === undefined) return false
+  const ticket = Symbol()
   runsFetchTickets.set(taskId, ticket)
-  useScheduledStore.getState().setRunsLoading(taskId, true)
+  store.setRunsLoading(taskId, true)
+
+  // Pruning a task removes its loading entry, even if its id later reappears.
+  const current = () => runsFetchTickets.get(taskId) === ticket &&
+    useScheduledStore.getState().runsLoadingByTaskId[taskId] === true
   try {
     const runs = await listScheduledTaskRuns(taskId)
-    if (runsFetchTickets.get(taskId) !== ticket) return false
-    useScheduledStore.getState().applyRuns(taskId, runs)
+    if (!current()) return false
+    store.applyRuns(taskId, runs)
     return true
   } catch (err) {
-    if (runsFetchTickets.get(taskId) !== ticket) return false
-    useScheduledStore.getState().setRunsLoading(taskId, false)
-    useScheduledStore
-      .getState()
-      .setError(err instanceof Error ? err.message : 'Failed to load scheduled task runs')
+    if (!current()) return false
+    store.setRunsError(taskId, loadError(err, 'Failed to load scheduled task runs'))
     return false
+  } finally {
+    if (runsFetchTickets.get(taskId) === ticket) runsFetchTickets.delete(taskId)
   }
 }
 

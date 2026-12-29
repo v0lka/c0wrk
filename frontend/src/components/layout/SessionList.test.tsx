@@ -56,6 +56,7 @@ vi.mock('@/stores/sessionStore', () => {
 // --- Mock the scheduled-task API (the SCHEDULED section's row actions) ---
 const { scheduledApiMocks } = vi.hoisted(() => ({
   scheduledApiMocks: {
+    getScheduledTasks: vi.fn(),
     pinScheduledTask: vi.fn(),
     renameScheduledTask: vi.fn(),
     deleteScheduledTask: vi.fn(),
@@ -416,6 +417,25 @@ describe('SessionList export/import (experimental gate, ADR-143)', () => {
 })
 
 describe('SessionList — SCHEDULED section (CHAT)', () => {
+  it('offers retry even without tasks and shows loading until the No Project list arrives', async () => {
+    useProjectStore.setState({ projects: [NO_PROJECT], activeProjectId: NO_PROJECT.id })
+    useScheduledStore.getState().setError('list offline')
+    let resolve!: (tasks: ScheduledTaskInfo[]) => void
+    scheduledApiMocks.getScheduledTasks.mockReturnValueOnce(new Promise<ScheduledTaskInfo[]>((done) => { resolve = done }))
+    const { container } = render(<SessionList />)
+    const error = container.querySelector('[data-testid="scheduled-tasks-error"]')!
+    expect(error.textContent).toContain('list offline')
+    act(() => error.querySelector('button')!.click())
+    const pending = container.textContent
+    await act(async () => resolve([makeTask({ name: 'Recovered task' })]))
+    expect(scheduledApiMocks.getScheduledTasks).toHaveBeenCalledWith(NO_PROJECT.id)
+    expect(pending).toContain('Loading scheduled tasks')
+    expect(pending).not.toContain('list offline')
+    expect(container.textContent).toContain('Recovered task')
+    expect(container.textContent).not.toContain('Loading scheduled tasks')
+    expect(container.querySelector('[data-testid="scheduled-tasks-error"]')).toBeNull()
+  })
+
   function sectionButton(container: HTMLElement, label: string): HTMLButtonElement {
     const button = Array.from(container.querySelectorAll('button')).find((b) =>
       (b.textContent ?? '').startsWith(label),

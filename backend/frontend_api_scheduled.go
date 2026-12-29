@@ -150,12 +150,7 @@ type ScheduledTaskSaveResult struct {
 	FailedAttachments []session.AttachmentFailure `json:"failed_attachments,omitempty"`
 }
 
-// CreateScheduledTask persists a new scheduled task: fail-closed validation
-// (project, message, recurrence, future first firing), the attachment
-// freeze (origin-session snapshot + new-path conversion, images copied into
-// the task-owned scheduled dir), then the row save and the scheduled:changed
-// announcement. The task's project is chosen at creation and immutable
-// afterwards (the SaveScheduledTask contract).
+// CreateScheduledTask freezes the send and persists it before copying images.
 func (f *FrontendAPI) CreateScheduledTask(in ScheduledTaskInput) (ScheduledTaskSaveResult, error) {
 	f.seedAcquire()
 	if f.store == nil {
@@ -166,7 +161,7 @@ func (f *FrontendAPI) CreateScheduledTask(in ScheduledTaskInput) (ScheduledTaskS
 	if err != nil {
 		return ScheduledTaskSaveResult{}, err
 	}
-	message, err := scheduledTaskMessage(in.MessageText)
+	message, err := f.scheduledTaskMessage(&in)
 	if err != nil {
 		return ScheduledTaskSaveResult{}, err
 	}
@@ -176,7 +171,7 @@ func (f *FrontendAPI) CreateScheduledTask(in ScheduledTaskInput) (ScheduledTaskS
 	}
 
 	taskID := uuid.NewString()
-	frozen, failures, err := f.freezeScheduledTaskAttachments(&in, session.FrozenAttachments{}, projectID, taskID)
+	frozen, failures, err := f.freezeScheduledTaskAttachments(&in, session.FrozenAttachments{})
 	if err != nil {
 		return ScheduledTaskSaveResult{}, err
 	}
@@ -197,10 +192,8 @@ func (f *FrontendAPI) CreateScheduledTask(in ScheduledTaskInput) (ScheduledTaskS
 		CreatedAt:     time.Now(),
 	}
 
-	ctx, cancel := f.storeOpCtx()
-	defer cancel()
-	if err := f.store.SaveScheduledTask(ctx, task); err != nil {
-		return ScheduledTaskSaveResult{}, fmt.Errorf("failed to save scheduled task: %w", err)
+	if err := f.saveScheduledTaskWithImages(task, frozen.Images, f.store.SaveScheduledTask); err != nil {
+		return ScheduledTaskSaveResult{}, err
 	}
 	f.emitScheduledChanged()
 
@@ -208,13 +201,8 @@ func (f *FrontendAPI) CreateScheduledTask(in ScheduledTaskInput) (ScheduledTaskS
 	return ScheduledTaskSaveResult{Task: dto, FailedAttachments: failures}, nil
 }
 
-// UpdateScheduledTask rewrites a task's schedule, message and frozen send
-// (a full-row upsert — the SaveScheduledTask contract). Validation matches
-// creation; the project is immutable; the engine-owned bookkeeping
-// (created_at, last_run_at, pinned) survives the rewrite. A parked task
-// (next_run_at cleared by the engine) revives through the input's fresh
-// first firing. Existing frozen attachments survive via KeepAttachmentIDs;
-// the rest drop (their scheduled-dir copies are swept with them).
+// UpdateScheduledTask replaces the frozen send and schedule without resurrecting
+// a one-shot deleted during conversion (specs/domains/scheduled-tasks.md).
 func (f *FrontendAPI) UpdateScheduledTask(taskID string, in ScheduledTaskInput) (ScheduledTaskSaveResult, error) {
 	f.seedAcquire()
 	if f.store == nil {
@@ -243,7 +231,7 @@ func (f *FrontendAPI) UpdateScheduledTask(taskID string, in ScheduledTaskInput) 
 		return ScheduledTaskSaveResult{}, errors.New("scheduled task project is immutable")
 	}
 
-	message, err := scheduledTaskMessage(in.MessageText)
+	message, err := f.scheduledTaskMessage(&in)
 	if err != nil {
 		return ScheduledTaskSaveResult{}, err
 	}
@@ -253,7 +241,7 @@ func (f *FrontendAPI) UpdateScheduledTask(taskID string, in ScheduledTaskInput) 
 	}
 
 	retained := retainedScheduledAttachments(f, *existing, in.KeepAttachmentIDs)
-	frozen, failures, err := f.freezeScheduledTaskAttachments(&in, retained, existing.ProjectID, existing.ID)
+	frozen, failures, err := f.freezeScheduledTaskAttachments(&in, retained)
 	if err != nil {
 		return ScheduledTaskSaveResult{}, err
 	}
@@ -270,15 +258,47 @@ func (f *FrontendAPI) UpdateScheduledTask(taskID string, in ScheduledTaskInput) 
 	task.SingleSession = in.SingleSession
 	task.Params = params
 
-	ctx, cancel = f.storeOpCtx()
-	defer cancel()
-	if err := f.store.SaveScheduledTask(ctx, task); err != nil {
-		return ScheduledTaskSaveResult{}, fmt.Errorf("failed to save scheduled task: %w", err)
+	if err := f.saveScheduledTaskWithImages(task, frozen.Images, f.store.UpdateScheduledTaskRow); err != nil {
+		return ScheduledTaskSaveResult{}, err
 	}
 	f.emitScheduledChanged()
 
+	ctx, cancel = f.storeOpCtx()
+	defer cancel()
 	dto := f.scheduledTaskDTO(task, f.scheduledTaskRunSummary(ctx, taskID))
 	return ScheduledTaskSaveResult{Task: dto, FailedAttachments: failures}, nil
+}
+
+func (f *FrontendAPI) saveScheduledTaskWithImages(task session.ScheduledTask, images []session.ImageSeed, save func(context.Context, session.ScheduledTask) error) error {
+	f.scheduledImagesMu.Lock()
+	defer f.scheduledImagesMu.Unlock()
+
+	ctx, cancel := f.storeOpCtx()
+	err := save(ctx, task)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("failed to save scheduled task: %w", err)
+	}
+	if len(images) == 0 {
+		f.removeScheduledTaskDirLocked(task.ProjectID, task.ID)
+		return nil
+	}
+	// Freezing a nonempty image set requires a manager.
+	f.appCell().Manager().ReconcileFrozenImageDir(images, config.ProjectScheduledDir(f.agentDir, task.ProjectID, task.ID))
+	return nil
+}
+
+func (f *FrontendAPI) removeScheduledTaskDir(projectID, taskID string) {
+	f.scheduledImagesMu.Lock()
+	defer f.scheduledImagesMu.Unlock()
+	f.removeScheduledTaskDirLocked(projectID, taskID)
+}
+
+func (f *FrontendAPI) removeScheduledTaskDirLocked(projectID, taskID string) {
+	dir := config.ProjectScheduledDir(f.agentDir, projectID, taskID)
+	if rmErr := os.RemoveAll(dir); rmErr != nil && !os.IsNotExist(rmErr) {
+		f.log().Warn("failed to remove scheduled task attachments dir", "path", dir, "error", rmErr)
+	}
 }
 
 // DeleteScheduledTask removes the task and runs, then sweeps frozen attachments best-effort.
@@ -308,12 +328,7 @@ func (f *FrontendAPI) DeleteScheduledTask(taskID string) error {
 		return fmt.Errorf("delete scheduled task: %w", err)
 	}
 
-	if task.ProjectID != "" {
-		dir := config.ProjectScheduledDir(f.agentDir, task.ProjectID, task.ID)
-		if rmErr := os.RemoveAll(dir); rmErr != nil && !os.IsNotExist(rmErr) {
-			f.log().Warn("failed to remove scheduled task attachments dir", "path", dir, "error", rmErr)
-		}
-	}
+	f.removeScheduledTaskDir(task.ProjectID, task.ID)
 	f.emitScheduledChanged()
 	return nil
 }
@@ -380,8 +395,11 @@ func (f *FrontendAPI) ListScheduledTaskRuns(taskID string) ([]ScheduledTaskRunDT
 	return out, nil
 }
 
-// RenameScheduledTask renames a task. Sessions already spawned keep their
-// names; only firings after the rename spawn newly named sessions.
+// RenameScheduledTask renames a task through the store's targeted
+// single-column write — it can neither resurrect an engine-deleted row nor
+// touch the firing bookkeeping (the SetScheduledTaskPinned shape). Sessions
+// already spawned keep their names; only firings after the rename spawn
+// newly named sessions.
 func (f *FrontendAPI) RenameScheduledTask(taskID, name string) error {
 	f.seedAcquire()
 	if f.store == nil {
@@ -398,16 +416,7 @@ func (f *FrontendAPI) RenameScheduledTask(taskID, name string) error {
 
 	ctx, cancel := f.storeOpCtx()
 	defer cancel()
-	task, err := f.store.LoadScheduledTask(ctx, taskID)
-	if err != nil {
-		return fmt.Errorf("load scheduled task: %w", err)
-	}
-	if task == nil {
-		return fmt.Errorf("scheduled task %q not found", taskID)
-	}
-
-	task.Name = name
-	if err := f.store.SaveScheduledTask(ctx, *task); err != nil {
+	if err := f.store.RenameScheduledTask(ctx, taskID, name); err != nil {
 		return fmt.Errorf("failed to rename scheduled task: %w", err)
 	}
 	f.emitScheduledChanged()
@@ -505,13 +514,23 @@ func (f *FrontendAPI) requireScheduledTaskProject(projectID string) (string, err
 	return projectID, nil
 }
 
-// scheduledTaskMessage trims and validates the frozen message.
-func scheduledTaskMessage(text string) (string, error) {
-	message := strings.TrimSpace(text)
-	if message == "" {
-		return "", errors.New("scheduled task message is empty")
+// Normalize the exact mention lists that buildScheduledTaskParams will freeze.
+func (f *FrontendAPI) scheduledTaskMessage(in *ScheduledTaskInput) (string, error) {
+	message := strings.TrimSpace(in.MessageText)
+	in.ActiveSkills = trimScheduledMentions(in.ActiveSkills)
+	in.ActiveAgents = trimScheduledMentions(in.ActiveAgents)
+	in.ActiveMCPServers = trimScheduledMentions(in.ActiveMCPServers)
+	return message, f.validateScheduledMessage(message, in.ActiveSkills, in.ActiveAgents, in.ActiveMCPServers)
+}
+
+func (f *FrontendAPI) validateScheduledMessage(text string, skills, agents, servers []string) error {
+	if strings.TrimSpace(text) == "" {
+		return errors.New("scheduled task message is empty")
 	}
-	return message, nil
+	if _, _, _, isGoal := f.resolveGoalPrefix(text, skills, agents, servers); isGoal {
+		return errors.New("scheduled tasks cannot start goal mode — remove the /goal command")
+	}
+	return nil
 }
 
 // scheduledTaskName resolves the task's name: the trimmed input, or — when
@@ -561,12 +580,7 @@ func parseScheduledTaskSchedule(in *ScheduledTaskInput, now time.Time) (json.Raw
 	return blob, nextRun, nil
 }
 
-// freezeScheduledTaskAttachments runs the save-time attachment freeze
-// through the session manager: the retained set plus the input's origin
-// session and new paths, images written into the task-owned scheduled dir
-// (config.ProjectScheduledDir). A task with nothing to freeze skips the
-// manager entirely; a freeze with sources but no manager fails closed.
-func (f *FrontendAPI) freezeScheduledTaskAttachments(in *ScheduledTaskInput, retained session.FrozenAttachments, projectID, taskID string) (session.FrozenAttachments, []session.AttachmentFailure, error) {
+func (f *FrontendAPI) freezeScheduledTaskAttachments(in *ScheduledTaskInput, retained session.FrozenAttachments) (session.FrozenAttachments, []session.AttachmentFailure, error) {
 	if in.OriginSessionID == "" && len(in.NewAttachmentPaths) == 0 &&
 		len(retained.Docs) == 0 && len(retained.Images) == 0 {
 		return session.FrozenAttachments{}, nil, nil
@@ -575,11 +589,7 @@ func (f *FrontendAPI) freezeScheduledTaskAttachments(in *ScheduledTaskInput, ret
 	if app == nil || app.Manager() == nil {
 		return session.FrozenAttachments{}, nil, errors.New("session manager not initialized")
 	}
-	destDir := config.ProjectScheduledDir(f.agentDir, projectID, taskID)
-	frozen, failures, err := app.Manager().FreezeScheduledTaskAttachments(f.ctx(), retained, in.OriginSessionID, in.NewAttachmentPaths, destDir)
-	if err != nil {
-		return session.FrozenAttachments{}, nil, fmt.Errorf("freeze scheduled task attachments: %w", err)
-	}
+	frozen, failures := app.Manager().FreezeScheduledTaskAttachments(f.ctx(), retained, in.OriginSessionID, in.NewAttachmentPaths)
 	return frozen, failures, nil
 }
 
@@ -619,9 +629,9 @@ func retainedScheduledAttachments(f *FrontendAPI, task session.ScheduledTask, ke
 // blob; a fully empty bundle (a bare message) stores no blob at all.
 func buildScheduledTaskParams(in *ScheduledTaskInput, frozen session.FrozenAttachments) (json.RawMessage, error) {
 	send := scheduledtasks.FrozenSend{
-		ActiveSkills:     trimScheduledMentions(in.ActiveSkills),
-		ActiveAgents:     trimScheduledMentions(in.ActiveAgents),
-		ActiveMCPServers: trimScheduledMentions(in.ActiveMCPServers),
+		ActiveSkills:     in.ActiveSkills,
+		ActiveAgents:     in.ActiveAgents,
+		ActiveMCPServers: in.ActiveMCPServers,
 		ModelOverride:    strings.TrimSpace(in.ModelOverride),
 		ReasoningEffort:  strings.TrimSpace(in.ReasoningEffort),
 		Attachments:      frozen.Docs,

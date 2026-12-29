@@ -221,6 +221,7 @@ describe('scheduledStore reducer', () => {
   })
 
   it('applyRuns sets the ledger and clears the per-task loading flag', () => {
+    useScheduledStore.getState().applyTasks('p1', [taskOf('t1')])
     useScheduledStore.getState().setRunsLoading('t1', true)
 
     useScheduledStore.getState().applyRuns('t1', [runOf('r1'), runOf('r2')])
@@ -231,6 +232,7 @@ describe('scheduledStore reducer', () => {
   })
 
   it('applyRuns keeps the previous array reference for a duplicate delivery', () => {
+    useScheduledStore.getState().applyTasks('p1', [taskOf('t1')])
     useScheduledStore.getState().applyRuns('t1', [runOf('r1')])
     const before = useScheduledStore.getState().runsByTaskId['t1']
 
@@ -333,6 +335,7 @@ describe('scheduledStore hooks', () => {
 
     // And a loaded ledger is returned by direct reference.
     act(() => {
+      useScheduledStore.getState().applyTasks('p1', [taskOf('loaded')])
       useScheduledStore.getState().applyRuns('loaded', [runOf('r1', { task_id: 'loaded' })])
     })
     act(() => {
@@ -508,6 +511,7 @@ describe('scheduledStore backend sync', () => {
   })
 
   it('fetchScheduledTaskRuns applies the ledger and reports applied', async () => {
+    useScheduledStore.getState().applyTasks('p1', [taskOf('t1')])
     mocks.listScheduledTaskRunsMock.mockResolvedValue([runOf('r1')])
 
     const applied = await fetchScheduledTaskRuns('t1')
@@ -519,6 +523,7 @@ describe('scheduledStore backend sync', () => {
   })
 
   it('a superseded run fetch for one task does not drop another task\'s in-flight fetch', async () => {
+    useScheduledStore.getState().applyTasks('p1', [taskOf('t1'), taskOf('t2')])
     const stalled = deferred<ScheduledRunInfo[]>()
     mocks.listScheduledTaskRunsMock.mockImplementationOnce(() => stalled.promise)
     mocks.listScheduledTaskRunsMock.mockResolvedValueOnce([runOf('r-fast')])
@@ -541,14 +546,87 @@ describe('scheduledStore backend sync', () => {
     expect(useScheduledStore.getState().runsByTaskId['t2']?.map((r) => r.id)).toEqual(['r-t2'])
   })
 
-  it('a failed run fetch settles the loading flag and surfaces the error', async () => {
-    mocks.listScheduledTaskRunsMock.mockRejectedValue(new Error('no such task'))
+  it('drops both late runs and failures after reset, even with a new fetch for the same id', async () => {
+    const store = useScheduledStore.getState()
+    store.applyTasks('p1', [taskOf('t1'), taskOf('t2')])
+    const stale = deferred<ScheduledRunInfo[]>()
+    const failed = deferred<ScheduledRunInfo[]>()
+    const fresh = deferred<ScheduledRunInfo[]>()
+    mocks.listScheduledTaskRunsMock.mockReturnValueOnce(stale.promise)
+      .mockReturnValueOnce(failed.promise).mockReturnValueOnce(fresh.promise)
+    const oldReads = [fetchScheduledTaskRuns('t1'), fetchScheduledTaskRuns('t2')]
+    store.reset()
+    store.applyTasks('p2', [taskOf('t1'), taskOf('t2')])
+    const retry = fetchScheduledTaskRuns('t1')
+    const before = useScheduledStore.getState()
+    stale.resolve([runOf('stale')])
+    failed.reject(new Error('stale failure'))
+    const outcomes = await Promise.all(oldReads)
+    const after = useScheduledStore.getState()
+    fresh.resolve([runOf('fresh')])
+    expect(await retry).toBe(true)
+    expect(outcomes).toEqual([false, false])
+    expect(after).toBe(before)
+    expect(after.runsLoadingByTaskId).toEqual({ t1: true })
+    expect(useScheduledStore.getState().runsByTaskId.t1).toEqual([runOf('fresh')])
+  })
 
-    const applied = await fetchScheduledTaskRuns('missing')
+  it('prunes ledger state on deletion and rejects unowned writes and delayed errors', async () => {
+    const store = useScheduledStore.getState()
+    store.applyTasks('p1', [taskOf('t1')])
+    store.applyRuns('t1', [runOf('r1')])
+    store.setRunsError('t1', 'old')
+    const pending = deferred<ScheduledRunInfo[]>()
+    mocks.listScheduledTaskRunsMock.mockReturnValueOnce(pending.promise)
+    const read = fetchScheduledTaskRuns('t1')
+    store.applyTasks('p1', [])
+    const cleared = useScheduledStore.getState()
+    store.applyRuns('t1', [runOf('late')])
+    store.setRunsError('t1', 'late')
+    pending.reject(new Error('deleted'))
+    expect(await read).toBe(false)
+    expect(await fetchScheduledTaskRuns('t1')).toBe(false)
+    expect(useScheduledStore.getState()).toBe(cleared)
+    expect(cleared.runsByTaskId).toEqual({})
+    expect(cleared.runsLoadingByTaskId).toEqual({})
+    expect(cleared.runsErrorByTaskId).toEqual({})
+    expect(mocks.listScheduledTaskRunsMock).toHaveBeenCalledTimes(1)
+  })
 
-    expect(applied).toBe(false)
-    expect(useScheduledStore.getState().runsLoadingByTaskId['missing']).toBe(false)
-    expect(useScheduledStore.getState().error).toBe('no such task')
+  it('isolates failures and settles identical list and ledger retries without replacing cached data', async () => {
+    const store = useScheduledStore.getState()
+    store.applyTasks('p1', [taskOf('t1'), taskOf('t2')])
+    store.applyRuns('t1', [runOf('r1')])
+    const { tasks, runsByTaskId } = useScheduledStore.getState()
+    const pending = deferred<ScheduledTaskInfo[]>()
+    mocks.getScheduledTasksMock.mockReturnValueOnce(pending.promise)
+    const list = fetchScheduledTasks('p1')
+    mocks.listScheduledTaskRunsMock.mockRejectedValueOnce(new Error('ledger unavailable'))
+    const loaded = await fetchScheduledTaskRuns('t1')
+    const during = useScheduledStore.getState()
+    pending.reject(new Error('list unavailable'))
+    expect(await list).toBe(false)
+    expect(loaded).toBe(false)
+    expect(during.isLoading).toBe(true)
+    expect(during.error).toBeNull()
+    expect(during.runsLoadingByTaskId.t1).toBe(false)
+    expect(during.runsErrorByTaskId).toEqual({ t1: 'ledger unavailable' })
+    expect(during.runsByTaskId).toBe(runsByTaskId)
+    store.setRunsError('t2', 'other')
+    mocks.listScheduledTaskRunsMock.mockResolvedValueOnce(runsByTaskId.t1!.map((run) => ({ ...run })))
+    expect(await fetchScheduledTaskRuns('t1')).toBe(true)
+    const recovered = useScheduledStore.getState()
+    expect(recovered.error).toBe('list unavailable')
+    expect(recovered.runsByTaskId.t1).toBe(runsByTaskId.t1)
+    expect(recovered.runsErrorByTaskId).toEqual({ t2: 'other' })
+    expect(recovered.runsLoadingByTaskId.t1).toBe(false)
+    mocks.getScheduledTasksMock.mockResolvedValueOnce(tasks.map((task) => ({ ...task })))
+    expect(await fetchScheduledTasks('p1')).toBe(true)
+    const done = useScheduledStore.getState()
+    expect(done.tasks).toBe(tasks)
+    expect(done.isLoading).toBe(false)
+    expect(done.error).toBeNull()
+    expect(done.runsErrorByTaskId).toEqual({ t2: 'other' })
   })
 })
 

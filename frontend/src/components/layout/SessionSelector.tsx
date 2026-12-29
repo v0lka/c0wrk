@@ -24,6 +24,7 @@ import { useCollapsibleSections } from "@/hooks/useCollapsibleSections";
 import { useProjectSwitchState } from "@/hooks/useProjectSwitchState";
 import { SessionItem, type SessionItemSummary } from "./SessionListItem";
 import { ScheduledTaskRow } from "./ScheduledTaskRow";
+import { ScheduledTasksStatus } from "./ScheduledTasksStatus";
 import type { ScheduledTaskInfo } from "@/types/models";
 import { SessionActionConfirmDialog } from "./SessionActionConfirmDialog";
 import { SessionDeleteBlockedDialog } from "./SessionDeleteBlockedDialog";
@@ -325,6 +326,7 @@ export function SessionSelector() {
               visibleActive.map((s) => renderSessionItem(s))
             )}
 
+            <ScheduledTasksStatus dropdown />
             {scheduledCount > 0 && (
               <>
                 <DropdownMenuSeparator />

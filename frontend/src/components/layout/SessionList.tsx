@@ -14,6 +14,7 @@ import { useSessionActions } from "@/hooks/useSessionActions";
 import { useScheduledTaskActions } from "@/hooks/useScheduledTaskActions";
 import { SessionItem, type SessionItemSummary } from "./SessionListItem";
 import { ScheduledTaskRow } from "./ScheduledTaskRow";
+import { ScheduledTasksStatus } from "./ScheduledTasksStatus";
 import type { ScheduledTaskInfo } from "@/types/models";
 import { SessionActionConfirmDialog } from "./SessionActionConfirmDialog";
 import { SessionDeleteBlockedDialog } from "./SessionDeleteBlockedDialog";
@@ -259,6 +260,7 @@ export function SessionList() {
           </p>
         )}
 
+        <ScheduledTasksStatus />
         {visibleScheduled.length > 0 && (
           <div className="mt-1">
             <button

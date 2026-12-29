@@ -355,14 +355,33 @@ func (m *Manager) SeedSessionPendingAttachments(sessionID string, docs []conduct
 		if err := safeio.MkdirAllRealWithin(m.agentDir, imagesDir, 0o755); err != nil {
 			return fmt.Errorf("seed attachments: create images dir: %w", err)
 		}
+		sess.mu.Lock()
+		held := pendingAttachmentIDs(sess)
+		sess.mu.Unlock()
+		for _, doc := range docs {
+			held[doc.ID] = true
+		}
+		// Only exclusive creates belong to this batch, including partial writes.
+		defer func() {
+			for _, img := range imageAtts {
+				if err := os.Remove(img.FilePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+					m.log().Warn("failed to remove unstageable seeded image file", "path", img.FilePath, "error", err)
+				}
+			}
+		}()
 		for _, img := range images {
+			if held[img.ID] {
+				continue
+			}
+			held[img.ID] = true
 			imgPath := filepath.Join(imagesDir, img.ID+imageFileExtension(img.MediaType))
 			imgBytes, decErr := base64.StdEncoding.DecodeString(img.Base64Data)
 			if decErr != nil {
 				return fmt.Errorf("seed attachments: decode image %s: %w", img.OriginalName, decErr)
 			}
-			if writeErr := safeio.WriteFile(imgPath, imgBytes, 0o644); writeErr != nil {
-				return fmt.Errorf("seed attachments: write image: %w", writeErr)
+			file, openErr := safeio.OpenFileNoFollow(imgPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+			if openErr != nil {
+				return fmt.Errorf("seed attachments: create image: %w", openErr)
 			}
 			imageAtts = append(imageAtts, ImageAttachment{
 				ID:           img.ID,
@@ -373,21 +392,18 @@ func (m *Manager) SeedSessionPendingAttachments(sessionID string, docs []conduct
 				FilePath:     imgPath,
 				SizeBytes:    img.SizeBytes,
 			})
+			_, writeErr := file.Write(imgBytes)
+			if err := errors.Join(writeErr, file.Close()); err != nil {
+				return fmt.Errorf("seed attachments: write image: %w", err)
+			}
 		}
 	}
 
 	infos, _, err := m.appendPendingAttachments(sessionID, sess, docs, imageAtts)
 	if err != nil {
-		// The image files were written but nothing references them (the
-		// append lost the race or failed) — remove them or they orphan
-		// until session deletion, mirroring attachImage's cleanup.
-		for _, img := range imageAtts {
-			if rmErr := os.Remove(img.FilePath); rmErr != nil && !os.IsNotExist(rmErr) {
-				m.log().Debug("failed to remove unstageable seeded image file", "path", img.FilePath, "error", rmErr)
-			}
-		}
 		return fmt.Errorf("seed attachments: %w", err)
 	}
+	imageAtts = nil // The session now owns the files; disarm rollback before notifying listeners.
 
 	m.emitAttachmentsChanged(sessionID, infos, nil)
 	return nil
@@ -416,26 +432,9 @@ func imageAttachmentToSeed(img ImageAttachment) ImageSeed {
 	}
 }
 
-// FreezeScheduledTaskAttachments freezes a scheduled task's attachment set
-// at task-save time. The merged frozen set is: retained (the update's
-// existing frozen attachments to keep, verbatim), the origin session's
-// pending snapshot (a read-only export — the pending lists are memory-only,
-// so a non-resident session contributes nothing), and newPaths converted
-// through the same pipelines as AttachFiles (documents via markitdown, with
-// vision resolved per document against the origin session's active model;
-// images via processImage). Entries are deduped by ID, retained first.
-//
-// Every merged image's processed bytes are (re-)written into destDir — the
-// task-owned durable copy (config.ProjectScheduledDir), independent of any
-// session's lifetime — and the directory is reconciled to exactly that set:
-// files naming no merged image (dropped or orphaned) are removed. The
-// dispatch itself re-stages from the params blob's self-contained seeds, so
-// dir writes are best-effort (warned, never fatal).
-//
-// Per-file conversion failures ride the returned failures — partial success
-// by design (the AttachFiles contract: a failed pick never blocks the
-// others). The error path is reserved for a destDir that cannot be created.
-func (m *Manager) FreezeScheduledTaskAttachments(ctx context.Context, retained FrozenAttachments, originSessionID string, newPaths []string, destDir string) (FrozenAttachments, []AttachmentFailure, error) {
+// FreezeScheduledTaskAttachments merges retained, pending and newly converted
+// attachments in memory, in that priority order. See specs/domains/scheduled-tasks.md.
+func (m *Manager) FreezeScheduledTaskAttachments(ctx context.Context, retained FrozenAttachments, originSessionID string, newPaths []string) (FrozenAttachments, []AttachmentFailure) {
 	var origin *Session
 	if originSessionID != "" {
 		// Memory-only lookup: pending attachments are in-memory state; a
@@ -491,17 +490,10 @@ func (m *Manager) FreezeScheduledTaskAttachments(ctx context.Context, retained F
 		}
 	}
 
-	// New paths convert through the AttachFiles pipelines — images land in
-	// destDir (the task-owned copy) instead of a session's images dir.
-	if len(newPaths) > 0 {
-		if err := safeio.MkdirAllRealWithin(m.agentDir, destDir, 0o755); err != nil {
-			return FrozenAttachments{}, nil, fmt.Errorf("create scheduled attachments dir: %w", err)
-		}
-	}
 	for _, path := range newPaths {
 		ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(path), "."))
 		if isImageFormat(ext) {
-			imgAtt, err := m.prepareImageAttachment(path, destDir, "")
+			data, mediaType, thumb, size, err := processImage(path)
 			if err != nil {
 				failures = append(failures, AttachmentFailure{
 					Path:  filepath.Base(path),
@@ -509,10 +501,10 @@ func (m *Manager) FreezeScheduledTaskAttachments(ctx context.Context, retained F
 				})
 				continue
 			}
-			if !held[imgAtt.ID] {
-				frozen.Images = append(frozen.Images, imageAttachmentToSeed(imgAtt))
-				held[imgAtt.ID] = true
-			}
+			frozen.Images = append(frozen.Images, ImageSeed{
+				ID: uuid.NewString(), OriginalName: filepath.Base(path), MediaType: mediaType,
+				Base64Data: data, ThumbnailB64: thumb, SizeBytes: size,
+			})
 			continue
 		}
 		doc, err := m.convertDocumentFile(ctx, path, m.resolveSessionVision(origin))
@@ -529,18 +521,12 @@ func (m *Manager) FreezeScheduledTaskAttachments(ctx context.Context, retained F
 		}
 	}
 
-	m.reconcileFrozenImageDir(frozen.Images, destDir)
-	return frozen, failures, nil
+	return frozen, failures
 }
 
-// reconcileFrozenImageDir mirrors the merged image set into destDir: every
-// merged image's processed bytes are (re-)written as {id}<ext> — idempotent,
-// a retained image rewrites the same bytes a previous save wrote — and any
-// entry naming no merged image (a dropped attachment, an orphaned write) is
-// removed, so the dir always holds exactly the frozen set. Writes and
-// removals are best-effort (warned): the dispatch re-stages from the params
-// blob's seeds, never from here.
-func (m *Manager) reconcileFrozenImageDir(images []ImageSeed, destDir string) {
+// ReconcileFrozenImageDir mirrors the committed seeds best-effort. Replay
+// uses the seeds themselves, not these copies (specs/domains/scheduled-tasks.md).
+func (m *Manager) ReconcileFrozenImageDir(images []ImageSeed, destDir string) {
 	expected := make(map[string]bool, len(images))
 	for _, img := range images {
 		expected[img.ID+imageFileExtension(img.MediaType)] = true
@@ -574,10 +560,6 @@ func (m *Manager) reconcileFrozenImageDir(images []ImageSeed, destDir string) {
 	}
 }
 
-// writeFrozenImageBytes persists one merged seed's processed bytes into
-// destDir — the durable copy of a retained or origin-sourced image (new-path
-// images were already written by prepareImageAttachment; the rewrite is
-// idempotent).
 func (m *Manager) writeFrozenImageBytes(seed ImageSeed, destDir string) {
 	imgBytes, err := base64.StdEncoding.DecodeString(seed.Base64Data)
 	if err != nil {
@@ -876,22 +858,8 @@ func (m *Manager) AttachFiles(ctx context.Context, sessionID string, paths []str
 	return result, nil
 }
 
-// prepareImageAttachment processes one image file — processImage (decode,
-// optional resize, JPEG re-encode, thumbnail) plus a write of the processed
-// bytes into imagesDir as {uuid}<ext> — and returns the UNSTAGED
-// ImageAttachment. The shared conversion core of attachImage and the
-// scheduled-task freeze: callers stage or freeze the result themselves.
-//
-// The images directory is a fixed, prompt-disclosed path under the session
-// dir (or the scheduled-task dir on the freeze path), and both writes stay
-// inside the agent tree: MkdirAllRealWithin (the agent dir is the boundary)
-// only creates real directories and REFUSES a pre-existing link resolving
-// outside ~/.c0wrk (review finding #48) — links inside the tree and a
-// symlinked agent dir stay operator intent; safeio.WriteFile opens the
-// final component O_NOFOLLOW (os.WriteFile would follow a symlink at
-// imgPath and truncate its target; on Windows the final symlink is still
-// resolved, tempered by symlink creation requiring elevated/dev-mode
-// rights).
+// prepareImageAttachment persists a processed session image before staging.
+// See specs/architecture/security-model.md for fixed-path state hardening.
 func (m *Manager) prepareImageAttachment(path, imagesDir, displayName string) (ImageAttachment, error) {
 	base64Data, mediaType, thumbURI, sizeBytes, err := processImage(path)
 	if err != nil {

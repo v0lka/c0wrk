@@ -3,6 +3,7 @@ package session
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -135,10 +136,11 @@ func TestScheduledTaskCRUDRoundTrip(t *testing.T) {
 	}
 	assertScheduledTaskEqual(t, *loaded, minimal)
 
-	// UpdateScheduledTaskSchedule advances the bookkeeping in one write.
+	// UpdateScheduledTaskSchedule advances the bookkeeping in one guarded
+	// write: the CAS parameter is the row's CURRENT next_run_at (later).
 	next := later.Add(24 * time.Hour)
 	ran := time.Date(2026, 3, 3, 9, 30, 5, 0, time.UTC)
-	if err := store.UpdateScheduledTaskSchedule(ctx, "stask-1", &next, &ran); err != nil {
+	if err := store.UpdateScheduledTaskSchedule(ctx, "stask-1", &later, &next, &ran); err != nil {
 		t.Fatalf("UpdateScheduledTaskSchedule: %v", err)
 	}
 	loaded, err = store.LoadScheduledTask(ctx, "stask-1")
@@ -151,8 +153,63 @@ func TestScheduledTaskCRUDRoundTrip(t *testing.T) {
 	if loaded.LastRunAt == nil || !loaded.LastRunAt.Equal(ran) {
 		t.Errorf("last_run_at after advance = %v, want %v", loaded.LastRunAt, ran)
 	}
-	if err := store.UpdateScheduledTaskSchedule(ctx, "stask-gone", &next, &ran); err == nil {
+	// A stale fired instant (the row was rescheduled under the firing)
+	// loses the CAS and reports the typed race error; the row is untouched.
+	stale := later.Add(-time.Minute)
+	if err := store.UpdateScheduledTaskSchedule(ctx, "stask-1", &stale, &next, &ran); err == nil {
+		t.Fatal("UpdateScheduledTaskSchedule(stale firedAt) = nil error, want the race refusal")
+	} else if !errors.Is(err, ErrScheduledTaskScheduleRace) {
+		t.Errorf("UpdateScheduledTaskSchedule(stale firedAt) = %v, want ErrScheduledTaskScheduleRace", err)
+	}
+	loaded, err = store.LoadScheduledTask(ctx, "stask-1")
+	if err != nil {
+		t.Fatalf("LoadScheduledTask (after refused CAS): %v", err)
+	}
+	if !loaded.NextRunAt.Equal(next) || !loaded.LastRunAt.Equal(ran) {
+		t.Errorf("row changed after a refused CAS: %+v", loaded)
+	}
+	// A missing task fails the same write.
+	if err := store.UpdateScheduledTaskSchedule(ctx, "stask-gone", &next, &next, &ran); err == nil {
 		t.Fatal("UpdateScheduledTaskSchedule(missing) = nil error, want not-found")
+	}
+
+	// RenameScheduledTask: targeted name write — bookkeeping untouched,
+	// a missing task fails not-found.
+	if err := store.RenameScheduledTask(ctx, "stask-1", "Renamed again"); err != nil {
+		t.Fatalf("RenameScheduledTask: %v", err)
+	}
+	loaded, err = store.LoadScheduledTask(ctx, "stask-1")
+	if err != nil {
+		t.Fatalf("LoadScheduledTask (rename): %v", err)
+	}
+	if loaded.Name != "Renamed again" || !loaded.NextRunAt.Equal(next) || !loaded.LastRunAt.Equal(ran) {
+		t.Errorf("rename changed more than the name: %+v", loaded)
+	}
+	if err := store.RenameScheduledTask(ctx, "stask-gone", "Ghost"); err == nil {
+		t.Fatal("RenameScheduledTask(missing) = nil error, want not-found")
+	}
+
+	// UpdateScheduledTaskRow: the update-only author write (the update
+	// RPC's path) — a row the engine deleted under an in-flight edit is NOT
+	// resurrected.
+	editedRow := *loaded
+	editedRow.Name = "Row-rewritten"
+	editedRow.MessageText = "rewritten message"
+	if err := store.UpdateScheduledTaskRow(ctx, editedRow); err != nil {
+		t.Fatalf("UpdateScheduledTaskRow: %v", err)
+	}
+	loaded, err = store.LoadScheduledTask(ctx, "stask-1")
+	if err != nil {
+		t.Fatalf("LoadScheduledTask (row update): %v", err)
+	}
+	if loaded.Name != "Row-rewritten" || loaded.MessageText != "rewritten message" || !loaded.NextRunAt.Equal(next) {
+		t.Errorf("row update = %+v, want the rewritten row with intact bookkeeping", loaded)
+	}
+	if err := store.UpdateScheduledTaskRow(ctx, ScheduledTask{ID: "stask-gone", ProjectID: testProjectID, Name: "Ghost", MessageText: "m", CreatedAt: time.Now().UTC()}); err == nil {
+		t.Fatal("UpdateScheduledTaskRow(missing) = nil error, want not-found (never an insert)")
+	}
+	if got, err := store.LoadScheduledTask(ctx, "stask-gone"); err != nil || got != nil {
+		t.Errorf("UpdateScheduledTaskRow resurrected a missing row: %v, %v", got, err)
 	}
 
 	// SetScheduledTaskPinned flips the list-ordering flag.
@@ -577,6 +634,90 @@ func TestSessionScheduledTaskMarker(t *testing.T) {
 	}
 	if len(none) != 0 {
 		t.Errorf("ListSessionsByScheduledTask(unknown) = %d sessions, want 0", len(none))
+	}
+}
+
+// TestScheduledTaskTimestampsAreZoneCanonical pins the MUST FIX
+// zone-mismatch regression: every scheduled-feature timestamp is stored in
+// ONE canonical zone-free form (UTC RFC3339), whatever zone the writer's
+// time.Time carries, and the due filter's TEXT comparison stays
+// chronological. Before the fix, the authoring path stored "+0000 UTC"
+// driver strings while the engine wrote "+0300 MSK" ones, and
+// `next_run_at <= ?` compared the zone suffixes instead of the instants —
+// a MSK user's 09:00 one-shot fired at 06:00 local.
+func TestScheduledTaskTimestampsAreZoneCanonical(t *testing.T) {
+	store, cleanup := setupTestStore(t)
+	defer cleanup()
+	ctx := t.Context()
+
+	msk := time.FixedZone("MSK", 3*3600)
+	// A 09:00 MSK one-shot: written by the authoring path, whose parsed
+	// RFC3339 instant carries the writer's zone here.
+	firingMSK := time.Date(2026, 12, 30, 9, 0, 0, 0, msk)
+	firingUTC := firingMSK.In(time.UTC) // 06:00Z — the same instant
+	task := ScheduledTask{
+		ID: "zone-1", ProjectID: testProjectID, Name: "Zone", MessageText: "m",
+		NextRunAt: &firingMSK, CreatedAt: time.Date(2026, 12, 29, 9, 0, 0, 0, msk),
+	}
+	if err := store.SaveScheduledTask(ctx, task); err != nil {
+		t.Fatalf("SaveScheduledTask: %v", err)
+	}
+
+	// The stored representation is canonical UTC RFC3339 (no zone suffix).
+	var stored string
+	if err := store.db.QueryRowContext(ctx, `SELECT CAST(next_run_at AS TEXT) FROM scheduled_tasks WHERE id = 'zone-1'`).Scan(&stored); err != nil {
+		t.Fatalf("read stored next_run_at: %v", err)
+	}
+	if want := "2026-12-30T06:00:00.000000000Z"; stored != want {
+		t.Fatalf("stored next_run_at = %q, want the canonical UTC RFC3339 %q", stored, want)
+	}
+
+	// The due read compares instants, not zone-labeled strings: an `at`
+	// bound one minute before the firing (in ANY zone — local here) is
+	// not due; at the firing it is.
+	before := firingMSK.Add(-time.Minute).In(time.Local) // zone-mismatched bound
+	due, err := store.ListDueScheduledTasks(ctx, before)
+	if err != nil {
+		t.Fatalf("ListDueScheduledTasks(before): %v", err)
+	}
+	if len(due) != 0 {
+		t.Errorf("ListDueScheduledTasks(before the firing) = %d tasks, want 0 (a zone-suffix comparison would fire it early)", len(due))
+	}
+	due, err = store.ListDueScheduledTasks(ctx, firingUTC)
+	if err != nil {
+		t.Fatalf("ListDueScheduledTasks(at): %v", err)
+	}
+	if len(due) != 1 || due[0].ID != "zone-1" {
+		t.Errorf("ListDueScheduledTasks(at the firing) = %v, want exactly zone-1", due)
+	}
+
+	// The engine's terminal write (local-labeled instants) lands in the
+	// same canonical form, so the two writers never mix representations.
+	nextLocal := time.Date(2026, 12, 31, 9, 0, 0, 0, time.Local)
+	if err := store.UpdateScheduledTaskSchedule(ctx, "zone-1", &firingUTC, &nextLocal, &firingUTC); err != nil {
+		t.Fatalf("UpdateScheduledTaskSchedule: %v", err)
+	}
+	if err := store.db.QueryRowContext(ctx, `SELECT CAST(next_run_at AS TEXT) FROM scheduled_tasks WHERE id = 'zone-1'`).Scan(&stored); err != nil {
+		t.Fatalf("read stored next_run_at (advance): %v", err)
+	}
+	if want := nextLocal.UTC().Format(scheduledTimeLayout); stored != want {
+		t.Fatalf("stored next_run_at after advance = %q, want the canonical %q", stored, want)
+	}
+
+	// The ledger's started_at shares the canonical form, so the
+	// newest-first ordering compares chronologically across zones.
+	runLocal := time.Date(2026, 12, 30, 9, 0, 0, 0, msk)
+	if err := store.SaveScheduledTaskRun(ctx, ScheduledTaskRun{
+		ID: "zone-run", TaskID: "zone-1", StartedAt: runLocal, Status: ScheduledRunDispatched,
+	}); err != nil {
+		t.Fatalf("SaveScheduledTaskRun: %v", err)
+	}
+	var runStored string
+	if err := store.db.QueryRowContext(ctx, `SELECT CAST(started_at AS TEXT) FROM scheduled_task_runs WHERE id = 'zone-run'`).Scan(&runStored); err != nil {
+		t.Fatalf("read stored started_at: %v", err)
+	}
+	if want := runLocal.UTC().Format(scheduledTimeLayout); runStored != want {
+		t.Fatalf("stored started_at = %q, want the canonical %q", runStored, want)
 	}
 }
 

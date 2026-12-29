@@ -1,6 +1,7 @@
 package scheduledtasks
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -80,13 +81,21 @@ type seedCall struct {
 	images    []session.ImageSeed
 }
 
+// unstaged records one attachment-unstaging call (the dispatch rollback).
+type unstaged struct {
+	sessionID    string
+	attachmentID string
+}
+
 // fakeSessions fakes SessionAPI.
 type fakeSessions struct {
-	mu       sync.Mutex
-	next     int
-	created  []createdSession
-	statuses map[string]session.SessionRuntimeStatus
-	seeded   []seedCall
+	mu        sync.Mutex
+	next      int
+	created   []createdSession
+	statuses  map[string]session.SessionRuntimeStatus
+	seeded    []seedCall
+	unstaged  []unstaged
+	removeErr error
 }
 
 func (f *fakeSessions) CreateScheduledSession(projectID, repositoryPath, name, scheduledTaskID string, recurring bool) (*session.SessionInfo, error) {
@@ -120,6 +129,26 @@ func (f *fakeSessions) SeedSessionPendingAttachments(sessionID string, docs []co
 	return nil
 }
 
+func (f *fakeSessions) RemovePendingAttachment(sessionID, attachmentID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.removeErr != nil {
+		return f.removeErr
+	}
+	f.unstaged = append(f.unstaged, unstaged{sessionID: sessionID, attachmentID: attachmentID})
+	return nil
+}
+
+func (f *fakeSessions) unstagedIDs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ids := make([]string, 0, len(f.unstaged))
+	for _, u := range f.unstaged {
+		ids = append(ids, u.attachmentID)
+	}
+	return ids
+}
+
 // workdirCall records one workdir-insertion call.
 type workdirCall struct {
 	sessionID   string
@@ -127,21 +156,43 @@ type workdirCall struct {
 	description string
 }
 
-// fakeAPI fakes BackendAPI.
-type fakeAPI struct {
-	mu       sync.Mutex
-	sends    []SendRequest
-	sendErr  error
-	roots    map[string]string
-	rootErr  error
-	workdirs []workdirCall
-	workErr  error
-	schedN   int
-	sessN    int
-	appCtx   context.Context
+// removedTaskDir records one engine-side task-dir sweep.
+type removedTaskDir struct {
+	projectID string
+	taskID    string
 }
 
+// fakeAPI fakes BackendAPI.
+type fakeAPI struct {
+	mu          sync.Mutex
+	sends       []SendRequest
+	sendErr     error
+	sendHook    func(req SendRequest) error // runs before the default behavior when set
+	roots       map[string]string
+	rootErr     error
+	bindErr     error
+	boundRoot   string
+	boundChoice FrozenWorkspace
+	boundStore  *session.SQLiteSessionStore
+	workdirs    []workdirCall
+	workErr     error
+	removedDirs []removedTaskDir
+	schedN      int
+	sessN       int
+	appCtx      context.Context
+}
+
+func (*fakeAPI) ValidateMessage(string, []string, []string, []string) error { return nil }
+
 func (f *fakeAPI) SendMessage(req SendRequest) error {
+	f.mu.Lock()
+	hook := f.sendHook
+	f.mu.Unlock()
+	if hook != nil {
+		if err := hook(req); err != nil {
+			return err
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.sendErr != nil {
@@ -151,7 +202,7 @@ func (f *fakeAPI) SendMessage(req SendRequest) error {
 	return nil
 }
 
-func (f *fakeAPI) ProjectRoot(projectID string) (string, error) {
+func (f *fakeAPI) ProjectRoot(projectID string, _ *FrozenWorkspace) (string, error) {
 	if f.rootErr != nil {
 		return "", f.rootErr
 	}
@@ -159,6 +210,16 @@ func (f *fakeAPI) ProjectRoot(projectID string) (string, error) {
 		return path, nil
 	}
 	return "/test/repo", nil
+}
+
+func (f *fakeAPI) CreateWorkspaceSession(ctx context.Context, info session.SessionInfo, root string, choice FrozenWorkspace) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.boundRoot, f.boundChoice = root, choice
+	if f.bindErr != nil {
+		return f.bindErr
+	}
+	return f.boundStore.SaveSession(ctx, info)
 }
 
 func (f *fakeAPI) InsertSessionWorkDir(sessionID, path, description string) error {
@@ -169,6 +230,23 @@ func (f *fakeAPI) InsertSessionWorkDir(sessionID, path, description string) erro
 	}
 	f.workdirs = append(f.workdirs, workdirCall{sessionID: sessionID, path: path, description: description})
 	return nil
+}
+
+func (f *fakeAPI) RemoveTaskDir(projectID, taskID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.removedDirs = append(f.removedDirs, removedTaskDir{projectID: projectID, taskID: taskID})
+}
+
+func (f *fakeAPI) removedDir(projectID, taskID string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, d := range f.removedDirs {
+		if d.projectID == projectID && d.taskID == taskID {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *fakeAPI) EmitScheduledChanged() {
@@ -459,9 +537,42 @@ func TestTickSingleSessionReusesDedicatedSession(t *testing.T) {
 	}
 }
 
+func TestTickWorkspaceFailureRetriesBeforeDedicatedReuse(t *testing.T) {
+	store := openStore(t)
+	sess := &fakeSessions{}
+	api := &fakeAPI{boundStore: store, bindErr: errors.New("branch busy")}
+	mgr := newEngine(t, store, sess, api, time.UTC)
+	due := time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC)
+	task := saveTask(t, store, "bind-retry", due, json.RawMessage(`{"kind":"daily","time":"09:00"}`))
+	task.SingleSession = true
+	params, err := json.Marshal(FrozenSend{Workspace: &FrozenWorkspace{Branch: "topic"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.Params = params
+	if err := store.SaveScheduledTask(t.Context(), task); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Tick(t.Context(), due)
+	if rows, err := store.ListSessionsByScheduledTask(t.Context(), task.ID); err != nil || len(rows) != 0 {
+		t.Fatalf("failed bind left sessions: %+v, %v", rows, err)
+	}
+	if api.sessN != 0 || len(sess.created) != 0 || len(api.sends) != 0 || api.boundChoice.Branch != "topic" {
+		t.Fatal("failed bind must neither publish nor send")
+	}
+	api.bindErr = nil
+	for range 2 {
+		mgr.Tick(t.Context(), *mustLoadTask(t, store, task.ID).NextRunAt)
+	}
+	if api.sessN != 1 || len(api.sends) != 2 || api.sends[0].SessionID != api.sends[1].SessionID || api.sends[1].Workspace != nil {
+		t.Fatalf("retry and reuse: announcements=%d sends=%+v", api.sessN, api.sends)
+	}
+}
+
 func TestTickThreadsFrozenParams(t *testing.T) {
 	store := openStore(t)
 	sess, api := &fakeSessions{}, &fakeAPI{}
+	api.boundStore = store
 	api.roots = map[string]string{testProjectID: "/repo/checkout"}
 	mgr := newEngine(t, store, sess, api, time.UTC)
 
@@ -510,12 +621,12 @@ func TestTickThreadsFrozenParams(t *testing.T) {
 	if send.ModelOverride != "openai/gpt-5" || send.ReasoningEffort != "high" {
 		t.Errorf("model/reasoning = %q/%q", send.ModelOverride, send.ReasoningEffort)
 	}
-	if send.Workspace == nil || send.Workspace.Branch != "topic" || send.Workspace.StartPoint != "origin/topic" {
-		t.Errorf("workspace = %+v, want the frozen choice threaded on the fresh session", send.Workspace)
+	if send.Workspace != nil {
+		t.Errorf("must not re-bind the published session: %+v", send.Workspace)
 	}
 	// The project root fed the session creation.
-	if sess.created[0].repoPath != "/repo/checkout" {
-		t.Errorf("repoPath = %q, want /repo/checkout", sess.created[0].repoPath)
+	if api.boundRoot != "/repo/checkout" || api.boundChoice.Branch != "topic" || api.boundChoice.StartPoint != "origin/topic" {
+		t.Errorf("workspace creation = %q %+v", api.boundRoot, api.boundChoice)
 	}
 	// Frozen attachments were seeded before the send.
 	if len(sess.seeded) != 1 {
@@ -605,8 +716,8 @@ func TestTickParamsDecodeFailureFailsButAdvances(t *testing.T) {
 	if len(runs) != 1 || runs[0].Status != session.ScheduledRunFailed {
 		t.Fatalf("runs = %+v, want one failed row", runs)
 	}
-	if runs[0].SessionID == "" {
-		t.Error("failed run row should name the session it created")
+	if runs[0].SessionID != "" || len(sess.created) != 0 {
+		t.Error("invalid params should fail before session creation")
 	}
 	got := mustLoadTask(t, store, "badparams-1")
 	if got.NextRunAt == nil || !got.NextRunAt.After(now) {
@@ -690,5 +801,274 @@ func TestTickNotDueTaskNotFired(t *testing.T) {
 	}
 	if task := mustLoadTask(t, store, "future-1"); task.LastRunAt != nil {
 		t.Error("not-due task was touched")
+	}
+}
+
+// TestTickStopDuringFiringStillRecordsBookkeeping pins the detached store
+// context (firingOpCtx): a loop-context cancel landing MID-DISPATCH (the
+// Stop path — the app context and database stay alive for the join) must
+// not fail the firing's terminal writes. The ledger row, the recurring
+// advance and the one-shot delete all land despite the cancelled context;
+// with the writes derived from the loop context, each would fail with
+// context.Canceled and the task would re-fire on the next launch.
+func TestTickStopDuringFiringStillRecordsBookkeeping(t *testing.T) {
+	t.Run("recurring", func(t *testing.T) {
+		store := openStore(t)
+		sess, api := &fakeSessions{}, &fakeAPI{}
+		mgr := newEngine(t, store, sess, api, time.UTC)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		// The Stop signal lands while the dispatch is in flight.
+		api.sendHook = func(SendRequest) error { cancel(); return nil }
+
+		anchor := time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC)
+		saveTask(t, store, "stopmid-1", anchor, json.RawMessage(`{"kind":"daily","time":"09:00"}`))
+		now := time.Date(2026, 3, 2, 9, 1, 0, 0, time.UTC)
+
+		mgr.Tick(ctx, now)
+
+		if got := len(api.sends); got != 1 {
+			t.Fatalf("sends = %d, want 1 (the in-flight dispatch completed)", got)
+		}
+		runs := mustListRuns(t, store, "stopmid-1")
+		if len(runs) != 1 || runs[0].Status != session.ScheduledRunDispatched {
+			t.Fatalf("runs = %+v, want the dispatched ledger row written despite the cancel", runs)
+		}
+		task := mustLoadTask(t, store, "stopmid-1")
+		if task.NextRunAt == nil || !task.NextRunAt.After(now) {
+			t.Errorf("next_run_at = %v, want advanced past now despite the cancel", task.NextRunAt)
+		}
+		if task.LastRunAt == nil || !task.LastRunAt.Equal(now) {
+			t.Errorf("last_run_at = %v, want %v despite the cancel", task.LastRunAt, now)
+		}
+	})
+
+	t.Run("one-shot", func(t *testing.T) {
+		store := openStore(t)
+		sess, api := &fakeSessions{}, &fakeAPI{}
+		mgr := newEngine(t, store, sess, api, time.UTC)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		api.sendHook = func(SendRequest) error { cancel(); return nil }
+
+		due := time.Date(2026, 3, 6, 9, 0, 0, 0, time.UTC)
+		saveTask(t, store, "stopmid-2", due, nil)
+
+		mgr.Tick(ctx, due.Add(30*time.Second))
+
+		// The one-shot's terminal bookkeeping is its DELETE (the run row
+		// itself cascades away with the row by design — the ledger of a
+		// deleted one-shot is its session and the log). A task still
+		// present after the firing would re-fire on the next launch: with
+		// the writes derived from the cancelled loop context, exactly that
+		// would happen.
+		if task := mustLoadTask(t, store, "stopmid-2"); task != nil {
+			t.Error("one-shot still exists after the firing — it would re-fire on the next launch")
+		}
+		if !api.removedDir(testProjectID, "stopmid-2") {
+			t.Error("the fired one-shot's dir sweep did not run despite the cancel")
+		}
+	})
+}
+
+// TestTickRescheduleUnderFiringWins pins the terminal write's
+// compare-and-swap: a user reschedule landing between the engine's due
+// snapshot and its terminal bookkeeping write is NOT clobbered — the
+// user's fresh schedule stands and the occurrence simply does not advance.
+func TestTickRescheduleUnderFiringWins(t *testing.T) {
+	store := openStore(t)
+	sess, api := &fakeSessions{}, &fakeAPI{}
+	mgr := newEngine(t, store, sess, api, time.UTC)
+
+	anchor := time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC)
+	saveTask(t, store, "race-1", anchor, json.RawMessage(`{"kind":"daily","time":"09:00"}`))
+	now := time.Date(2026, 3, 2, 9, 1, 0, 0, time.UTC)
+	// The user reschedules the task while the firing dispatches.
+	userChoice := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	api.sendHook = func(SendRequest) error {
+		task := mustLoadTask(t, store, "race-1")
+		task.NextRunAt = &userChoice
+		if err := store.SaveScheduledTask(context.Background(), *task); err != nil {
+			t.Errorf("resave in the send hook: %v", err)
+		}
+		return nil
+	}
+
+	mgr.Tick(context.Background(), now)
+
+	task := mustLoadTask(t, store, "race-1")
+	if task.NextRunAt == nil || !task.NextRunAt.Equal(userChoice) {
+		t.Fatalf("next_run_at = %v, want the user's reschedule %v (the engine's advance must lose the race)", task.NextRunAt, userChoice)
+	}
+	runs := mustListRuns(t, store, "race-1")
+	if len(runs) != 1 || runs[0].Status != session.ScheduledRunDispatched {
+		t.Fatalf("runs = %+v, want the dispatched firing on the ledger", runs)
+	}
+}
+
+func TestTickOneShotRescheduledDuringCatchUp(t *testing.T) {
+	store := openStore(t)
+	sess, api := &fakeSessions{}, &fakeAPI{}
+	mgr := newEngine(t, store, sess, api, time.UTC)
+	now := time.Date(2026, 3, 6, 9, 0, 0, 0, time.UTC)
+	first := saveTask(t, store, "first", now.Add(-time.Minute), nil)
+	second := saveTask(t, store, "second", now, nil)
+	later := now.Add(time.Hour)
+	api.sendHook = func(SendRequest) error {
+		for _, task := range []session.ScheduledTask{first, second} {
+			task.NextRunAt = &later
+			if err := store.UpdateScheduledTaskRow(t.Context(), task); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return nil
+	}
+	mgr.Tick(t.Context(), now)
+	if len(api.sends) != 1 || len(sess.created) != 1 || len(api.removedDirs) != 0 {
+		t.Fatalf("sends=%d sessions=%d removed=%v", len(api.sends), len(sess.created), api.removedDirs)
+	}
+	for _, id := range []string{first.ID, second.ID} {
+		if task := mustLoadTask(t, store, id); task == nil || task.NextRunAt == nil || !task.NextRunAt.Equal(later) {
+			t.Fatalf("lost reschedule: %+v", task)
+		}
+	}
+}
+
+func TestTickDispatchPanicDoesNotStarveOtherTasks(t *testing.T) {
+	store := openStore(t)
+	sess, api := &fakeSessions{}, &fakeAPI{}
+	mgr := newEngine(t, store, sess, api, time.UTC)
+	now := time.Date(2026, 3, 6, 9, 0, 0, 0, time.UTC)
+	first := saveTask(t, store, "first", now.Add(-time.Minute), json.RawMessage(`{"kind":"daily","time":"09:00"}`))
+	saveTask(t, store, "second", now, nil)
+	api.sendHook = func(SendRequest) error {
+		api.sendHook = nil
+		panic("dispatch")
+	}
+	mgr.Tick(t.Context(), now)
+	runs := mustListRuns(t, store, first.ID)
+	if len(runs) != 1 || runs[0].Status != session.ScheduledRunFailed || len(api.sends) != 1 {
+		t.Fatalf("runs=%+v sends=%d", runs, len(api.sends))
+	}
+	if task := mustLoadTask(t, store, first.ID); task.NextRunAt == nil || !task.NextRunAt.After(now) {
+		t.Fatalf("panicking dispatch still due: %+v", task)
+	}
+}
+
+// TestTickOneShotSweepsTaskDir pins the engine-side dir sweep: a fired
+// one-shot's frozen-attachment directory is removed after the row delete
+// (the explicit delete RPC's sweep, run by the common engine path), and a
+// recurring firing never sweeps.
+func TestTickOneShotSweepsTaskDir(t *testing.T) {
+	store := openStore(t)
+	sess, api := &fakeSessions{}, &fakeAPI{}
+	mgr := newEngine(t, store, sess, api, time.UTC)
+
+	due := time.Date(2026, 3, 6, 9, 0, 0, 0, time.UTC)
+	saveTask(t, store, "sweep-1", due, nil)
+	mgr.Tick(context.Background(), due.Add(time.Minute))
+
+	if !api.removedDir(testProjectID, "sweep-1") {
+		t.Error("the fired one-shot's task dir was not swept by the engine")
+	}
+
+	anchor := time.Date(2026, 3, 6, 9, 0, 0, 0, time.UTC)
+	saveTask(t, store, "sweep-2", anchor, json.RawMessage(`{"kind":"daily","time":"09:00"}`))
+	mgr.Tick(context.Background(), anchor.Add(time.Minute))
+	if api.removedDir(testProjectID, "sweep-2") {
+		t.Error("a recurring firing must not sweep the task dir (the task lives on)")
+	}
+}
+
+// TestTickSendFailureUnstagesSeededAttachments pins the dispatch rollback:
+// a send rejected at a pre-manager gate must not leave the frozen chips
+// staged on the target session (they would otherwise flush into the next
+// unrelated message sent there). The task is RECURRING so the failed run
+// row survives on the ledger (a one-shot's row cascades with its task).
+func TestTickSendFailureUnstagesSeededAttachments(t *testing.T) {
+	store := openStore(t)
+	sess, api := &fakeSessions{}, &fakeAPI{}
+	mgr := newEngine(t, store, sess, api, time.UTC)
+
+	anchor := time.Date(2026, 3, 6, 9, 0, 0, 0, time.UTC)
+	task := saveTask(t, store, "rollback-1", anchor, json.RawMessage(`{"kind":"daily","time":"09:00"}`))
+	params := FrozenSend{
+		Attachments: []conductor.Attachment{{ID: "doc-1", OriginalName: "notes.pdf", Format: "pdf", MarkdownContent: "converted"}},
+		Images:      []session.ImageSeed{{ID: "img-1", OriginalName: "shot.png", MediaType: "image/png", Base64Data: "aGk="}},
+	}
+	blob, err := json.Marshal(params)
+	if err != nil {
+		t.Fatalf("marshal params: %v", err)
+	}
+	task.Params = blob
+	task.SingleSession = true
+	if err := store.SaveScheduledTask(t.Context(), task); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Tick(t.Context(), anchor)
+	api.sendErr = errors.New("project is archived")
+	mgr.Tick(t.Context(), anchor.AddDate(0, 0, 1))
+	if len(sess.seeded) != 2 || sess.seeded[0].sessionID != sess.seeded[1].sessionID {
+		t.Fatal("expected two firings in the same dedicated session")
+	}
+	prior, rejected := sess.seeded[0], sess.seeded[1]
+	if prior.images[0].ID == rejected.images[0].ID || prior.docs[0].ID == rejected.docs[0].ID {
+		t.Fatal("reused a previous message's attachment IDs")
+	}
+	want := []string{rejected.docs[0].ID, rejected.images[0].ID}
+	if got := sess.unstagedIDs(); !slices.Equal(got, want) {
+		t.Errorf("unstaged attachment IDs = %v, want %v", got, want)
+	}
+	runs := mustListRuns(t, store, task.ID)
+	if len(runs) != 2 || runs[0].Status != session.ScheduledRunFailed || runs[1].Status != session.ScheduledRunDispatched {
+		t.Fatalf("unexpected dispatch history: %+v", runs)
+	}
+}
+
+func TestTickOneShotFailureLoggedBeforeDelete(t *testing.T) {
+	store := openStore(t)
+	api := &fakeAPI{rootErr: errors.New("missing branch")}
+	mgr := newEngine(t, store, &fakeSessions{}, api, time.UTC)
+	var log bytes.Buffer
+	mgr.log = slog.New(slog.NewTextHandler(&log, nil))
+	at := time.Date(2026, 3, 6, 9, 0, 0, 0, time.UTC)
+	saveTask(t, store, "failed-once", at, nil)
+	mgr.Tick(t.Context(), at)
+	if mustLoadTask(t, store, "failed-once") != nil || bytes.Count(log.Bytes(), []byte("level=WARN")) != 1 ||
+		!bytes.Contains(log.Bytes(), []byte("task_id=failed-once")) || !bytes.Contains(log.Bytes(), []byte("missing branch")) {
+		t.Fatalf("expected deletion and one diagnostic identifying the failed attempt: %s", log.String())
+	}
+}
+
+// TestTickProjectUnavailableFailsBeforeSession pins the fail-early rule:
+// an unresolvable project (archived in production — the adapter's
+// ProjectRoot refuses) fails the firing BEFORE any session is minted,
+// persisted and announced, while the recurring schedule still advances.
+func TestTickProjectUnavailableFailsBeforeSession(t *testing.T) {
+	store := openStore(t)
+	sess, api := &fakeSessions{}, &fakeAPI{rootErr: errors.New("project is archived")}
+	mgr := newEngine(t, store, sess, api, time.UTC)
+
+	anchor := time.Date(2026, 3, 2, 9, 0, 0, 0, time.UTC)
+	saveTask(t, store, "arch-1", anchor, json.RawMessage(`{"kind":"daily","time":"09:00"}`))
+	now := time.Date(2026, 3, 2, 9, 1, 0, 0, time.UTC)
+
+	mgr.Tick(context.Background(), now)
+
+	if got := len(sess.created); got != 0 {
+		t.Fatalf("created sessions = %d, want 0 — an unavailable project must fail before session creation", got)
+	}
+	if got := api.sessN; got != 0 {
+		t.Errorf("sessions:changed emissions = %d, want 0", got)
+	}
+	runs := mustListRuns(t, store, "arch-1")
+	if len(runs) != 1 || runs[0].Status != session.ScheduledRunFailed || runs[0].SessionID != "" || runs[0].Error == "" {
+		t.Fatalf("runs = %+v, want one failed row with the reason and no session", runs)
+	}
+	task := mustLoadTask(t, store, "arch-1")
+	if task.NextRunAt == nil || !task.NextRunAt.After(now) {
+		t.Errorf("next_run_at = %v, want advanced past now (no re-fire storm)", task.NextRunAt)
 	}
 }

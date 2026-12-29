@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -26,11 +25,12 @@ func (r *tickRecorder) value() int64 {
 	return r.count.Load()
 }
 
-// startVirtualLoop builds a Manager whose loop only records ticks and
-// starts it on virtual time.
-func startVirtualLoop(t *testing.T, interval time.Duration) (*Manager, *tickRecorder) {
+// Timer-only tests replace Tick entirely; any store call is a test failure.
+type unusedStore struct{ Store }
+
+func newVirtualLoopManager(t *testing.T, interval time.Duration) (*Manager, *tickRecorder) {
 	t.Helper()
-	store := openStore(t)
+	store := unusedStore{}
 	sess, api := &fakeSessions{}, &fakeAPI{}
 	rec := &tickRecorder{}
 	mgr, err := NewManager(Deps{
@@ -44,7 +44,6 @@ func startVirtualLoop(t *testing.T, interval time.Duration) (*Manager, *tickReco
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
-	mgr.Start()
 	return mgr, rec
 }
 
@@ -58,9 +57,10 @@ func discardLogger() *slog.Logger {
 // immediately (the startup catch-up), then the cadence follows: at the
 // interval boundary the second tick lands, and never between.
 func TestLoop_CatchUpFirstTickThenCadence(t *testing.T) {
+	const interval = 40 * time.Millisecond
+	mgr, rec := newVirtualLoopManager(t, interval)
 	synctest.Test(t, func(t *testing.T) {
-		const interval = 40 * time.Millisecond
-		mgr, rec := startVirtualLoop(t, interval)
+		mgr.Start()
 		defer mgr.Stop(time.Second)
 
 		// The immediate first tick: the catch-up fires without waiting out
@@ -94,9 +94,10 @@ func TestLoop_CatchUpFirstTickThenCadence(t *testing.T) {
 // TestLoop_StopJoins — Stop cancels the loop and the goroutine joins
 // within the budget; no further ticks fire.
 func TestLoop_StopJoins(t *testing.T) {
+	const interval = 40 * time.Millisecond
+	mgr, rec := newVirtualLoopManager(t, interval)
 	synctest.Test(t, func(t *testing.T) {
-		const interval = 40 * time.Millisecond
-		mgr, rec := startVirtualLoop(t, interval)
+		mgr.Start()
 
 		synctest.Wait()
 		if got := rec.value(); got != 1 {
@@ -114,9 +115,10 @@ func TestLoop_StopJoins(t *testing.T) {
 
 // TestStart_Idempotent — a second Start never replaces the running loop.
 func TestStart_Idempotent(t *testing.T) {
+	const interval = 40 * time.Millisecond
+	mgr, rec := newVirtualLoopManager(t, interval)
 	synctest.Test(t, func(t *testing.T) {
-		const interval = 40 * time.Millisecond
-		mgr, rec := startVirtualLoop(t, interval)
+		mgr.Start()
 		defer mgr.Stop(time.Second)
 
 		synctest.Wait()
@@ -132,17 +134,58 @@ func TestStart_Idempotent(t *testing.T) {
 	})
 }
 
+func TestLoop_PanicInOneTickDoesNotKillTheLoop(t *testing.T) {
+	const interval = 40 * time.Millisecond
+	store := unusedStore{}
+	sess, api := &fakeSessions{}, &fakeAPI{}
+	rec := &tickRecorder{}
+	panicked := &atomic.Bool{}
+	mgr, err := NewManager(Deps{
+		Store:    store,
+		Sessions: sess,
+		API:      api,
+		Logger:   discardLogger(),
+		Interval: interval,
+		TickFn: func(ctx context.Context, now time.Time) {
+			if panicked.CompareAndSwap(false, true) {
+				panic("boom")
+			}
+			rec.record(ctx, now)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		mgr.Start()
+		defer mgr.Stop(time.Second)
+
+		synctest.Wait()
+		if !panicked.Load() {
+			t.Fatal("the first tick never ran")
+		}
+		if got := rec.value(); got != 0 {
+			t.Fatalf("ticks recorded before the panic = %d, want 0", got)
+		}
+
+		time.Sleep(interval)
+		synctest.Wait()
+		if got := rec.value(); got != 1 {
+			t.Errorf("ticks after the panic = %d, want 1 (the loop survived the panic)", got)
+		}
+	})
+}
+
 // TestStop_BudgetExpires — a wedged in-flight tick must not stall teardown
 // past the budget: a tick blocked on the context observes the loop cancel
 // and returns, but a tick blocked beyond the budget still lets Stop
 // return (bounded join).
 func TestStop_BudgetExpires(t *testing.T) {
+	store := unusedStore{}
 	synctest.Test(t, func(t *testing.T) {
-		store := openStore(t)
 		sess, api := &fakeSessions{}, &fakeAPI{}
 		release := make(chan struct{})
-		var started sync.WaitGroup
-		started.Add(1)
+		started := make(chan struct{}, 1)
 		mgr, err := NewManager(Deps{
 			Store:    store,
 			Sessions: sess,
@@ -150,15 +193,20 @@ func TestStop_BudgetExpires(t *testing.T) {
 			Logger:   discardLogger(),
 			Interval: time.Hour,
 			TickFn: func(ctx context.Context, now time.Time) {
-				started.Done()
-				<-release // wedge the in-flight tick until the test ends
+				select {
+				case started <- struct{}{}:
+					<-release // wedge the in-flight tick until the test ends
+				default:
+					// Later ticks (none expected — the loop context is
+					// cancelled) run to completion.
+				}
 			},
 		})
 		if err != nil {
 			t.Fatalf("NewManager: %v", err)
 		}
 		mgr.Start()
-		started.Wait()
+		<-started
 
 		done := make(chan struct{})
 		go func() {
@@ -172,6 +220,9 @@ func TestStop_BudgetExpires(t *testing.T) {
 			t.Fatal("Stop did not return within its budget")
 		}
 		close(release)
+		// The expired Stop already cancelled the loop context: the released
+		// tick returns, the loop observes the cancellation and exits, the
+		// join channel closes — the bubble drains.
 		synctest.Wait()
 	})
 }

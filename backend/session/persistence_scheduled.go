@@ -18,7 +18,12 @@ import (
 // sessions.scheduled_task_id marker migration); this file owns the CRUD on
 // the same *sql.DB. Recurrence and params stay OPAQUE JSON blobs here — the
 // scheduler and the frontend own their shapes; the store round-trips the
-// bytes (an empty blob loads back as nil, the LoadFacts contract).
+// bytes (an empty blob loads back as nil, the LoadFacts contract). The
+// timestamps (next_run_at, last_run_at, created_at, started_at) are written
+// in ONE canonical zone-free form — UTC RFC3339, via
+// scheduledTaskTimestamp — because the due filter and the list/ledger
+// orderings compare them as TEXT: a mix of zone-labeled driver strings
+// would compare by the zone suffix, not the instant.
 
 // ScheduledTask is a persisted scheduled task row: the frozen send
 // (message_text plus the params blob — mentions/model/reasoning/workspace/
@@ -88,11 +93,23 @@ type ScheduledTaskStore interface {
 	ListDueScheduledTasks(ctx context.Context, at time.Time) ([]ScheduledTask, error)
 	// DeleteScheduledTask cascades run rows, not session origins.
 	DeleteScheduledTask(ctx context.Context, id string) error
+	// DeleteFiredScheduledTask preserves a one-shot rescheduled during dispatch.
+	DeleteFiredScheduledTask(ctx context.Context, id string, firedAt time.Time) error
 	// UpdateScheduledTaskSchedule advances the firing bookkeeping (next
-	// firing + last run) in one write; a missing task fails.
-	UpdateScheduledTaskSchedule(ctx context.Context, id string, nextRunAt, lastRunAt *time.Time) error
+	// firing + last run) in one guarded write — a compare-and-swap on the
+	// fired instant: the row's next_run_at must still equal firedAt, so a
+	// reschedule that lands under an in-flight firing wins instead of being
+	// silently reverted. Zero affected rows fail (the row is gone or was
+	// rescheduled underneath).
+	UpdateScheduledTaskSchedule(ctx context.Context, id string, firedAt, nextRunAt, lastRunAt *time.Time) error
 	// SetScheduledTaskPinned flips the list-ordering flag.
 	SetScheduledTaskPinned(ctx context.Context, id string, pinned bool) error
+	// RenameScheduledTask renames one task with a targeted single-column
+	// write — it can neither resurrect an engine-deleted row nor touch the
+	// firing bookkeeping. Zero affected rows fail (not found).
+	RenameScheduledTask(ctx context.Context, id, name string) error
+	// UpdateScheduledTaskRow changes author-controlled fields of an existing task only.
+	UpdateScheduledTaskRow(ctx context.Context, task ScheduledTask) error
 
 	// SaveScheduledTaskRun records one dispatch attempt; the CHECK
 	// constraint rejects an unknown status.
@@ -119,10 +136,23 @@ var _ ScheduledTaskStore = (*SQLiteSessionStore)(nil)
 // deterministic tie-breaks on creation and id.
 const scheduledTaskListOrderSQL = `ORDER BY pinned DESC, next_run_at IS NULL, next_run_at ASC, created_at DESC, id ASC`
 
+// A variable fraction sorts .1Z before Z. Fixed width preserves both TEXT
+// order and the full precision of the fired instant used for CAS.
+const scheduledTimeLayout = "2006-01-02T15:04:05.000000000Z"
+
+func scheduledTaskTimestamp(t *time.Time) any {
+	if t == nil {
+		return nil
+	}
+	return t.UTC().Format(scheduledTimeLayout)
+}
+
 // SaveScheduledTask inserts a new task record, or fully updates the
-// schedule/message/params of an existing one. The project is immutable: the
-// conflict guard mirrors SaveSession's, and a save that moves the task to
-// another project fails instead of silently reassigning it.
+// schedule/message/params of an existing one (the CREATE path's write —
+// see UpdateScheduledTaskRow for the update-only form). The project is
+// immutable: the conflict guard mirrors SaveSession's, and a save that
+// moves the task to another project fails instead of silently reassigning
+// it.
 func (s *SQLiteSessionStore) SaveScheduledTask(ctx context.Context, task ScheduledTask) error {
 	if task.ID == "" {
 		return errors.New("scheduled task identity is required")
@@ -142,8 +172,9 @@ func (s *SQLiteSessionStore) SaveScheduledTask(ctx context.Context, task Schedul
 			last_run_at = excluded.last_run_at
 		WHERE scheduled_tasks.project_id = excluded.project_id`,
 		task.ID, task.ProjectID, task.Name, task.MessageText,
-		task.NextRunAt, string(task.Recurrence), task.SingleSession,
-		string(task.Params), task.Pinned, task.CreatedAt, task.LastRunAt,
+		scheduledTaskTimestamp(task.NextRunAt), string(task.Recurrence), task.SingleSession,
+		string(task.Params), task.Pinned, scheduledTaskTimestamp(&task.CreatedAt),
+		scheduledTaskTimestamp(task.LastRunAt),
 	)
 	if err != nil {
 		return fmt.Errorf("failed to save scheduled task: %w", err)
@@ -192,13 +223,15 @@ func (s *SQLiteSessionStore) ListScheduledTasksByProject(ctx context.Context, pr
 }
 
 // ListDueScheduledTasks returns the tasks due at or before at (next_run_at
-// set and not after at), soonest first — the scheduler tick's read.
+// set and not after at), soonest first — the scheduler tick's read. The
+// bound parameter is the same canonical UTC RFC3339 form the writers use,
+// so the TEXT comparison is chronological.
 func (s *SQLiteSessionStore) ListDueScheduledTasks(ctx context.Context, at time.Time) ([]ScheduledTask, error) {
 	return s.queryScheduledTasks(ctx,
 		`SELECT id, project_id, name, message_text, next_run_at, recurrence, single_session, params, pinned, created_at, last_run_at
 		FROM scheduled_tasks
 		WHERE next_run_at IS NOT NULL AND next_run_at <= ?
-		ORDER BY next_run_at ASC, id ASC`, at)
+		ORDER BY next_run_at ASC, id ASC`, scheduledTaskTimestamp(&at))
 }
 
 // DeleteScheduledTask leaves the session's birth marker intact.
@@ -209,21 +242,48 @@ func (s *SQLiteSessionStore) DeleteScheduledTask(ctx context.Context, id string)
 	return nil
 }
 
-// UpdateScheduledTaskSchedule advances the firing bookkeeping in one write.
-func (s *SQLiteSessionStore) UpdateScheduledTaskSchedule(ctx context.Context, id string, nextRunAt, lastRunAt *time.Time) error {
+// ErrScheduledTaskScheduleRace reports a compare-and-swap failure on the
+// terminal schedule write: the row's next_run_at no longer equals the
+// fired instant the firing snapshot read — the task was rescheduled or
+// deleted under the in-flight firing, and the concurrent write won.
+var ErrScheduledTaskScheduleRace = errors.New("scheduled task changed under the firing")
+
+// UpdateScheduledTaskSchedule advances the firing bookkeeping in one
+// guarded write: a compare-and-swap on the fired instant. The row's
+// next_run_at must still equal firedAt (nil firedAt matches a NULL
+// next_run_at — the IS comparison), so an authoring-side reschedule that
+// lands between the engine's due snapshot and this terminal write wins
+// instead of being silently reverted. Zero affected rows fail with
+// ErrScheduledTaskScheduleRace (the row is gone or was rescheduled
+// underneath the firing).
+func (s *SQLiteSessionStore) UpdateScheduledTaskSchedule(ctx context.Context, id string, firedAt, nextRunAt, lastRunAt *time.Time) error {
 	result, err := s.db.ExecContext(ctx,
-		`UPDATE scheduled_tasks SET next_run_at = ?, last_run_at = ? WHERE id = ?`,
-		nextRunAt, lastRunAt, id,
+		`UPDATE scheduled_tasks SET next_run_at = ?, last_run_at = ?
+		WHERE id = ? AND next_run_at IS ?`,
+		scheduledTaskTimestamp(nextRunAt), scheduledTaskTimestamp(lastRunAt),
+		id, scheduledTaskTimestamp(firedAt),
 	)
 	if err != nil {
 		return fmt.Errorf("failed to update scheduled task schedule: %w", err)
 	}
+	return checkScheduledOccurrence(result, id)
+}
+
+func (s *SQLiteSessionStore) DeleteFiredScheduledTask(ctx context.Context, id string, firedAt time.Time) error {
+	result, err := s.db.ExecContext(ctx, `DELETE FROM scheduled_tasks WHERE id = ? AND next_run_at = ?`, id, scheduledTaskTimestamp(&firedAt))
+	if err != nil {
+		return fmt.Errorf("delete fired scheduled task: %w", err)
+	}
+	return checkScheduledOccurrence(result, id)
+}
+
+func checkScheduledOccurrence(result sql.Result, id string) error {
 	changed, err := result.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("check scheduled task schedule update: %w", err)
+		return fmt.Errorf("check scheduled task write: %w", err)
 	}
 	if changed == 0 {
-		return fmt.Errorf("scheduled task %s not found", id)
+		return fmt.Errorf("%w: task %s", ErrScheduledTaskScheduleRace, id)
 	}
 	return nil
 }
@@ -237,7 +297,60 @@ func (s *SQLiteSessionStore) SetScheduledTaskPinned(ctx context.Context, id stri
 	return nil
 }
 
-// SaveScheduledTaskRun inserts a run record.
+// RenameScheduledTask renames one task — a targeted single-column write in
+// the SetScheduledTaskPinned shape: it can neither resurrect an engine-
+// deleted row (a load-modify-save upsert would re-insert it with a stale
+// next_run_at) nor touch the firing bookkeeping. Zero affected rows fail.
+func (s *SQLiteSessionStore) RenameScheduledTask(ctx context.Context, id, name string) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE scheduled_tasks SET name = ? WHERE id = ?`, name, id)
+	if err != nil {
+		return fmt.Errorf("failed to rename scheduled task: %w", err)
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check renamed scheduled task: %w", err)
+	}
+	if changed == 0 {
+		return fmt.Errorf("scheduled task %q not found", id)
+	}
+	return nil
+}
+
+// ErrScheduledTaskEditConflict signals that the editor must reload before retrying.
+var ErrScheduledTaskEditConflict = errors.New("scheduled task changed or no longer exists; reload before saving")
+
+// UpdateScheduledTaskRow uses the last run loaded before attachment conversion.
+// If a tick intervened, only a time strictly after that tick is still unconsumed.
+func (s *SQLiteSessionStore) UpdateScheduledTaskRow(ctx context.Context, task ScheduledTask) error {
+	if task.ID == "" {
+		return errors.New("scheduled task identity is required")
+	}
+	next := scheduledTaskTimestamp(task.NextRunAt)
+	result, err := s.db.ExecContext(ctx, `
+		UPDATE scheduled_tasks SET
+			name = ?, message_text = ?, next_run_at = ?, recurrence = ?,
+			single_session = ?, params = ?
+		WHERE id = ? AND project_id = ? AND (last_run_at IS ? OR last_run_at < ?)`,
+		task.Name, task.MessageText, next, string(task.Recurrence),
+		task.SingleSession, string(task.Params), task.ID, task.ProjectID,
+		scheduledTaskTimestamp(task.LastRunAt), next,
+	)
+	if err != nil {
+		return fmt.Errorf("failed to update scheduled task row: %w", err)
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check updated scheduled task row: %w", err)
+	}
+	if changed == 0 {
+		return fmt.Errorf("%w: task %s", ErrScheduledTaskEditConflict, task.ID)
+	}
+	return nil
+}
+
+// SaveScheduledTaskRun inserts a run record. The started_at timestamp uses
+// the canonical UTC RFC3339 form, so the ledger's newest-first ORDER BY
+// (and the summaries' newest-first window) compares chronologically.
 func (s *SQLiteSessionStore) SaveScheduledTaskRun(ctx context.Context, run ScheduledTaskRun) error {
 	if run.ID == "" {
 		return errors.New("scheduled task run identity is required")
@@ -245,7 +358,7 @@ func (s *SQLiteSessionStore) SaveScheduledTaskRun(ctx context.Context, run Sched
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO scheduled_task_runs (id, task_id, session_id, started_at, status, error)
 		VALUES (?, ?, ?, ?, ?, ?)`,
-		run.ID, run.TaskID, run.SessionID, run.StartedAt, run.Status, run.Error,
+		run.ID, run.TaskID, run.SessionID, scheduledTaskTimestamp(&run.StartedAt), run.Status, run.Error,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to save scheduled task run: %w", err)
@@ -458,6 +571,9 @@ func (s *SQLiteSessionStore) queryScheduledTasks(ctx context.Context, query stri
 // Backfill ID-only rows once, atomically with the new column: subsequent
 // edits to a task must never reclassify sessions it already spawned.
 func (s *SQLiteSessionStore) migrateScheduledOrigin(ctx context.Context) error {
+	if err := s.normalizeScheduledTimes(ctx); err != nil {
+		return fmt.Errorf("normalize scheduled timestamps: %w", err)
+	}
 	if !s.columnExists("sessions", "scheduled_task_id") {
 		if _, err := s.db.ExecContext(ctx, `ALTER TABLE sessions ADD COLUMN scheduled_task_id TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err
