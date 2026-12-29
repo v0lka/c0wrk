@@ -100,6 +100,15 @@ func ApplyDefaults(cfg *Config) {
 		cfg.Skills.Dirs = append([]string(nil), defaultSkillDirs...)
 	}
 
+	// skills.allow_resource_roots master switch: ON by default (reading an
+	// activated skill's resources without a confirmation card is the
+	// documented default posture); seeded explicitly so a saved config
+	// carries the switch a user can flip. Mirrors the mcp.mrtr contract.
+	if cfg.Skills.AllowResourceRoots == nil {
+		resourceRoots := true
+		cfg.Skills.AllowResourceRoots = &resourceRoots
+	}
+
 	// Subagent Profile discovery defaults (nil => apply defaults; empty slice
 	// => user explicitly opted out of base dirs, keep it empty). Mirrors skills.
 	if cfg.Agents.Dirs == nil {

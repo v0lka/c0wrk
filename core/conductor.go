@@ -1733,7 +1733,7 @@ func (l *conductorLauncher) buildSubAgentTask(ctx context.Context, t tools.Deleg
 			if err != nil {
 				return subagent.SubAgentTask{}, err
 			}
-			ctx = WithActiveSkills(ctx, &ActiveSkills{Skills: merged})
+			ctx = attachActiveSkills(ctx, &ActiveSkills{Skills: merged})
 			profileSkills = merged
 			if l.deps.logger != nil {
 				names := make([]string, len(merged))
@@ -2373,14 +2373,16 @@ func mergeActiveSkills(inherited *ActiveSkills, add []*skills.Skill) []*skills.S
 }
 
 // activeSkillsToolExec injects the subagent's merged skills into every tool
-// call's context (read_skill_resource resolves from ctx; delegation.md).
+// call's context (read_skill_resource resolves from ctx; delegation.md) and
+// widens the allowed containment roots with the skill directories
+// (attachActiveSkills, skills_roots.go) — idempotent across calls.
 type activeSkillsToolExec struct {
 	inner  agent.ToolExecutor
 	skills *ActiveSkills
 }
 
 func (a *activeSkillsToolExec) Execute(ctx context.Context, name string, input json.RawMessage) (sdktools.ToolResult, error) {
-	return a.inner.Execute(WithActiveSkills(ctx, a.skills), name, input)
+	return a.inner.Execute(attachActiveSkills(ctx, a.skills), name, input)
 }
 func (a *activeSkillsToolExec) GetToolSource(name string) string { return a.inner.GetToolSource(name) }
 func (a *activeSkillsToolExec) IsToolUntrusted(name string) bool {

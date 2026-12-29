@@ -77,6 +77,7 @@ func TestFormatActiveSkills_WithSkills(t *testing.T) {
 			{
 				Metadata: skills.SkillMetadata{Name: "go-testing", Description: "Idiomatic Go tests."},
 				Body:     "Step 1: write a table.\nStep 2: subtests.",
+				DirPath:  "/skills/go-testing",
 			},
 		},
 	})
@@ -96,6 +97,39 @@ func TestFormatActiveSkills_WithSkills(t *testing.T) {
 	}
 	if !strings.Contains(got, "Step 1") {
 		t.Error("missing skill body content")
+	}
+	// The directory line tells the model where the skill's bundled materials
+	// (references/, scripts/…) live, so read_skill_resource paths resolve.
+	if !strings.Contains(got, "Directory: /skills/go-testing") {
+		t.Error("missing skill Directory line")
+	}
+}
+
+// TestFormatActiveSkills_EmptyDirPathRendersNoLine verifies that a skill with
+// no directory renders NO "Directory:" line and leaves no blank-line
+// artifact: stripping the rendered line from the with-directory output must
+// reproduce the without-directory output byte-for-byte.
+func TestFormatActiveSkills_EmptyDirPathRendersNoLine(t *testing.T) {
+	newCtx := func(dir string) context.Context {
+		s := &skills.Skill{
+			Metadata: skills.SkillMetadata{Name: "go-testing", Description: "Idiomatic Go tests."},
+			Body:     "Step 1: write a table.",
+		}
+		s.DirPath = dir
+		return WithActiveSkills(context.Background(), &ActiveSkills{Skills: []*skills.Skill{s}})
+	}
+
+	gotWith := formatActiveSkills(newCtx("/skills/go-testing"), "preamble.")
+	gotWithout := formatActiveSkills(newCtx(""), "preamble.")
+
+	if !strings.Contains(gotWith, "Directory: /skills/go-testing") {
+		t.Error("missing Directory line for a skill with DirPath")
+	}
+	if strings.Contains(gotWithout, "Directory:") {
+		t.Error("empty DirPath must render no Directory line")
+	}
+	if strings.Replace(gotWith, "Directory: /skills/go-testing\n", "", 1) != gotWithout {
+		t.Errorf("empty DirPath rendering differs from the Directory line being stripped:\nwith:    %q\nwithout: %q", gotWith, gotWithout)
 	}
 }
 

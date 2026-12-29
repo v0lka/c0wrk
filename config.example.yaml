@@ -487,6 +487,14 @@ skills:
     - "~/.agents/skills" # user-wide skills directory
   # Note: in addition to the directories above, the current project's
   # `.agents/skills` directory is always scanned automatically (highest priority).
+  # Whether the directories of the skills activated on a request join the
+  # session's allowed containment roots: reading skill resource files
+  # (read_file / glob / list_directory) passes without a confirmation card,
+  # exactly like a file inside a work directory. Default: true (unset means
+  # on; the loader seeds the explicit switch). Explicit false restores
+  # confirmation-gated reads of skill resource files. Writing into skill
+  # directories stays governed by the local_write policy either way.
+  allow_resource_roots: true
 
 # ---------------------------------------------------------------------------
 # Subagent Profiles Discovery

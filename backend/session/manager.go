@@ -175,6 +175,12 @@ type Manager struct {
 	emitFunc            func(Event) // shared event emission callback
 	agentDir            string      // base agent directory (~/.c0wrk)
 	logLevel            string      // current log level for session loggers
+	// skillResourceRoots is the skills.allow_resource_roots gate threaded
+	// into every task context (three-state: nil — an unwired manager, tests —
+	// keeps the documented default-on posture; an explicit false restores
+	// confirmation-gated reads of skill resources). Guarded by mu; read once
+	// per task at context build (injectSkillResourceRoots).
+	skillResourceRoots *bool
 	// compressionAlgorithm/zstdWindowLog are the session_artifacts.compression
 	// knobs applied when a session artifact file is CREATED (log, LLM dump,
 	// per-step dumps). An existing file always keeps its own codec — the open

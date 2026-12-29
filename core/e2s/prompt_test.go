@@ -375,3 +375,46 @@ func TestBuildSystemPrompt_ToolsBudget(t *testing.T) {
 			len(prompt), budget, len(descs), rawSchemaBytes)
 	}
 }
+
+// TestSkillsSection_RendersDirectoryAndResourceHint pins the E2S mirror of
+// the Conductor's "## Active Skills" contract: the preamble names the
+// read_skill_resource tool, each skill with a directory renders its
+// "Directory:" line, an empty DirPath renders no line (and no blank-line
+// artifact — stripping the rendered line reproduces the empty-DirPath output
+// byte-for-byte), bodies stay verbatim, and no skills render no section.
+func TestSkillsSection_RendersDirectoryAndResourceHint(t *testing.T) {
+	if got := skillsSection(nil); got != "" {
+		t.Errorf("no skills must render no section, got %q", got)
+	}
+
+	withDir := skillsSection([]SkillSection{{
+		Name:        "explore",
+		Description: "think first",
+		DirPath:     "/skills/explore",
+		Body:        "Body of skill.",
+	}})
+	for _, want := range []string{
+		"## Active Skills",
+		"read_skill_resource",
+		"### Skill: explore",
+		"Description: think first",
+		"Directory: /skills/explore",
+		"Body of skill.",
+	} {
+		if !strings.Contains(withDir, want) {
+			t.Errorf("skills section missing %q:\n%s", want, withDir)
+		}
+	}
+
+	withoutDir := skillsSection([]SkillSection{{
+		Name:        "explore",
+		Description: "think first",
+		Body:        "Body of skill.",
+	}})
+	if strings.Contains(withoutDir, "Directory:") {
+		t.Errorf("empty DirPath must render no Directory line:\n%s", withoutDir)
+	}
+	if strings.Replace(withDir, "Directory: /skills/explore\n", "", 1) != withoutDir {
+		t.Errorf("empty DirPath rendering differs from the Directory line being stripped:\nwith:    %q\nwithout: %q", withDir, withoutDir)
+	}
+}

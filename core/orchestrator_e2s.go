@@ -497,11 +497,11 @@ func (o *Orchestrator) runE2SWithState(
 
 	// Active skills: explicitly requested skills (/name refs) are resolved and
 	// injected both into the E2S system prompt (skills sections) and into the
-	// context (so read_skill_resource resolves them during action dispatch).
+	// context (so read_skill_resource resolves them during action dispatch;
+	// attachActiveSkills also gates their directories into the allowed
+	// containment roots — nil-safe for a request with no skills).
 	skillSections, activeSkills := o.resolveE2SSkills(opts.UserSkills)
-	if activeSkills != nil {
-		ctx = WithActiveSkills(ctx, activeSkills)
-	}
+	ctx = attachActiveSkills(ctx, activeSkills)
 
 	// Model metadata for the per-call output limit and the flat context-fill
 	// window. ResolveLocal keeps this network-free (mirrors
@@ -709,6 +709,7 @@ func (o *Orchestrator) resolveE2SSkills(names []string) ([]e2s.SkillSection, *Ac
 		sections = append(sections, e2s.SkillSection{
 			Name:        s.Metadata.Name,
 			Description: s.Metadata.Description,
+			DirPath:     s.DirPath,
 			Body:        s.Body,
 		})
 		active = append(active, s)

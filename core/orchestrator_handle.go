@@ -279,7 +279,7 @@ func (o *Orchestrator) reactivateSkills(ctx context.Context, routing *router.Rou
 		}
 	}
 	if len(activeSkills) > 0 {
-		ctx = WithActiveSkills(ctx, &ActiveSkills{Skills: activeSkills})
+		ctx = attachActiveSkills(ctx, &ActiveSkills{Skills: activeSkills})
 		o.emitter.SkillsActivated(activatedNames)
 		o.logInfo("skills_activated", "skills", activatedNames)
 	}
@@ -428,7 +428,7 @@ func (o *Orchestrator) routeAndActivateSkills(
 			}
 		}
 		if len(activeSkills) > 0 {
-			ctx = WithActiveSkills(ctx, &ActiveSkills{Skills: activeSkills})
+			ctx = attachActiveSkills(ctx, &ActiveSkills{Skills: activeSkills})
 			o.emitter.SkillsActivated(activatedNames)
 			o.logInfo("skills_activated", "skills", activatedNames)
 		}

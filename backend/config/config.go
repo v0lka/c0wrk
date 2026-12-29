@@ -1597,6 +1597,19 @@ type SkillsConfig struct {
 	// Dirs lists skill discovery directories in priority order (highest
 	// first); absolute or relative to the agent directory (~/.c0wrk).
 	Dirs []string `yaml:"dirs"`
+
+	// AllowResourceRoots gates whether the directories of the skills
+	// activated on a request join the session's allowed containment roots,
+	// letting read_file/glob/list_directory read skill resources without a
+	// confirmation card. nil (absent) is the TRUE default — the seeded
+	// posture; an explicit false restores confirmation-gated reads.
+	AllowResourceRoots *bool `yaml:"allow_resource_roots"`
+}
+
+// ResourceRootsAllowed reports the resolved skills.allow_resource_roots
+// gate: nil (absent) is the TRUE default; an explicit false is honored.
+func (c SkillsConfig) ResourceRootsAllowed() bool {
+	return c.AllowResourceRoots == nil || *c.AllowResourceRoots
 }
 
 // AgentsConfig holds Subagent Profile (AGENT.md) discovery configuration.

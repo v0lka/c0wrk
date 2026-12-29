@@ -16,10 +16,14 @@ import (
 
 // SkillSection is one activated skill body injected into the E2S system
 // prompt; the host owns skill resolution, the loop treats the section as a
-// directive (the orchestrator's "Active Skills" analog).
+// directive (the orchestrator's "Active Skills" analog). DirPath carries the
+// skill's directory (rendered as the per-skill "Directory:" line, mirrored
+// from the Conductor's formatActiveSkills — read_skill_resource resolves
+// bundled materials against it); empty renders no line.
 type SkillSection struct {
 	Name        string
 	Description string
+	DirPath     string
 	Body        string
 }
 
@@ -187,18 +191,27 @@ func stripSchemaDescriptions(v any) any {
 }
 
 // skillsSection renders the active-skill bodies. Skill bodies are emitted
-// verbatim — truncating guidance silently degrades execution fidelity.
+// verbatim — truncating guidance silently degrades execution fidelity. The
+// preamble and per-skill "Directory:" line mirror the Conductor's
+// formatActiveSkills so both execution modes advertise the same
+// read_skill_resource contract (ADR-037 — one common skill path).
 func skillsSection(skills []SkillSection) string {
 	if len(skills) == 0 {
 		return ""
 	}
 	var sb strings.Builder
 	sb.WriteString("\n\n## Active Skills\n")
-	sb.WriteString("The following skills have been activated for this task. Follow their instructions carefully.\n\n")
+	sb.WriteString("The following skills have been activated for this task. Follow their instructions carefully. " +
+		"Each skill's bundled materials (references/, scripts/ and other supporting files) live under its " +
+		"Directory path and are read through the read_skill_resource tool: " +
+		"read_skill_resource(skill, <path relative to the skill's directory>).\n\n")
 	for _, s := range skills {
 		sb.WriteString("### Skill: " + s.Name + "\n")
 		if s.Description != "" {
 			sb.WriteString("Description: " + s.Description + "\n")
+		}
+		if s.DirPath != "" {
+			sb.WriteString("Directory: " + s.DirPath + "\n")
 		}
 		sb.WriteString("\n")
 		sb.WriteString(s.Body)
