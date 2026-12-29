@@ -1970,7 +1970,7 @@ func (s *Service) embedPlanned(ctx context.Context, sub []chromem.Document, plan
 	return kept, dropped, nil
 }
 
-func (s *Service) resolveEmbeddingChunk(ctx context.Context, texts []string) ([][]float32, map[int]struct{}, error) {
+func (s *Service) resolveEmbeddingChunk(ctx context.Context, texts []string) (vectors [][]float32, failedPositions map[int]struct{}, err error) {
 	plan := newEmbeddingPlan(s.current.embeddingCache, len(texts))
 	for _, text := range texts {
 		plan.add(text, s.telemetry)
@@ -1978,7 +1978,7 @@ func (s *Service) resolveEmbeddingChunk(ctx context.Context, texts []string) ([]
 	return s.resolveEmbeddingPlan(ctx, plan)
 }
 
-func (s *Service) resolveEmbeddingPlan(ctx context.Context, plan *embeddingPlan) ([][]float32, map[int]struct{}, error) {
+func (s *Service) resolveEmbeddingPlan(ctx context.Context, plan *embeddingPlan) (vectors [][]float32, failedPositions map[int]struct{}, err error) {
 	vecs, misses := plan.vectors, plan.misses
 	cache, positions := plan.cache, plan.positions
 	if len(misses) == 0 {
