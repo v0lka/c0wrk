@@ -42,6 +42,10 @@ type SessionInfo struct {
 	// UnfinishedTaskStatus is filled only by the session list queries; other
 	// readers leave it "".
 	UnfinishedTaskStatus string `json:"unfinished_task_status"`
+	// Insert-only origin (specs/domains/scheduled-tasks.md). No ID means
+	// ordinary; a marked session without the recurring flag is a one-shot.
+	ScheduledTaskID        string `json:"scheduled_task_id,omitempty"`
+	ScheduledTaskRecurring bool   `json:"scheduled_task_recurring,omitempty"`
 }
 
 // ChatMessage represents a stored chat message.
@@ -201,7 +205,9 @@ func (s *SQLiteSessionStore) createTables() error {
 		total_output_tokens INTEGER DEFAULT 0,
 		model TEXT DEFAULT '',
 		family TEXT DEFAULT '',
-		fill_percent REAL DEFAULT 0
+		fill_percent REAL DEFAULT 0,
+		scheduled_task_id TEXT NOT NULL DEFAULT '',
+		scheduled_task_recurring BOOLEAN NOT NULL DEFAULT FALSE
 	);
 
 	CREATE TABLE IF NOT EXISTS session_messages (
@@ -419,6 +425,52 @@ func (s *SQLiteSessionStore) createTables() error {
 	CREATE INDEX IF NOT EXISTS idx_answer_presentations_session
 		ON answer_presentations(session_id, created_at);
 
+	-- scheduled_tasks holds the user-authored scheduled messages (the
+	-- scheduler's frozen sends): one row per task — the message text, the
+	-- frozen send params (mentions/model/reasoning/workspace/workdirs/
+	-- attachments, an opaque JSON blob), the recurrence rule (JSON) and the
+	-- firing bookkeeping (next_run_at/last_run_at, NULL = not scheduled /
+	-- never run). single_session marks a task whose every firing reuses one
+	-- session instead of minting a fresh one; pinned mirrors the sessions
+	-- flag for list ordering. Project deletion cascades via the FK (the
+	-- projects row always exists — the No Project pseudo-project is seeded).
+	-- The CREATE TABLE IF NOT EXISTS is the additive migration for databases
+	-- created before scheduled tasks existed: it adds the table on the next
+	-- open without touching any existing row.
+	CREATE TABLE IF NOT EXISTS scheduled_tasks (
+		id             TEXT PRIMARY KEY,
+		project_id     TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+		name           TEXT NOT NULL,
+		message_text   TEXT NOT NULL,
+		next_run_at    TIMESTAMP,
+		recurrence     TEXT NOT NULL DEFAULT '{}',
+		single_session BOOLEAN NOT NULL DEFAULT FALSE,
+		params         TEXT NOT NULL DEFAULT '{}',
+		pinned         BOOLEAN NOT NULL DEFAULT FALSE,
+		created_at     TIMESTAMP NOT NULL,
+		last_run_at    TIMESTAMP
+	);
+	CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_project ON scheduled_tasks(project_id);
+	CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_next_run ON scheduled_tasks(next_run_at);
+
+	-- scheduled_task_runs is the per-firing ledger of a scheduled task: one
+	-- row per dispatch attempt with the session it landed in (empty when
+	-- none was created), the attempt's status and its error text on a
+	-- failure. session_id is deliberately NOT a foreign key: a run is
+	-- task-owned history and outlives its session's deletion; task deletion
+	-- cascades the runs via the FK. The CREATE TABLE IF NOT EXISTS is the
+	-- additive migration for databases created before the run ledger
+	-- existed (same contract as scheduled_tasks).
+	CREATE TABLE IF NOT EXISTS scheduled_task_runs (
+		id         TEXT PRIMARY KEY,
+		task_id    TEXT NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
+		session_id TEXT NOT NULL DEFAULT '',
+		started_at TIMESTAMP NOT NULL,
+		status     TEXT NOT NULL CHECK (status IN ('dispatched','failed','skipped')),
+		error      TEXT NOT NULL DEFAULT ''
+	);
+	CREATE INDEX IF NOT EXISTS idx_scheduled_task_runs_task ON scheduled_task_runs(task_id, started_at);
+
 	`
 	_, err := s.db.ExecContext(context.Background(), schema)
 	if err != nil {
@@ -599,6 +651,14 @@ func (s *SQLiteSessionStore) createTables() error {
 		s.log().Warn("migration CREATE INDEX failed", "index", "idx_answer_presentations_answer", "error", err)
 	}
 
+	if err := s.migrateScheduledOrigin(ctx); err != nil {
+		return fmt.Errorf("migrate scheduled session origin: %w", err)
+	}
+	if _, err := s.db.ExecContext(context.Background(),
+		`CREATE INDEX IF NOT EXISTS idx_sessions_scheduled_task ON sessions(scheduled_task_id)`); err != nil {
+		s.log().Warn("migration CREATE INDEX failed", "index", "idx_sessions_scheduled_task", "error", err)
+	}
+
 	// Legacy offsets break lexicographic ordering (specs/domains/session-lifecycle.md).
 	if err := s.normalizeMessageTimes(ctx); err != nil {
 		s.log().Warn("failed to normalize session_messages.created_at to UTC RFC3339", "error", err)
@@ -702,8 +762,8 @@ func (s *SQLiteSessionStore) SaveSession(ctx context.Context, info SessionInfo) 
 		lastActiveAt = info.CreatedAt
 	}
 	result, err := s.db.ExecContext(ctx, `
-		INSERT INTO sessions (id, project_id, name, created_at, last_active_at, archived, pinned, total_input_tokens, total_output_tokens, model, family, fill_percent, workspace_binding)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO sessions (id, project_id, name, created_at, last_active_at, archived, pinned, total_input_tokens, total_output_tokens, model, family, fill_percent, scheduled_task_id, scheduled_task_recurring, workspace_binding)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			last_active_at = excluded.last_active_at,
@@ -721,7 +781,7 @@ func (s *SQLiteSessionStore) SaveSession(ctx context.Context, info SessionInfo) 
 		    = CASE WHEN excluded.workspace_binding = '' THEN '' ELSE COALESCE(json_extract(excluded.workspace_binding, '$.worktree_name'), '') END
 		  AND CASE WHEN sessions.workspace_binding = '' THEN '' ELSE COALESCE(json_extract(sessions.workspace_binding, '$.branch'), '') END
 		    = CASE WHEN excluded.workspace_binding = '' THEN '' ELSE COALESCE(json_extract(excluded.workspace_binding, '$.branch'), '') END`,
-		info.ID, info.ProjectID, info.Name, info.CreatedAt, lastActiveAt, info.Archived, info.Pinned, info.TotalInputTokens, info.TotalOutputTokens, info.Model, info.Family, info.FillPercent, bindingJSON,
+		info.ID, info.ProjectID, info.Name, info.CreatedAt, lastActiveAt, info.Archived, info.Pinned, info.TotalInputTokens, info.TotalOutputTokens, info.Model, info.Family, info.FillPercent, info.ScheduledTaskID, info.ScheduledTaskID != "" && info.ScheduledTaskRecurring, bindingJSON,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to save session: %w", err)
@@ -741,11 +801,11 @@ func (s *SQLiteSessionStore) LoadSession(ctx context.Context, id string) (*Sessi
 	var info SessionInfo
 	var rawBinding, projectRoot string
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, project_id, name, created_at, COALESCE(last_active_at, created_at), archived, COALESCE(pinned, 0), COALESCE(total_input_tokens, 0), COALESCE(total_output_tokens, 0), COALESCE(model, ''), COALESCE(family, ''), COALESCE(fill_percent, 0),
+		SELECT id, project_id, name, created_at, COALESCE(last_active_at, created_at), archived, COALESCE(pinned, 0), COALESCE(total_input_tokens, 0), COALESCE(total_output_tokens, 0), COALESCE(model, ''), COALESCE(family, ''), COALESCE(fill_percent, 0), scheduled_task_id, scheduled_task_recurring,
 		EXISTS(SELECT 1 FROM tasks WHERE tasks.session_id = sessions.id AND tasks.status IN ('in_progress', 'paused', 'failed')), `+sessionBindingColumns+`
 		FROM sessions WHERE id = ?`,
 		id,
-	).Scan(&info.ID, &info.ProjectID, &info.Name, &info.CreatedAt, &info.LastActiveAt, &info.Archived, &info.Pinned, &info.TotalInputTokens, &info.TotalOutputTokens, &info.Model, &info.Family, &info.FillPercent, &info.HasUnfinishedTask, &rawBinding, &projectRoot)
+	).Scan(&info.ID, &info.ProjectID, &info.Name, &info.CreatedAt, &info.LastActiveAt, &info.Archived, &info.Pinned, &info.TotalInputTokens, &info.TotalOutputTokens, &info.Model, &info.Family, &info.FillPercent, &info.ScheduledTaskID, &info.ScheduledTaskRecurring, &info.HasUnfinishedTask, &rawBinding, &projectRoot)
 
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -801,6 +861,7 @@ func (s *SQLiteSessionStore) ListSessions(ctx context.Context) ([]SessionInfo, e
 		       COALESCE(model, ''),
 		       COALESCE(family, ''),
 		       COALESCE(fill_percent, 0),
+		       scheduled_task_id, scheduled_task_recurring,
 		       EXISTS(SELECT 1 FROM tasks WHERE tasks.session_id = sessions.id AND tasks.status IN ('in_progress', 'paused', 'failed')),
 		       `+unfinishedTaskStatusSQL+`, `+sessionBindingColumns+`
 		FROM sessions
@@ -818,7 +879,7 @@ func (s *SQLiteSessionStore) ListSessions(ctx context.Context) ([]SessionInfo, e
 	for rows.Next() {
 		var info SessionInfo
 		var rawBinding, projectRoot string
-		if err := rows.Scan(&info.ID, &info.ProjectID, &info.Name, &info.CreatedAt, &info.LastActiveAt, &info.Archived, &info.Pinned, &info.TotalInputTokens, &info.TotalOutputTokens, &info.Model, &info.Family, &info.FillPercent, &info.HasUnfinishedTask, &info.UnfinishedTaskStatus, &rawBinding, &projectRoot); err != nil {
+		if err := rows.Scan(&info.ID, &info.ProjectID, &info.Name, &info.CreatedAt, &info.LastActiveAt, &info.Archived, &info.Pinned, &info.TotalInputTokens, &info.TotalOutputTokens, &info.Model, &info.Family, &info.FillPercent, &info.ScheduledTaskID, &info.ScheduledTaskRecurring, &info.HasUnfinishedTask, &info.UnfinishedTaskStatus, &rawBinding, &projectRoot); err != nil {
 			return nil, fmt.Errorf("failed to scan session: %w", err)
 		}
 		info.WorkspaceBinding, err = decodeWorkspaceBinding(rawBinding, info.ProjectID, projectRoot)
@@ -846,7 +907,7 @@ func (s *SQLiteSessionStore) ListSessionsByProject(ctx context.Context, projectI
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, project_id, name, created_at,
 		       `+sessionEffectiveActivitySQL+` AS effective_activity,
-		       archived, COALESCE(pinned, 0), COALESCE(total_input_tokens, 0), COALESCE(total_output_tokens, 0), COALESCE(model, ''), COALESCE(family, ''), COALESCE(fill_percent, 0),
+		       archived, COALESCE(pinned, 0), COALESCE(total_input_tokens, 0), COALESCE(total_output_tokens, 0), COALESCE(model, ''), COALESCE(family, ''), COALESCE(fill_percent, 0), scheduled_task_id, scheduled_task_recurring,
 		EXISTS(SELECT 1 FROM tasks WHERE tasks.session_id = sessions.id AND tasks.status IN ('in_progress', 'paused', 'failed')),
 		`+unfinishedTaskStatusSQL+`, `+sessionBindingColumns+`
 		FROM sessions
@@ -865,7 +926,7 @@ func (s *SQLiteSessionStore) ListSessionsByProject(ctx context.Context, projectI
 	for rows.Next() {
 		var info SessionInfo
 		var rawBinding, projectRoot string
-		if err := rows.Scan(&info.ID, &info.ProjectID, &info.Name, &info.CreatedAt, &info.LastActiveAt, &info.Archived, &info.Pinned, &info.TotalInputTokens, &info.TotalOutputTokens, &info.Model, &info.Family, &info.FillPercent, &info.HasUnfinishedTask, &info.UnfinishedTaskStatus, &rawBinding, &projectRoot); err != nil {
+		if err := rows.Scan(&info.ID, &info.ProjectID, &info.Name, &info.CreatedAt, &info.LastActiveAt, &info.Archived, &info.Pinned, &info.TotalInputTokens, &info.TotalOutputTokens, &info.Model, &info.Family, &info.FillPercent, &info.ScheduledTaskID, &info.ScheduledTaskRecurring, &info.HasUnfinishedTask, &info.UnfinishedTaskStatus, &rawBinding, &projectRoot); err != nil {
 			return nil, fmt.Errorf("failed to scan session: %w", err)
 		}
 		info.WorkspaceBinding, err = decodeWorkspaceBinding(rawBinding, info.ProjectID, projectRoot)

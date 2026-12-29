@@ -66,6 +66,10 @@ export function CancelKimiSignIn(arg1) {
   return window['go']['desktop']['App']['CancelKimiSignIn'](arg1);
 }
 
+export function CancelScheduledTaskTitle(arg1) {
+  return window['go']['desktop']['App']['CancelScheduledTaskTitle'](arg1);
+}
+
 export function CancelSessionCompaction(arg1) {
   return window['go']['desktop']['App']['CancelSessionCompaction'](arg1);
 }
@@ -146,6 +150,10 @@ export function CreateProject(arg1, arg2) {
   return window['go']['desktop']['App']['CreateProject'](arg1, arg2);
 }
 
+export function CreateScheduledTask(arg1) {
+  return window['go']['desktop']['App']['CreateScheduledTask'](arg1);
+}
+
 export function CreateSession() {
   return window['go']['desktop']['App']['CreateSession']();
 }
@@ -192,6 +200,10 @@ export function DeleteResearch(arg1, arg2) {
 
 export function DeleteReviewComment(arg1) {
   return window['go']['desktop']['App']['DeleteReviewComment'](arg1);
+}
+
+export function DeleteScheduledTask(arg1) {
+  return window['go']['desktop']['App']['DeleteScheduledTask'](arg1);
 }
 
 export function DeleteSession(arg1) {
@@ -498,6 +510,10 @@ export function GetReviewDiff() {
   return window['go']['desktop']['App']['GetReviewDiff']();
 }
 
+export function GetScheduledTasks(arg1) {
+  return window['go']['desktop']['App']['GetScheduledTasks'](arg1);
+}
+
 export function GetSecuritySettings() {
   return window['go']['desktop']['App']['GetSecuritySettings']();
 }
@@ -646,6 +662,10 @@ export function ListProviderModels(arg1) {
   return window['go']['desktop']['App']['ListProviderModels'](arg1);
 }
 
+export function ListScheduledTaskRuns(arg1) {
+  return window['go']['desktop']['App']['ListScheduledTaskRuns'](arg1);
+}
+
 export function ListSessionWorkDirectories(arg1) {
   return window['go']['desktop']['App']['ListSessionWorkDirectories'](arg1);
 }
@@ -710,8 +730,16 @@ export function PickStudyDocument() {
   return window['go']['desktop']['App']['PickStudyDocument']();
 }
 
+export function PinScheduledTask(arg1, arg2) {
+  return window['go']['desktop']['App']['PinScheduledTask'](arg1, arg2);
+}
+
 export function PinSession(arg1) {
   return window['go']['desktop']['App']['PinSession'](arg1);
+}
+
+export function PrepareScheduledTaskDraft(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['desktop']['App']['PrepareScheduledTaskDraft'](arg1, arg2, arg3, arg4, arg5);
 }
 
 export function PromoteSessionToProject(arg1, arg2) {
@@ -800,6 +828,10 @@ export function RenameEntry(arg1, arg2, arg3) {
 
 export function RenameProject(arg1, arg2) {
   return window['go']['desktop']['App']['RenameProject'](arg1, arg2);
+}
+
+export function RenameScheduledTask(arg1, arg2) {
+  return window['go']['desktop']['App']['RenameScheduledTask'](arg1, arg2);
 }
 
 export function RenameSession(arg1, arg2) {
@@ -1090,6 +1122,10 @@ export function StopTerminal(arg1) {
   return window['go']['desktop']['App']['StopTerminal'](arg1);
 }
 
+export function SuggestScheduledTaskTitle(arg1, arg2) {
+  return window['go']['desktop']['App']['SuggestScheduledTaskTitle'](arg1, arg2);
+}
+
 export function SwitchProject(arg1) {
   return window['go']['desktop']['App']['SwitchProject'](arg1);
 }
@@ -1152,6 +1188,10 @@ export function UpdateModelProfile(arg1, arg2) {
 
 export function UpdateProxySettings(arg1) {
   return window['go']['desktop']['App']['UpdateProxySettings'](arg1);
+}
+
+export function UpdateScheduledTask(arg1, arg2) {
+  return window['go']['desktop']['App']['UpdateScheduledTask'](arg1, arg2);
 }
 
 export function UpdateSearchSettings(arg1) {

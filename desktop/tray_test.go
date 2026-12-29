@@ -532,6 +532,40 @@ func TestTrayManager_RefreshDerivesRowsAndDot(t *testing.T) {
 	}
 }
 
+func TestTrayManager_RefreshPrefixesScheduledRows(t *testing.T) {
+	f := newTrayManagerFixture(t)
+	f.mu.Lock()
+	f.labels = map[string]string{"p1": "Alpha", "p2": "Beta"}
+	f.mu.Unlock()
+	f.setSessions(
+		[]session.SessionInfo{
+			{ID: "s-rec", ProjectID: "p1", Name: "Every Morning", LastActiveAt: "2026-01-01T09:00:00Z", ScheduledTaskID: "task-daily", ScheduledTaskRecurring: true},
+			{ID: "s-once", ProjectID: "p1", Name: "One Off", LastActiveAt: "2026-01-01T10:00:00Z", ScheduledTaskID: "task-once"},
+			{ID: "s-gone", ProjectID: "p2", Name: "Orphaned", LastActiveAt: "2026-01-01T08:00:00Z", ScheduledTaskID: "task-deleted", ScheduledTaskRecurring: true},
+			{ID: "s-plain", ProjectID: "p1", Name: "Plain", LastActiveAt: "2026-01-01T07:00:00Z"},
+		},
+		map[string]bool{"s-rec": true, "s-once": true, "s-gone": true, "s-plain": true},
+		nil,
+	)
+	f.mgr.setEnabled(true)
+
+	apply := f.ctl.lastApply()
+	wantLabels := []string{
+		"⏱ Alpha • One Off",
+		"🔁 Alpha • Every Morning",
+		"🔁 Beta • Orphaned",
+		"Alpha • Plain",
+	}
+	if len(apply.model.Rows) != len(wantLabels) {
+		t.Fatalf("menu rows = %d (%+v), want %d", len(apply.model.Rows), apply.model.Rows, len(wantLabels))
+	}
+	for i, want := range wantLabels {
+		if apply.model.Rows[i].Label != want {
+			t.Errorf("row %d label = %q, want %q", i, apply.model.Rows[i].Label, want)
+		}
+	}
+}
+
 // TestTrayManager_RefreshWithEmptySourcesMountsThePlaceholder: no live
 // sessions renders the "No active sessions" state — zero rows, no dot.
 func TestTrayManager_RefreshWithEmptySourcesMountsThePlaceholder(t *testing.T) {

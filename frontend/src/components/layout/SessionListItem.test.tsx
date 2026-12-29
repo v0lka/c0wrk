@@ -129,3 +129,37 @@ describe('SessionItem status dot', () => {
     expect(container.querySelector('[title^="Task failed"]')).toBeNull()
   })
 })
+
+describe('SessionItem scheduled-task glyph', () => {
+  it('renders no glyph for an ordinary session', () => {
+    const { container } = render(
+      <SessionItem variant="flat" session={makeSession()} isActive={false} onSelect={vi.fn()} onRename={vi.fn()} onArchive={vi.fn()} onPin={vi.fn()} onFork={vi.fn()} onDelete={vi.fn()} />,
+    )
+    expect(container.querySelector('[aria-label="Scheduled task session"]')).toBeNull()
+    expect(container.querySelector('[aria-label="Recurring scheduled task session"]')).toBeNull()
+  })
+
+  it('renders the one-shot Clock for a scheduled session with an unknown task id', () => {
+    const { container } = render(
+      <SessionItem variant="flat" session={makeSession({ scheduled_task_id: 'task-gone' })} isActive={false} onSelect={vi.fn()} onRename={vi.fn()} onArchive={vi.fn()} onPin={vi.fn()} onFork={vi.fn()} onDelete={vi.fn()} />,
+    )
+    expect(container.querySelector('[aria-label="Scheduled task session"]')).not.toBeNull()
+    expect(container.querySelector('[aria-label="Recurring scheduled task session"]')).toBeNull()
+  })
+
+  it('renders the one-shot Clock for a scheduled session of a one-shot task', () => {
+    const { container } = render(
+      <SessionItem variant="flat" session={makeSession({ scheduled_task_id: 'task-once', scheduled_task_recurring: false })} isActive={false} onSelect={vi.fn()} onRename={vi.fn()} onArchive={vi.fn()} onPin={vi.fn()} onFork={vi.fn()} onDelete={vi.fn()} />,
+    )
+    expect(container.querySelector('[aria-label="Scheduled task session"]')).not.toBeNull()
+    expect(container.querySelector('[aria-label="Recurring scheduled task session"]')).toBeNull()
+  })
+
+  it('renders Repeat on an archived session after task deletion', () => {
+    const { container } = render(
+      <SessionItem variant="flat" session={makeSession({ archived: true, scheduled_task_id: 'task-weekly', scheduled_task_recurring: true })} isActive={false} onSelect={vi.fn()} onRename={vi.fn()} onArchive={vi.fn()} onPin={vi.fn()} onFork={vi.fn()} onDelete={vi.fn()} />,
+    )
+    expect(container.querySelector('[aria-label="Recurring scheduled task session"]')).not.toBeNull()
+    expect(container.querySelector('[aria-label="Scheduled task session"]')).toBeNull()
+  })
+})

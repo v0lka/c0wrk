@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest'
-import { formatDuration, formatIdleCountdown, formatTokenCount, formatVersion } from './formatters'
+import {
+  formatDuration,
+  formatIdleCountdown,
+  formatScheduledNextRun,
+  formatTokenCount,
+  formatVersion,
+} from './formatters'
 
 describe('formatDuration', () => {
   it('returns "0ms" for 0', () => {
@@ -114,5 +120,44 @@ describe('formatIdleCountdown', () => {
     expect(formatIdleCountdown(-30)).toBe('0m 00s')
     expect(formatIdleCountdown(Number.NaN)).toBe('0m 00s')
     expect(formatIdleCountdown(Number.POSITIVE_INFINITY)).toBe('0m 00s')
+  })
+})
+
+describe('formatScheduledNextRun', () => {
+  // Fixed local reference instant — Dec 28 2026, 10:00 local wall-clock.
+  const NOW = new Date(2026, 11, 28, 10, 0)
+
+  it('reads an absent next_run_at as the em dash (a parked task)', () => {
+    expect(formatScheduledNextRun(undefined, NOW)).toBe('—')
+    expect(formatScheduledNextRun('', NOW)).toBe('—')
+  })
+
+  it('reads an unparseable timestamp as the em dash', () => {
+    expect(formatScheduledNextRun('not-a-date', NOW)).toBe('—')
+  })
+
+  it('shows the time alone for a firing later the same local day', () => {
+    const at = new Date(2026, 11, 28, 14, 30).toISOString()
+    expect(formatScheduledNextRun(at, NOW)).toBe(
+      new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
+    )
+  })
+
+  it('shows month, day and time on another day of the same year', () => {
+    const at = new Date(2026, 11, 30, 9, 0).toISOString()
+    const d = new Date(at)
+    expect(formatScheduledNextRun(at, NOW)).toBe(
+      `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, ` +
+        d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
+    )
+  })
+
+  it('adds the year when the firing is in another year', () => {
+    const at = new Date(2028, 5, 15, 9, 30).toISOString()
+    const d = new Date(at)
+    expect(formatScheduledNextRun(at, NOW)).toBe(
+      `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}, ` +
+        d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
+    )
   })
 })

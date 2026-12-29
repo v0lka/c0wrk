@@ -4,8 +4,9 @@
 // - SessionList     (flat, CHAT mode)      — renders rows as plain buttons.
 //
 // Both share the identical row layout (status dot, active check, pin icon,
-// name, relative time, hover action overlay). The `variant` prop selects the
-// outer element; the inner content is identical so visuals stay consistent.
+// scheduled-task glyph, name, relative time, hover action overlay). The
+// `variant` prop selects the outer element; the inner content is identical
+// so visuals stay consistent.
 
 import { cn } from '@/lib/utils'
 import { formatRelativeTime } from '@/lib/formatters'
@@ -14,6 +15,7 @@ import type { SessionIndicatorStatus } from '@/hooks/useSessionStatusIndicator'
 import { SESSION_DOT_CLASSES, SESSION_DOT_TITLES } from '@/lib/activeSessions'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { ItemAction, ItemActions } from './ItemAction'
+import { ScheduledSessionGlyph } from './ScheduledSessionGlyph'
 import { NO_PROJECT_ID } from '@/types/models'
 import {
   Check,
@@ -46,6 +48,11 @@ export interface SessionItemSummary {
    *  queries always SELECT both columns, so the boolean is redundant, and a
    *  status string carries strictly more information (which unfinished state). */
   unfinished_task_status?: string
+  /** Stamps the session as spawned by a scheduled task's firing — renders
+   *  the Clock/Repeat glyph (ScheduledSessionGlyph). Optional: callers that
+   *  only need the selection fields may omit it. */
+  scheduled_task_id?: string
+  scheduled_task_recurring?: boolean
 }
 
 export interface SessionItemCallbacks {
@@ -104,6 +111,7 @@ function SessionRowContent({ session, isActive, status, onPin, onFork, onPromote
         )}
         {isActive && <Check className="size-3.5 shrink-0" />}
         {session.pinned && <Pin className="size-3 shrink-0 text-primary" />}
+        <ScheduledSessionGlyph taskId={session.scheduled_task_id} recurring={session.scheduled_task_recurring} />
         <span className={cn('min-w-0 flex-1 truncate', isActive && 'font-medium')}>{session.name}</span>
       </div>
       <span className="text-xs text-muted-foreground">{formatRelativeTime(session.last_active_at)}</span>

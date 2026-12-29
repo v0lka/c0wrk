@@ -245,6 +245,12 @@ type trayMenuModel struct {
 	Rows []trayMenuRow
 }
 
+// Text equivalents of ScheduledSessionGlyph for native menu labels.
+const (
+	trayGlyphOneShot   = "⏱"
+	trayGlyphRecurring = "🔁"
+)
+
 // buildTrayMenuModel labels the live rows for the menu. projectLabels is
 // the per-refresh project-id → display-name map (ONE list read per
 // refresh, resolved by the caller): a "" or missing entry carries the
@@ -252,14 +258,20 @@ type trayMenuModel struct {
 // lookup failure — all fail soft to the bare session name, like the
 // radar's projectNameById.get() fallback). CODE rows read
 // "Project • Session", the dot-and-icon layout of ActiveSessionRow
-// flattened into one text label. A nil map is tolerated (Go map reads on
-// nil are the zero value).
+// flattened into one text label.
 func buildTrayMenuModel(rows []trayLiveRow, projectLabels map[string]string) trayMenuModel {
 	model := trayMenuModel{Rows: make([]trayMenuRow, 0, len(rows))}
 	for i := range rows {
 		label := rows[i].Session.Name
 		if name := projectLabels[rows[i].Session.ProjectID]; name != "" {
 			label = name + " • " + label
+		}
+		if rows[i].Session.ScheduledTaskID != "" {
+			glyph := trayGlyphOneShot
+			if rows[i].Session.ScheduledTaskRecurring {
+				glyph = trayGlyphRecurring
+			}
+			label = glyph + " " + label
 		}
 		model.Rows = append(model.Rows, trayMenuRow{
 			SessionID: rows[i].Session.ID,

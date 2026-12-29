@@ -541,22 +541,7 @@ func (f *FrontendAPI) SendMessage(id, text string, activeSkills, activeAgents, a
 	if e2s && goal {
 		return errors.New("E2S mode and goal mode are mutually exclusive — disable one of the toggles before sending")
 	}
-	// Defense-in-depth for the bare "/goal" command (ADR-110): a mention
-	// list threading "goal" would have PreprocessMessageText strip the
-	// leading command token as a mention before DetectAndStripGoalMode can
-	// see it, silently downgrading the send to a plain task. The frontend
-	// partition never threads "goal" when it names no catalog entry; a
-	// direct API caller (or a stale frontend) that threads it anyway must
-	// not disarm the command. A "goal" naming a real catalog entry is the
-	// documented shadowing configuration and threads unchanged
-	// (ADR-110 Decision 5).
-	activeSkills, activeAgents, activeMCPServers = f.dropGhostGoalThreading(text, activeSkills, activeAgents, activeMCPServers)
-	// Detect the leading "/goal" prefix on the POST-preprocessing text:
-	// preprocessing strips leading /-mention refs, which can expose a "/goal"
-	// hidden behind them, and the manager arms goal mode from the processed
-	// text — a raw-text check alone misses that form.
-	processed := core.PreprocessMessageText(text, activeSkills, activeAgents, activeMCPServers, "")
-	_, isGoalPrefix, _ := core.DetectAndStripGoalMode(processed)
+	activeSkills, activeAgents, activeMCPServers, isGoalPrefix := f.resolveGoalPrefix(text, activeSkills, activeAgents, activeMCPServers)
 	goalEnabled := goal || isGoalPrefix
 	// An armed /goal prefix must not slip past the exclusivity check: the
 	// manager would otherwise build a HandleOptions with BOTH Goal and E2S
@@ -727,6 +712,14 @@ func (f *FrontendAPI) dropGhostGoalThreading(text string, activeSkills, activeAg
 		return activeSkills, activeAgents, activeMCPServers
 	}
 	return skills, agents, mcpServers
+}
+
+// Leading mentions can expose a command, while a real mention named goal can shadow it.
+func (f *FrontendAPI) resolveGoalPrefix(text string, activeSkills, activeAgents, activeMCPServers []string) (skills, agents, servers []string, isGoal bool) {
+	skills, agents, servers = f.dropGhostGoalThreading(text, activeSkills, activeAgents, activeMCPServers)
+	processed := core.PreprocessMessageText(text, skills, agents, servers, "")
+	_, isGoal, _ = core.DetectAndStripGoalMode(processed)
+	return skills, agents, servers, isGoal
 }
 
 // goalNamesCatalogEntry reports whether a real agent, skill, or configured

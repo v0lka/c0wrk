@@ -6,16 +6,17 @@
 // font-medium alone, exactly like the "current" hint in the chat header.
 //
 // Layout mirrors SessionListItem's shared row: [status dot][mode icon]
-// [truncated name + overflow tooltip … flex-1] [relative time], so the two
-// lists read as one visual system. Purely presentational — every value
-// (status, mode, activity) arrives via props, keeping the row unit-testable
-// without store setup.
+// [scheduled glyph][truncated name + overflow tooltip … flex-1] [relative
+// time], so the two lists read as one visual system. Purely presentational —
+// every value (status, mode, activity) arrives via props, keeping the row
+// unit-testable without store setup.
 
 import { Code2, MessageCircle } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { formatRelativeTime } from '@/lib/formatters'
 import { EllipsisHint } from '@/components/chat/toolCards/shared/EllipsisHint'
 import { SESSION_DOT_CLASSES, SESSION_DOT_TITLES, type SessionDisplayStatus } from '@/lib/activeSessions'
+import { ScheduledSessionGlyph } from './ScheduledSessionGlyph'
 import type { SessionInfo } from '@/types/models'
 
 export interface ActiveSessionRowProps {
@@ -45,6 +46,7 @@ export function ActiveSessionRow({ session, status, isActive, isChat, projectNam
         ) : (
           <Code2 className="size-3 shrink-0" aria-label="Code session" />
         )}
+        <ScheduledSessionGlyph taskId={session.scheduled_task_id} recurring={session.scheduled_task_recurring} />
         {showProject && (
           <>
             <span className="shrink-0 text-muted-foreground">{projectName}</span>

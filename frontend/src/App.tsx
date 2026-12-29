@@ -35,6 +35,7 @@ import { useBackgroundSessionWatcher } from '@/hooks/useBackgroundSessionWatcher
 import { useShallowResync } from '@/hooks/useShallowResync'
 import { useWindowTitle } from '@/hooks/useWindowTitle'
 import { useActiveSessionsRefresh } from '@/stores/activeSessionsStore'
+import { useScheduledTasksSync } from '@/stores/scheduledStore'
 import { initSoundUnlock } from '@/lib/sound'
 import { initSystemNotifications } from '@/lib/systemNotifications'
 import { useNotificationClicks } from '@/hooks/useNotificationClicks'
@@ -144,6 +145,11 @@ function App() {
   // or that live in a different project. `activeSessionsStore.sessions` stays
   // fresh app-wide; the indicator is now a pure consumer of that store.
   useActiveSessionsRefresh()
+  // Scheduled-task list sync (initial load + project switch + the global
+  // `scheduled:changed` refetch). Mounted at the App root — the Scheduled
+  // panel (a pure view over scheduledStore) does not exist in every phase,
+  // yet the list must be current whenever it mounts.
+  useScheduledTasksSync()
   useUpdateChecker()
   // Native window title (c0wrk - Project: Session) — mounted at the root so
   // the title tracks the active context in every app phase.

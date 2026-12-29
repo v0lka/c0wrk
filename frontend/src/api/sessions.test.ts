@@ -187,3 +187,29 @@ describe('isSessionInfo: unfinished_task_status', () => {
     expect(isSessionInfo({ ...validSessionInfo, unfinished_task_status: null })).toBe(false)
   })
 })
+
+describe('isSessionInfo: scheduled_task_id', () => {
+  it('accepts payloads without the marker (ordinary sessions, older backends)', () => {
+    expect(isSessionInfo(validSessionInfo)).toBe(true)
+  })
+
+  it('accepts payloads with the marker as a string, including empty', () => {
+    expect(isSessionInfo({ ...validSessionInfo, scheduled_task_id: 'task-1' })).toBe(true)
+    expect(isSessionInfo({ ...validSessionInfo, scheduled_task_id: '' })).toBe(true)
+  })
+
+  it('accepts only booleans for a supplied recurrence flag', () => {
+    const marked = { ...validSessionInfo, scheduled_task_id: 'task-1' }
+    for (const flag of [true, false]) {
+      expect(isSessionInfo({ ...marked, scheduled_task_recurring: flag })).toBe(true)
+    }
+    for (const flag of [null, 1, 'false']) {
+      expect(isSessionInfo({ ...marked, scheduled_task_recurring: flag })).toBe(false)
+    }
+  })
+
+  it('rejects payloads where the marker is present but not a string', () => {
+    expect(isSessionInfo({ ...validSessionInfo, scheduled_task_id: 42 })).toBe(false)
+    expect(isSessionInfo({ ...validSessionInfo, scheduled_task_id: null })).toBe(false)
+  })
+})

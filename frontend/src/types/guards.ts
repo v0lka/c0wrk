@@ -1,5 +1,6 @@
 // Runtime type guards for RPC response validation.
 // These validate that data received from the Go backend matches expected shapes.
+import { isScheduleInterval } from '@/lib/scheduleInterval'
 
 import type {
     SessionInfo,
@@ -36,6 +37,13 @@ import type {
     VectorIndexDiagnosticsDump,
     DiagnosticsDump,
     VectorStoreEntry,
+    ScheduledTaskInfo,
+    ScheduledTaskRecurrence,
+    ScheduledRunInfo,
+    ScheduledRunSummary,
+    ScheduledTaskParams,
+    ScheduledTaskSaveResult,
+    ScheduledAttachmentFailure,
 } from './models'
 
 export function isObj(v: unknown): v is Record<string, unknown> {
@@ -73,12 +81,16 @@ export function isSessionInfo(v: unknown): v is SessionInfo {
     // present it must be a string status ("failed"|"in_progress"|"paused"|"").
     // workspace_binding follows the same pattern (CHAT sessions and older
     // backends omit it); when present it must carry a typed kind string.
+    // scheduled_task_id follows the same pattern (ordinary sessions and older
+    // backends omit the marker); when present it must be the task-id string.
     return isObj(v)
         && has(v, 'id', 'project_id', 'name')
         && typeof v.id === 'string'
         && typeof v.project_id === 'string'
         && typeof v.name === 'string'
         && (!('unfinished_task_status' in v) || typeof v.unfinished_task_status === 'string')
+        && (!('scheduled_task_id' in v) || typeof v.scheduled_task_id === 'string')
+        && (!('scheduled_task_recurring' in v) || typeof v.scheduled_task_recurring === 'boolean')
         && (!('workspace_binding' in v)
             || v.workspace_binding === null
             || (isObj(v.workspace_binding)
@@ -450,4 +462,136 @@ export function isModelProfilesResponse(v: unknown): v is ModelProfilesResponse 
         && isArrayOf(v.tool_groups, isModelProfilesToolGroup)
         && isArrayOf(v.protected_tools, isString)
         && isArrayOf(v.warnings, isString)
+}
+
+// --- Scheduled tasks (GetScheduledTasks / ListScheduledTaskRuns / the
+// create-update result — backend/frontend_api_scheduled.go) ---
+
+/** Guard for one recurrence blob. `kind` is the dispatch discriminator the
+ *  schedule editor switches on, so an unrecognized kind rejects the task
+ *  instead of rendering an unknown cadence; the kind-dependent fields are
+ *  optional on the wire (omitempty) and validate as their declared type
+ *  when present. */
+export function isScheduledTaskRecurrence(v: unknown): v is ScheduledTaskRecurrence {
+    return isObj(v)
+        && (v.kind === 'daily' || v.kind === 'weekly' || v.kind === 'monthly')
+        && (v.interval === undefined || isScheduleInterval(v.interval))
+        && (v.time === undefined || typeof v.time === 'string')
+        && (v.weekdays === undefined
+            || isArrayOf(v.weekdays, (n): n is number => typeof n === 'number'))
+        && (v.day_of_month === undefined || typeof v.day_of_month === 'number')
+}
+
+/** Whether v is one of the run ledger's terminal statuses (the
+ * scheduled_task_runs.status CHECK values — the badge the run list
+ * renders). */
+export function isScheduledRunStatus(v: unknown): v is ScheduledRunInfo['status'] {
+    return v === 'dispatched' || v === 'failed' || v === 'skipped'
+}
+
+/** Element guard for ListScheduledTaskRuns and the summary's `last` entry.
+ *  Every field is consumed by the run list (the session link, the started-at
+ *  date, the status badge, the failed row's `error` text) — a malformed row
+ *  rejects at the boundary instead of throwing mid-render. */
+export function isScheduledRunInfo(v: unknown): v is ScheduledRunInfo {
+    return isObj(v)
+        && typeof v.id === 'string'
+        && typeof v.task_id === 'string'
+        && typeof v.session_id === 'string'
+        && typeof v.started_at === 'string'
+        && isScheduledRunStatus(v.status)
+        && (v.error === undefined || typeof v.error === 'string')
+}
+
+/** Guard for a task's aggregated run ledger (the list card's summary):
+ *  counts are read as numbers and `last` validates as a run row when the
+ *  task has ever fired (omitempty — absent before the first firing). */
+export function isScheduledRunSummary(v: unknown): v is ScheduledRunSummary {
+    return isObj(v)
+        && typeof v.total === 'number'
+        && typeof v.dispatched === 'number'
+        && typeof v.failed === 'number'
+        && typeof v.skipped === 'number'
+        && (v.last === undefined || isScheduledRunInfo(v.last))
+}
+
+/** Guard for the sanitized params view. The backend always emits non-nil
+ *  slices (JSON [], never null — scheduledTaskParamsDTO builds each with
+ *  make/nonNilStrings), so the arrays are validated strictly; the optional
+ *  `workspace` object is checked field-wise when present (omitempty). */
+export function isScheduledTaskParams(v: unknown): v is ScheduledTaskParams {
+    return isObj(v)
+        && isArrayOf(v.active_skills, isString)
+        && isArrayOf(v.active_agents, isString)
+        && isArrayOf(v.active_mcp_servers, isString)
+        && typeof v.model_override === 'string'
+        && typeof v.reasoning_effort === 'string'
+        && (v.workspace === undefined
+            || (isObj(v.workspace)
+                && typeof v.workspace.branch === 'string'
+                && typeof v.workspace.create_branch === 'boolean'
+                && typeof v.workspace.start_point === 'string'))
+        && isArrayOf(v.workdirs, isScheduledTaskWorkDir)
+        && isArrayOf(v.attachments, isScheduledTaskAttachment)
+}
+
+/** Element guard for the workdir list of the params view: `path` is the
+ *  identity the edit dialog round-trips, `description` is rendered. */
+function isScheduledTaskWorkDir(v: unknown): v is ScheduledTaskParams['workdirs'][number] {
+    return isObj(v)
+        && typeof v.path === 'string'
+        && (v.description === undefined || typeof v.description === 'string')
+}
+
+/** Element guard for the attachment chips: metadata only (the converted
+ *  markdown and image base64 never cross this boundary), with `id` driving
+ *  the keep-list round-trip and the rest rendering the chip. */
+function isScheduledTaskAttachment(v: unknown): v is ScheduledTaskParams['attachments'][number] {
+    return isObj(v)
+        && typeof v.id === 'string'
+        && typeof v.original_name === 'string'
+        && typeof v.format === 'string'
+        && typeof v.is_image === 'boolean'
+        && typeof v.size_bytes === 'number'
+        && (v.thumbnail === undefined || typeof v.thumbnail === 'string')
+}
+
+/** Element guard for GetScheduledTasks. The identity and card-rendered
+ *  fields are type-checked (name/message_text render as React children,
+ *  timestamps feed date formatting), booleans select card affordances, and
+ *  the omitempty optional fields (next_run_at/last_run_at/recurrence)
+ *  validate as their declared type when present. `runs` and `params` are
+ *  always emitted by the backend, so a missing object is drift and rejects
+ *  the task. */
+export function isScheduledTaskInfo(v: unknown): v is ScheduledTaskInfo {
+    return isObj(v)
+        && typeof v.id === 'string'
+        && typeof v.project_id === 'string'
+        && typeof v.name === 'string'
+        && typeof v.message_text === 'string'
+        && typeof v.single_session === 'boolean'
+        && typeof v.pinned === 'boolean'
+        && typeof v.created_at === 'string'
+        && (v.next_run_at === undefined || typeof v.next_run_at === 'string')
+        && (v.last_run_at === undefined || typeof v.last_run_at === 'string')
+        && (v.recurrence === undefined || isScheduledTaskRecurrence(v.recurrence))
+        && isScheduledRunSummary(v.runs)
+        && isScheduledTaskParams(v.params)
+}
+
+/** Guard for the create/update return: the persisted task plus the
+ *  per-file freeze failures (omitempty — absent when every pick froze). */
+export function isScheduledTaskSaveResult(v: unknown): v is ScheduledTaskSaveResult {
+    return isObj(v)
+        && isScheduledTaskInfo(v.task)
+        && (v.failed_attachments === undefined
+            || isArrayOf(v.failed_attachments, isScheduledAttachmentFailure))
+}
+
+/** Element guard for the freeze-failure list: `path` names the rejected
+ *  pick, `error` is the reason — both are rendered as failure rows. */
+function isScheduledAttachmentFailure(v: unknown): v is ScheduledAttachmentFailure {
+    return isObj(v)
+        && typeof v.path === 'string'
+        && typeof v.error === 'string'
 }

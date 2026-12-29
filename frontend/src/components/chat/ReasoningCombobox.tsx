@@ -1,3 +1,4 @@
+import { useScheduledTaskEditStore } from '@/stores/scheduledTaskEditStore'
 import { useEffect, useState } from 'react'
 import { useInputModeStore } from '@/stores/inputModeStore'
 import { useConfigData } from '@/hooks/useConfigData'
@@ -34,10 +35,16 @@ import { findModelInfo } from '@/lib/modelId'
  * panel is outside the toolbar's `pointer-events-none` lock wrapper and Radix
  * would otherwise leave it open and clickable past the lock.
  */
-export function ReasoningCombobox({ disabled = false }: { disabled?: boolean }) {
-  const selectedModel = useInputModeStore((s) => s.selectedModel)
-  const selectedReasoning = useInputModeStore((s) => s.selectedReasoning)
-  const setSelectedReasoning = useInputModeStore((s) => s.setSelectedReasoning)
+export function ReasoningCombobox({ disabled = false, editing = false }: { disabled?: boolean; editing?: boolean }) {
+  const chatModel = useInputModeStore((s) => s.selectedModel)
+  const taskModel = useScheduledTaskEditStore((s) => s.model)
+  const selectedModel = editing ? taskModel : chatModel
+  const chatReasoning = useInputModeStore((s) => s.selectedReasoning)
+  const setChatReasoning = useInputModeStore((s) => s.setSelectedReasoning)
+  const taskReasoning = useScheduledTaskEditStore((s) => s.reasoning)
+  const setTaskReasoning = useScheduledTaskEditStore((s) => s.setReasoning)
+  const selectedReasoning = editing ? taskReasoning : chatReasoning
+  const setSelectedReasoning = editing ? setTaskReasoning : setChatReasoning
 
   const { allModels, defaultModel, loaded } = useConfigData()
 

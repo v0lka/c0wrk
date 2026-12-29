@@ -1,3 +1,8 @@
+import type { ScheduledTaskRecurrence } from '@/types/models'
+import { scheduleCadence } from './scheduleInterval'
+
+const WEEKDAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const
+
 export function formatDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return '0ms'
   if (ms < 1000) return `${ms}ms`
@@ -61,4 +66,60 @@ export function formatIdleCountdown(seconds: number): string {
     return `${h}h ${String(m).padStart(2, '0')}m`
   }
   return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`
+}
+
+/** Local wall-clock readout shared by the scheduled surfaces: the time alone
+ *  on the reference day, `<short month> <day>, <time>` on any other day,
+ *  with the year added when it differs from the reference year. */
+function formatLocalWallClock(iso: string, now: Date): string {
+  const date = new Date(iso)
+  const time = date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  if (sameDay) return time
+  const dateOpts: Intl.DateTimeFormatOptions =
+    date.getFullYear() === now.getFullYear()
+      ? { month: 'short', day: 'numeric' }
+      : { month: 'short', day: 'numeric', year: 'numeric' }
+  return `${date.toLocaleDateString(undefined, dateOpts)}, ${time}`
+}
+
+/** Next-firing readout of a scheduled-task row, in the user's local
+ *  wall-clock (the schedule itself is local). An absent value (a parked
+ *  task) or an unparseable timestamp reads as the em dash — the row never
+ *  breaks on a bad payload. */
+export function formatScheduledNextRun(nextRunAt: string | undefined, now: Date = new Date()): string {
+  if (nextRunAt === undefined || nextRunAt === '') return '—'
+  if (Number.isNaN(new Date(nextRunAt).getTime())) return '—'
+  return formatLocalWallClock(nextRunAt, now)
+}
+
+/** Run-history readout of one dispatch attempt's start time — the same
+ *  local wall-clock rule as the next-firing readout, for past timestamps. */
+export function formatScheduledRunTime(startedAt: string, now: Date = new Date()): string {
+  if (Number.isNaN(new Date(startedAt).getTime())) return '—'
+  return formatLocalWallClock(startedAt, now)
+}
+
+/** Recurrence readout of a scheduled task: the kind plus its kind-specific
+ *  fields (weekly weekday names, monthly day of month), in local
+ *  wall-clock. An absent recurrence is the one-shot and reads "Once". */
+export function formatScheduledRecurrence(recurrence: ScheduledTaskRecurrence | undefined): string {
+  if (recurrence === undefined) return 'Once'
+  const time = recurrence.time ?? ''
+  const cadence = scheduleCadence(recurrence.kind, recurrence.interval)
+  switch (recurrence.kind) {
+    case 'daily':
+      return `${cadence}${time ? ` ${time}` : ''}`
+    case 'weekly': {
+      const names = (recurrence.weekdays ?? [])
+        .map((wd) => (wd >= 0 && wd < WEEKDAYS_SHORT.length ? WEEKDAYS_SHORT[wd] : null))
+        .filter((name) => name != null)
+      return `${cadence}${names.length > 0 ? ` ${names.join(', ')}` : ''}${time ? ` ${time}` : ''}`
+    }
+    case 'monthly':
+      return `${cadence} day ${recurrence.day_of_month ?? ''}${time ? ` ${time}` : ''}`
+  }
 }

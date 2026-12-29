@@ -1228,6 +1228,13 @@ export interface GlobalEventMap {
    *  ListSessions / ListAllSessions (backend/frontend_api_session.go
    *  `emitSessionsChanged`). */
   readonly 'sessions:changed': void
+  /** A scheduled-task mutation landed anywhere in the app — an authoring RPC
+   *  (create/update/delete/rename/pin, backend/frontend_api_scheduled.go) or
+   *  an engine-side firing that changed the run ledger, parked a task, or
+   *  removed a fired one-shot (backend/scheduledtasks_bridge.go
+   *  `emitScheduledChanged`). No payload — consumers re-read via the
+   *  scheduled-task RPC surface. */
+  readonly 'scheduled:changed': void
   /** A config mutation was persisted via an Update* RPC (trusted git repos,
    *  the experimental toggle, LLM/search/proxy settings, …). No payload —
    *  consumers re-read via GetConfig (backend/frontend_api_config.go

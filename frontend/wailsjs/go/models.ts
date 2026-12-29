@@ -2502,6 +2502,354 @@ export namespace backend {
 	        this.paths = source["paths"];
 	    }
 	}
+	export class ScheduledTaskAttachmentDTO {
+	    id: string;
+	    original_name: string;
+	    format: string;
+	    is_image: boolean;
+	    size_bytes: number;
+	    thumbnail?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ScheduledTaskAttachmentDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.original_name = source["original_name"];
+	        this.format = source["format"];
+	        this.is_image = source["is_image"];
+	        this.size_bytes = source["size_bytes"];
+	        this.thumbnail = source["thumbnail"];
+	    }
+	}
+	export class ScheduledTaskWorkDirDTO {
+	    path: string;
+	    description?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ScheduledTaskWorkDirDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.description = source["description"];
+	    }
+	}
+	export class ScheduledTaskWorkspaceDTO {
+	    branch: string;
+	    create_branch: boolean;
+	    start_point: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ScheduledTaskWorkspaceDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.branch = source["branch"];
+	        this.create_branch = source["create_branch"];
+	        this.start_point = source["start_point"];
+	    }
+	}
+	export class ScheduledTaskParamsDTO {
+	    active_skills: string[];
+	    active_agents: string[];
+	    active_mcp_servers: string[];
+	    model_override: string;
+	    reasoning_effort: string;
+	    workspace?: ScheduledTaskWorkspaceDTO;
+	    workdirs: ScheduledTaskWorkDirDTO[];
+	    attachments: ScheduledTaskAttachmentDTO[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ScheduledTaskParamsDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.active_skills = source["active_skills"];
+	        this.active_agents = source["active_agents"];
+	        this.active_mcp_servers = source["active_mcp_servers"];
+	        this.model_override = source["model_override"];
+	        this.reasoning_effort = source["reasoning_effort"];
+	        this.workspace = this.convertValues(source["workspace"], ScheduledTaskWorkspaceDTO);
+	        this.workdirs = this.convertValues(source["workdirs"], ScheduledTaskWorkDirDTO);
+	        this.attachments = this.convertValues(source["attachments"], ScheduledTaskAttachmentDTO);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ScheduledTaskRunDTO {
+	    id: string;
+	    task_id: string;
+	    session_id: string;
+	    // Go type: time
+	    started_at: any;
+	    status: string;
+	    error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ScheduledTaskRunDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.task_id = source["task_id"];
+	        this.session_id = source["session_id"];
+	        this.started_at = this.convertValues(source["started_at"], null);
+	        this.status = source["status"];
+	        this.error = source["error"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ScheduledTaskRunSummaryDTO {
+	    total: number;
+	    dispatched: number;
+	    failed: number;
+	    skipped: number;
+	    last?: ScheduledTaskRunDTO;
+	
+	    static createFrom(source: any = {}) {
+	        return new ScheduledTaskRunSummaryDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.total = source["total"];
+	        this.dispatched = source["dispatched"];
+	        this.failed = source["failed"];
+	        this.skipped = source["skipped"];
+	        this.last = this.convertValues(source["last"], ScheduledTaskRunDTO);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ScheduledTaskRecurrenceDTO {
+	    kind: string;
+	    interval?: number;
+	    time?: string;
+	    weekdays?: number[];
+	    day_of_month?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ScheduledTaskRecurrenceDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.kind = source["kind"];
+	        this.interval = source["interval"];
+	        this.time = source["time"];
+	        this.weekdays = source["weekdays"];
+	        this.day_of_month = source["day_of_month"];
+	    }
+	}
+	export class ScheduledTaskDTO {
+	    id: string;
+	    project_id: string;
+	    name: string;
+	    message_text: string;
+	    // Go type: time
+	    next_run_at?: any;
+	    recurrence?: ScheduledTaskRecurrenceDTO;
+	    single_session: boolean;
+	    pinned: boolean;
+	    // Go type: time
+	    created_at: any;
+	    // Go type: time
+	    last_run_at?: any;
+	    runs: ScheduledTaskRunSummaryDTO;
+	    params: ScheduledTaskParamsDTO;
+	
+	    static createFrom(source: any = {}) {
+	        return new ScheduledTaskDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.project_id = source["project_id"];
+	        this.name = source["name"];
+	        this.message_text = source["message_text"];
+	        this.next_run_at = this.convertValues(source["next_run_at"], null);
+	        this.recurrence = this.convertValues(source["recurrence"], ScheduledTaskRecurrenceDTO);
+	        this.single_session = source["single_session"];
+	        this.pinned = source["pinned"];
+	        this.created_at = this.convertValues(source["created_at"], null);
+	        this.last_run_at = this.convertValues(source["last_run_at"], null);
+	        this.runs = this.convertValues(source["runs"], ScheduledTaskRunSummaryDTO);
+	        this.params = this.convertValues(source["params"], ScheduledTaskParamsDTO);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ScheduledTaskInput {
+	    project_id: string;
+	    name: string;
+	    message_text: string;
+	    next_run_at: string;
+	    recurrence?: ScheduledTaskRecurrenceDTO;
+	    single_session: boolean;
+	    active_skills: string[];
+	    active_agents: string[];
+	    active_mcp_servers: string[];
+	    model_override: string;
+	    reasoning_effort: string;
+	    workspace?: ScheduledTaskWorkspaceDTO;
+	    workdirs: ScheduledTaskWorkDirDTO[];
+	    keep_attachment_ids?: string[];
+	    origin_session_id?: string;
+	    new_attachment_paths?: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ScheduledTaskInput(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.project_id = source["project_id"];
+	        this.name = source["name"];
+	        this.message_text = source["message_text"];
+	        this.next_run_at = source["next_run_at"];
+	        this.recurrence = this.convertValues(source["recurrence"], ScheduledTaskRecurrenceDTO);
+	        this.single_session = source["single_session"];
+	        this.active_skills = source["active_skills"];
+	        this.active_agents = source["active_agents"];
+	        this.active_mcp_servers = source["active_mcp_servers"];
+	        this.model_override = source["model_override"];
+	        this.reasoning_effort = source["reasoning_effort"];
+	        this.workspace = this.convertValues(source["workspace"], ScheduledTaskWorkspaceDTO);
+	        this.workdirs = this.convertValues(source["workdirs"], ScheduledTaskWorkDirDTO);
+	        this.keep_attachment_ids = source["keep_attachment_ids"];
+	        this.origin_session_id = source["origin_session_id"];
+	        this.new_attachment_paths = source["new_attachment_paths"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	
+	
+	
+	export class ScheduledTaskSaveResult {
+	    task: ScheduledTaskDTO;
+	    failed_attachments?: session.AttachmentFailure[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ScheduledTaskSaveResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.task = this.convertValues(source["task"], ScheduledTaskDTO);
+	        this.failed_attachments = this.convertValues(source["failed_attachments"], session.AttachmentFailure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	
 	export class SearchRequest {
 	    query: string;
 	    top_k: number;
@@ -4236,6 +4584,20 @@ export namespace session {
 		    return a;
 		}
 	}
+	export class AttachmentFailure {
+	    path: string;
+	    error: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AttachmentFailure(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.error = source["error"];
+	    }
+	}
 	export class AttachmentInfo {
 	    id: string;
 	    original_name: string;
@@ -4399,6 +4761,8 @@ export namespace session {
 	    fill_percent: number;
 	    has_unfinished_task: boolean;
 	    unfinished_task_status: string;
+	    scheduled_task_id?: string;
+	    scheduled_task_recurring?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new SessionInfo(source);
@@ -4422,6 +4786,8 @@ export namespace session {
 	        this.fill_percent = source["fill_percent"];
 	        this.has_unfinished_task = source["has_unfinished_task"];
 	        this.unfinished_task_status = source["unfinished_task_status"];
+	        this.scheduled_task_id = source["scheduled_task_id"];
+	        this.scheduled_task_recurring = source["scheduled_task_recurring"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

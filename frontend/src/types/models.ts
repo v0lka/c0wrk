@@ -70,6 +70,9 @@ export interface SessionInfo {
    *  sessions and payloads from older backends — isSessionInfo admits the
    *  field's absence. */
   readonly workspace_binding?: WorkspaceBinding
+  /** Historical origin, independent of the current scheduled task list. */
+  readonly scheduled_task_id?: string
+  readonly scheduled_task_recurring?: boolean
 }
 
 
@@ -2024,3 +2027,160 @@ export interface GitPanelFocus {
 
 /** Well-known id of the "No Project" pseudo-project (CHAT mode). */
 export const NO_PROJECT_ID = '__no_project__'
+
+// ---------------------------------------------------------------------------
+// Scheduled tasks (mirrors backend ScheduledTask* DTOs —
+// backend/frontend_api_scheduled.go; see specs/contracts/desktop-frontend.md)
+// ---------------------------------------------------------------------------
+
+/** Recurrence cadence kind of a scheduled task. An empty kind (a nil/absent
+ *  recurrence on the wire) is a ONE-SHOT: the task fires once at
+ *  next_run_at and is then removed. */
+export type ScheduledTaskRecurrenceKind = 'daily' | 'weekly' | 'monthly'
+
+/** The schedule wire form — the mirror of the engine's recurrence blob.
+ *  Field usage is kind-dependent: `time` carries the wall-clock, `weekdays`
+ *  is weekly-only (0=Sunday..6=Saturday), `day_of_month` is monthly-only
+ *  (1..31, clamped to the month by the backend). */
+export interface ScheduledTaskRecurrence {
+  readonly kind: ScheduledTaskRecurrenceKind
+  /** Calendar step; absent on legacy schedules (every unit). */
+  readonly interval?: number
+  /** "HH:MM", 24-hour local wall-clock. */
+  readonly time?: string
+  /** weekly: 0=Sunday..6=Saturday. */
+  readonly weekdays?: readonly number[]
+  /** monthly: 1..31 (clamped to the month). */
+  readonly day_of_month?: number
+}
+
+/** The frozen send-time workspace choice (ADR-091) — applied only to
+ *  sessions a firing creates. */
+export interface ScheduledTaskWorkspace {
+  readonly branch: string
+  readonly create_branch: boolean
+  readonly start_point: string
+}
+
+/** One frozen session-scoped auxiliary working directory, inserted into the
+ *  firing's target session best-effort. */
+export interface ScheduledTaskWorkDir {
+  readonly path: string
+  readonly description?: string
+}
+
+/** One frozen attachment chip — metadata only: the converted markdown and
+ *  the image base64 never cross the RPC boundary (they live in the params
+ *  blob the engine replays; the update keeps chips by `id`). */
+export interface ScheduledTaskAttachment {
+  readonly id: string
+  readonly original_name: string
+  /** Document extension or image media subtype. */
+  readonly format: string
+  readonly is_image: boolean
+  readonly size_bytes: number
+  /** JPEG data URI for image chips. */
+  readonly thumbnail?: string
+}
+
+/** Sanitized view of a task's frozen send bundle — everything the edit
+ *  dialog needs to round-trip the task except the frozen content. */
+export interface ScheduledTaskParams {
+  readonly active_skills: readonly string[]
+  readonly active_agents: readonly string[]
+  readonly active_mcp_servers: readonly string[]
+  readonly model_override: string
+  readonly reasoning_effort: string
+  readonly workspace?: ScheduledTaskWorkspace
+  readonly workdirs: readonly ScheduledTaskWorkDir[]
+  readonly attachments: readonly ScheduledTaskAttachment[]
+}
+
+/** Terminal status of one dispatch attempt (the run ledger's CHECK values). */
+export type ScheduledRunStatus = 'dispatched' | 'failed' | 'skipped'
+
+/** One dispatch-attempt ledger row (ListScheduledTaskRuns element). */
+export interface ScheduledRunInfo {
+  readonly id: string
+  readonly task_id: string
+  /** The session the send landed in (empty when none was created). */
+  readonly session_id: string
+  /** RFC3339 timestamp of the attempt. */
+  readonly started_at: string
+  readonly status: ScheduledRunStatus
+  /** Failure reason, present only on failed attempts. */
+  readonly error?: string
+}
+
+/** Aggregated run ledger of one task (the list card's summary view):
+ *  attempt counts by terminal status plus the newest attempt. */
+export interface ScheduledRunSummary {
+  readonly total: number
+  readonly dispatched: number
+  readonly failed: number
+  readonly skipped: number
+  readonly last?: ScheduledRunInfo
+}
+
+/** One task of GetScheduledTasks (the list-card view). A nil `next_run_at`
+ *  (absent on the wire) means "parked" — not currently scheduled. */
+export interface ScheduledTaskInfo {
+  readonly id: string
+  readonly project_id: string
+  readonly name: string
+  readonly message_text: string
+  /** First/next firing, RFC3339. Absent when the task is parked. */
+  readonly next_run_at?: string
+  /** Absent for a one-shot task. */
+  readonly recurrence?: ScheduledTaskRecurrence
+  readonly single_session: boolean
+  readonly pinned: boolean
+  readonly created_at: string
+  /** Newest previous firing, RFC3339. Absent before the first firing. */
+  readonly last_run_at?: string
+  readonly runs: ScheduledRunSummary
+  readonly params: ScheduledTaskParams
+}
+
+/** One file that could not be frozen at create/update time. Partial success
+ *  is by design (the AttachFiles contract): a failed pick never blocks the
+ *  others; the UI surfaces the failures and the task stands with the
+ *  successfully frozen set. */
+export interface ScheduledAttachmentFailure {
+  readonly path: string
+  readonly error: string
+}
+
+/** The create/update return: the persisted task plus the per-file
+ *  attachment-freeze failures. */
+export interface ScheduledTaskSaveResult {
+  readonly task: ScheduledTaskInfo
+  readonly failed_attachments?: readonly ScheduledAttachmentFailure[]
+}
+
+/** The create/update payload: the task's schedule and frozen send.
+ *  `next_run_at` is RFC3339 and names the FIRST firing (the UI derives it
+ *  from the schedule); a nil/empty-kind `recurrence` is a one-shot. An empty
+ *  `name` is derived from the message by the backend. Attachments freeze
+ *  from three sources, merged ID-deduped: the retained set (update:
+ *  `keep_attachment_ids` of the existing frozen attachments), the origin
+ *  session's pending snapshot (`origin_session_id`), and
+ *  `new_attachment_paths` converted at save time. */
+export interface ScheduledTaskInput {
+  project_id: string
+  name: string
+  message_text: string
+  next_run_at: string
+  recurrence?: ScheduledTaskRecurrence
+  single_session: boolean
+  active_skills: string[]
+  active_agents: string[]
+  active_mcp_servers: string[]
+  model_override: string
+  reasoning_effort: string
+  workspace?: ScheduledTaskWorkspace
+  workdirs: ScheduledTaskWorkDir[]
+  keep_attachment_ids?: string[]
+  origin_session_id?: string
+  new_attachment_paths?: string[]
+}

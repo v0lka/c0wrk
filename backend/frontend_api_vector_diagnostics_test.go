@@ -187,6 +187,7 @@ func TestDumpVectorIndexDiagnostics_IdleRootWritesWithoutBuilding(t *testing.T) 
 // contract. A live 5-minute stall cannot be forced against a real pass here.
 func TestRootCallbacks_OnStallChangeEmitsFocusedFullSnapshot(t *testing.T) {
 	h := newVectorWorktreeHarness(t)
+	waitForMonitor := watchVectorMonitorStart(t, h)
 
 	focus := h.proj.WorkspacePath
 	if err := h.api.SetGitPanelFocus(""); err != nil {
@@ -197,6 +198,7 @@ func TestRootCallbacks_OnStallChangeEmitsFocusedFullSnapshot(t *testing.T) {
 		t.Fatalf("focus manager: %v", err)
 	}
 	waitForVectorBranch(t, mgr, "main")
+	waitForMonitor()
 
 	var emitted []VectorIndexStatus
 	h.api.emitEvent = func(event string, data ...any) {

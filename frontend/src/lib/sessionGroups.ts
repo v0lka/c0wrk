@@ -19,6 +19,11 @@ import type { SessionInfo, WorkspaceBinding } from '@/types/models'
 export const MANAGED_SECTION_KEY = 'managed'
 export const LOCAL_SECTION_KEY = 'local'
 export const ARCHIVED_SECTION_KEY = 'archived'
+/** Collapse key of the SCHEDULED section — the scheduled-task rows rendered
+ *  ABOVE the Archived section in both session-list surfaces (the CODE
+ *  selector's CollapsibleSectionHeader and the CHAT list's plain toggle).
+ *  Unlike `archived`, the section starts EXPANDED. */
+export const SCHEDULED_SECTION_KEY = 'scheduled'
 
 /** Collapse key of the managed branch group for the given branch name. */
 export function branchGroupKey(branch: string): string {

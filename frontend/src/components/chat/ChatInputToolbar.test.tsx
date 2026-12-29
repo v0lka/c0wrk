@@ -8,6 +8,8 @@ import { GOAL_BLOCKED_BY_MODEL_PROFILES_REASON } from '@/lib/goalGate'
 import type { ChatInputController } from '@/hooks/useChatInputController'
 import { useInputModeStore } from '@/stores/inputModeStore'
 import { useChatStore } from '@/stores/chatStore'
+import { useScheduleDraftStore } from '@/stores/scheduleDraftStore'
+import { defaultScheduleDraft } from '@/lib/scheduleDraft'
 
 // Mock the config hook so the comboboxes render synchronously with a
 // reasoning-capable model, without touching the Wails backend.
@@ -32,6 +34,15 @@ vi.mock('@/hooks/useConfigData', () => ({
 vi.mock('@/hooks/useAttachmentsInput', () => ({
   useAttachmentsInput: () => ({ handleAttach: vi.fn() }),
 }) as unknown as typeof import('@/hooks/useAttachmentsInput'))
+
+// The toolbar mounts the schedule dialog, whose 1-shot name suggestion goes
+// through the Wails bindings (unavailable in jsdom). Mock the whole API
+// module — the dialog's own test file owns the suggestion behavior.
+vi.mock('@/api/scheduled', () => ({
+  suggestScheduledTaskTitle: vi.fn(),
+  createScheduledTask: vi.fn(),
+  updateScheduledTask: vi.fn(),
+}))
 
 // E2SToggle (rendered by the toolbar) consults the experimental gate through
 // this hook, whose real implementation fetches the config via the Wails
@@ -67,6 +78,7 @@ function makeController(overrides: Partial<ChatInputController>): ChatInputContr
     pausing: false,
     compacting: false,
     attachmentsUploading: false,
+    scheduleSaving: false,
     mode: 'chat',
     setMode: vi.fn(),
     height: 200,
@@ -76,6 +88,7 @@ function makeController(overrides: Partial<ChatInputController>): ChatInputContr
     activeSessionId: null,
     handleSend: vi.fn(),
     handleOptimize: vi.fn(),
+    handleScheduleSave: vi.fn(),
     handlePause: vi.fn(),
     handleResume: vi.fn(),
     cancel: vi.fn(),
@@ -137,6 +150,9 @@ beforeEach(() => {
   // seed exactly the state they assert on.
   useChatStore.setState({ unfinishedTaskStatus: {} })
   modelProfilesGate.blocked = false
+  // The schedule arming is per-test state (the morphing tests drive it
+  // through the store, the same way the production toolbar does).
+  useScheduleDraftStore.setState({ armed: null, dialogOpen: false, pending: null })
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
@@ -352,5 +368,139 @@ describe('ChatInputToolbar mode segments', () => {
     for (const value of ['chat', 'terminal', 'search']) {
       expect(segment(value).disabled).toBe(true)
     }
+  })
+})
+
+// --- Scheduled-task arming (the Send→Clock morph + the calendar entry) ---
+
+/** Arm a fresh 'new' schedule through the store (the production flow:
+ *  dialog confirm → armed). */
+function armNew(sessionId: string | null = 's1'): void {
+  act(() => {
+    const st = useScheduleDraftStore.getState()
+    st.openForNew(sessionId)
+    st.confirm(defaultScheduleDraft(new Date()))
+  })
+}
+
+describe('ChatInputToolbar scheduled-task arming', () => {
+  const calendarButton = (): HTMLButtonElement => {
+    const btn = container.querySelector<HTMLButtonElement>('button[data-testid="schedule-task-button"]')
+    expect(btn).not.toBeNull()
+    return btn as HTMLButtonElement
+  }
+
+  it('renders the calendar button with the Schedule task hint and opens the dialog on click', () => {
+    renderToolbar({ hasContent: true, activeSessionId: 's1' })
+    expect(calendarButton().title).toBe('Schedule task')
+    expect(calendarButton().disabled).toBe(false)
+    act(() => {
+      calendarButton().dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(useScheduleDraftStore.getState().dialogOpen).toBe(true)
+    expect(useScheduleDraftStore.getState().pending?.kind).toBe('new')
+    expect(useScheduleDraftStore.getState().pending?.originSessionId).toBe('s1')
+    // The dialog itself (a portal on document.body) is visible.
+    expect(document.querySelector('[data-testid="schedule-dialog"]')).not.toBeNull()
+  })
+
+  it('disables the calendar button while the draft is empty (nothing to schedule)', () => {
+    renderToolbar({ hasContent: false })
+    expect(calendarButton().disabled).toBe(true)
+  })
+
+  it('morphs the Send button into the save-Clock while a schedule is armed', () => {
+    armNew('s1')
+    renderToolbar({ hasContent: true, activeSessionId: 's1' })
+    expect(container.querySelector('button[aria-label="Send message"]')).toBeNull()
+    const clock = container.querySelector<HTMLButtonElement>('button[data-testid="schedule-save-button"]')
+    expect(clock).not.toBeNull()
+    expect(clock?.title).toBe('Save scheduled task')
+    // The armed summary names what the Clock will freeze.
+    const hint = container.querySelector('[data-testid="schedule-armed-hint"]')
+    expect(hint?.textContent).toMatch(/^Once · /)
+  })
+
+  it('routes the Clock click to handleScheduleSave, never to handleSend', () => {
+    armNew('s1')
+    const handleSend = vi.fn()
+    const handleScheduleSave = vi.fn()
+    renderToolbar({ hasContent: true, activeSessionId: 's1', handleSend, handleScheduleSave })
+    const clock = container.querySelector<HTMLButtonElement>('button[data-testid="schedule-save-button"]')!
+    act(() => {
+      clock.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(handleScheduleSave).toHaveBeenCalledTimes(1)
+    expect(handleSend).not.toHaveBeenCalled()
+  })
+
+  it('disables the Clock (spinner state) while the save is in flight', () => {
+    armNew('s1')
+    renderToolbar({ hasContent: true, activeSessionId: 's1', scheduleSaving: true })
+    const clock = container.querySelector<HTMLButtonElement>('button[data-testid="schedule-save-button"]')!
+    expect(clock.disabled).toBe(true)
+  })
+
+  it('keeps the Clock enabled without draft content for an armed EDIT (the message round-trips)', () => {
+    act(() => {
+      const st = useScheduleDraftStore.getState()
+      st.openForEdit('t1')
+      st.confirm(defaultScheduleDraft(new Date()))
+    })
+    renderToolbar({ hasContent: false, activeSessionId: 's1' })
+    const clock = container.querySelector<HTMLButtonElement>('button[data-testid="schedule-save-button"]')!
+    expect(clock.disabled).toBe(false)
+  })
+
+  it('returns the plain Send button without sending when Remove schedule is clicked', async () => {
+    armNew('s1')
+    const handleSend = vi.fn()
+    const handleScheduleSave = vi.fn()
+    renderToolbar({ hasContent: true, activeSessionId: 's1', handleSend, handleScheduleSave })
+    expect(container.querySelector('button[data-testid="schedule-save-button"]')).not.toBeNull()
+    await act(async () => calendarButton().click())
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="schedule-remove"]')!.click())
+    expect(handleSend).not.toHaveBeenCalled()
+    expect(handleScheduleSave).not.toHaveBeenCalled()
+    expect(container.querySelector('button[aria-label="Send message"]')).not.toBeNull()
+    expect(container.querySelector('button[data-testid="schedule-save-button"]')).toBeNull()
+    expect(container.querySelector('[data-testid="schedule-armed-hint"]')).toBeNull()
+  })
+
+  it('re-opens the dialog from the armed state (adjust, not re-arm)', () => {
+    armNew('s1')
+    renderToolbar({ hasContent: true, activeSessionId: 's1' })
+    act(() => {
+      calendarButton().dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    const st = useScheduleDraftStore.getState()
+    expect(st.dialogOpen).toBe(true)
+    // The armed schedule SURVIVES the re-open (cancel keeps it armed).
+    expect(st.armed).not.toBeNull()
+    act(() => {
+      st.cancelDialog()
+    })
+    expect(useScheduleDraftStore.getState().armed).not.toBeNull()
+    expect(useScheduleDraftStore.getState().dialogOpen).toBe(false)
+  })
+})
+
+describe('ChatInputToolbar schedule availability across project modes', () => {
+  const scheduleButton = (): HTMLButtonElement => {
+    const btn = container.querySelector<HTMLButtonElement>('button[data-testid="schedule-task-button"]')
+    expect(btn).not.toBeNull()
+    return btn as HTMLButtonElement
+  }
+
+  it('offers scheduling in both CHAT (No Project row) and CODE contexts — the input lock is the only gate', () => {
+    // CHAT context: the No Project pseudo-project is active (isNoProject
+    // false, a resolvable project id for the save).
+    renderToolbar({ hasContent: true, activeSessionId: 's-chat', isNoProject: false })
+    expect(scheduleButton().disabled).toBe(false)
+  })
+
+  it('blocks scheduling while NO project is selected at all (the save needs a project)', () => {
+    renderToolbar({ hasContent: true, isNoProject: true, isInputDisabled: true })
+    expect(scheduleButton().disabled).toBe(true)
   })
 })

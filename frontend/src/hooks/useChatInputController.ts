@@ -1,21 +1,27 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useProjectStore } from '@/stores/projectStore'
 import { useChatStore } from '@/stores/chatStore'
 import { useInputModeStore, type InputMode } from '@/stores/inputModeStore'
 import { useChatInputStore, getInputState, NULL_SESSION_KEY } from '@/stores/chatInputStore'
 import { useAttachmentsStore, useHasActiveUploads } from '@/stores/attachmentsStore'
+import { useScheduleDraftStore } from '@/stores/scheduleDraftStore'
+import { useScheduledStore } from '@/stores/scheduledStore'
 import { useMessageSender } from '@/hooks/useMessageSender'
 import { useChatEditor, type ChatEditorAPI, type ChatSuggestionNavAction } from '@/hooks/useChatEditor'
 import { usePasteHandler } from '@/hooks/usePasteHandler'
-import { extractRefs, partitionRefs } from '@/lib/parseReferences'
+import { extractRefs, partitionRefs, type PartitionedRefs } from '@/lib/parseReferences'
+import { fetchMentionCatalog } from '@/lib/mentionCatalog'
 import { listCommands } from '@/api/commands'
 import { parseLeadingCommandToken, resolveLeadingCommand, expandCommand } from '@/lib/commandsExpand'
-import { mentionableNamesInContext } from '@/lib/capabilityModes'
-import { sessionKindForSession } from '@/lib/sessionKind'
+import { buildRecurrence, computeNextRunAt } from '@/lib/scheduleDraft'
 import { resolveUnfinishedStatus } from '@/lib/activeSessions'
 import { optimizePrompt } from '@/api/prompt'
 import { pauseSession, resumeSession } from '@/api/chat'
+import { createScheduledTask, updateScheduledTask } from '@/api/scheduled'
+import { listSessionWorkDirectories } from '@/api/workdirs'
+import { pendingWorkspaceToWire, useSessionWorkspaceStore } from '@/stores/sessionWorkspaceStore'
+import { NO_PROJECT_ID } from '@/types/models'
 import {
   buildSuggestionPlaceholderNode,
   computeChatInputDisabled,
@@ -29,10 +35,28 @@ import { usePromptSuggestions, usePromptSelectedIndex, usePromptSuggestionsStore
 import { usePromptSuggestionsSync } from '@/hooks/usePromptSuggestionsSync'
 import { ensureActiveSession } from '@/lib/ensureActiveSession'
 import { listAgents } from '@/api/agents'
-import { listSkills } from '@/api/skills'
-import { getCapabilityModes } from '@/api/capabilities'
-import { getMCPMentionableServers, mentionableMCPNames } from '@/api/mcp'
 import { logger } from '@/lib/logger'
+import type { ScheduledTaskInput } from '@/types/models'
+
+/** Partition a message's /-refs for a scheduled-task save — the send path's
+ *  partitioning rules (the shared fail-open catalog fetch, the
+ *  session-kind-aware capability filter) WITHOUT the custom-command
+ *  expansion: a scheduled message freezes verbatim, and the backend strips
+ *  the threaded mentions at dispatch time. Ambiguous plain refs stay in the
+ *  result's `ambiguous` list for the caller to surface and abort on. */
+export async function partitionScheduleMentions(text: string, originSessionId: string | null): Promise<PartitionedRefs> {
+  const refs = extractRefs(text)
+  let agentNames: string[] = []
+  let skillNames: string[] = []
+  let mcpNames: string[] = []
+  if (refs.some((r) => !r.qualified)) {
+    const catalog = await fetchMentionCatalog(originSessionId)
+    agentNames = catalog.agentNames
+    skillNames = catalog.skillNames
+    mcpNames = catalog.mcpNames
+  }
+  return partitionRefs(refs, agentNames, skillNames, mcpNames)
+}
 
 // useChatInputController owns the editor lifecycle, send/optimize state and
 // auto-dismiss for the chat input. The component (ChatInput.tsx) becomes a
@@ -58,6 +82,11 @@ export interface ChatInputController {
   compacting: boolean
   /** Attachment uploads in flight for the active session (send is locked). */
   attachmentsUploading: boolean
+  /** True while a scheduled-task save (Create/UpdateScheduledTask) is in
+   *  flight — the morphed save button renders a spinner. */
+  scheduleSaving: boolean
+  /** Present only on the session-free scheduled task editor. */
+  taskEdit?: { id: string; pickFiles: () => Promise<void>; removeSchedule: () => Promise<void> }
 
   // Mode
   mode: InputMode
@@ -76,6 +105,9 @@ export interface ChatInputController {
   // await settlement; UI onClick handlers may ignore it).
   handleSend: () => Promise<void>
   handleOptimize: () => Promise<void>
+  /** Save the armed schedule (the toolbar's morphed Send→Clock button) —
+   *  Create/UpdateScheduledTask, bypassing the send flow entirely. */
+  handleScheduleSave: () => Promise<void>
   handlePause: () => void
   handleResume: () => void
   cancel: () => void
@@ -413,41 +445,16 @@ export function useChatInputController(): ChatInputController {
     // a plain ref never partitions into a mention it could not enable — the
     // same view the completion offered for this input (the backend drops
     // disabled mentions anyway; this keeps the client honest about it).
+    // fetchMentionCatalog (lib/mentionCatalog) is the shared fail-open fetch
+    // — the scheduled-task save partitions refs through the same rules.
     let agentNames: string[] = []
     let skillNames: string[] = []
     let mcpNames: string[] = []
     if (refs.some((r) => !r.qualified)) {
-      const kind = sessionKindForSession(originSessionId)
-      const [agentCatalog, skillCatalog, mcpCatalog, caps] = await Promise.all([
-        listAgents()
-          .then((l) => l.map((a) => a.name))
-          .catch((err) => {
-            logger.warn('Could not load agent catalog for ref partitioning; treating plain refs as skills:', err)
-            return []
-          }),
-        listSkills()
-          .then((l) => l.map((s) => s.name))
-          .catch((err) => {
-            logger.warn('Could not load skill catalog for ref partitioning; treating plain refs as skills:', err)
-            return []
-          }),
-        getMCPMentionableServers()
-          .then((servers) => mentionableMCPNames(servers, kind))
-          .catch((err) => {
-            logger.warn('Could not load MCP servers for ref partitioning; treating plain refs as skills:', err)
-            return []
-          }),
-        // A failed capabilities fetch must not hide anything (a mention of a
-        // disabled capability is dropped server-side; failing OPEN here keeps
-        // a transient RPC error from silently rerouting the user's refs).
-        getCapabilityModes().catch((err) => {
-          logger.warn('Could not load capability modes for ref partitioning; offering all catalogs:', err)
-          return null
-        }),
-      ])
-      agentNames = mentionableNamesInContext(agentCatalog, caps?.agents, kind)
-      skillNames = mentionableNamesInContext(skillCatalog, caps?.skills, kind)
-      mcpNames = mcpCatalog
+      const catalog = await fetchMentionCatalog(originSessionId)
+      agentNames = catalog.agentNames
+      skillNames = catalog.skillNames
+      mcpNames = catalog.mcpNames
     }
     // ADR-096: leading-command invocation. A token at the very start that
     // resolves to a command REPLACES the message with the expanded template
@@ -555,6 +562,7 @@ export function useChatInputController(): ChatInputController {
       } else {
         await send(effectiveText, skills, mergedAgents, mcpServers, originSessionId)
       }
+
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       // Both the error and the restored text are keyed to the session the
@@ -567,7 +575,6 @@ export function useChatInputController(): ChatInputController {
       writeTextToSession(originSessionId, messageText)
     }
   }, [editor, send, activeSessionId, writeTextToSession])
-  handleSendHolder.current = handleSend
 
   // Cooperatively pause the running task. The executor stops at the next step
   // boundary, so the pause is NOT instantaneous — the ReAct loop keeps
@@ -683,6 +690,149 @@ export function useChatInputController(): ChatInputController {
     }
   }, [editor, writeTextToSession])
 
+  // Save the armed schedule — the toolbar's morphed Send→Clock button. This
+  // BYPASSES handleSend entirely: no task starts, no optimistic user card.
+  // For a NEW task the current draft text, its partitioned mentions, the
+  // toolbar's model/reasoning selections and the origin session's pending
+  // attachments freeze into the task (the backend's scheduled:changed event
+  // then refreshes the Scheduled list); the input clears — the draft was
+  // consumed by the freeze. For an EDIT the task's own frozen send
+  // round-trips (message, mentions, model pin, workspace, workdirs,
+  // attachments by ID) and only the schedule fields change. Failures land on
+  // the dismissible send-error line (keyed to the origin session for a new
+  // arm, the active session for an edit) and the arm SURVIVES so the user
+  // can retry after fixing the cause.
+  const scheduleSavingRef = useRef(false)
+  const [scheduleSaving, setScheduleSaving] = useState(false)
+  const handleScheduleSave = useCallback(async () => {
+    const armed = useScheduleDraftStore.getState().armed
+    if (armed === null || scheduleSavingRef.current) return
+    scheduleSavingRef.current = true
+    setScheduleSaving(true)
+    // Error key: the origin session for a new arm (the same convention as
+    // send errors — a mid-await session switch keeps the failure out of an
+    // unrelated session's input); the active session for an edit arm (the
+    // edit flow owns no session context of its own).
+    const errorKey =
+      armed.kind === 'new'
+        ? armed.originSessionId ?? NULL_SESSION_KEY
+        : useSessionStore.getState().activeSessionId ?? NULL_SESSION_KEY
+    const setScheduleError = (message: string) => {
+      useChatInputStore.getState().setSendError(errorKey, message)
+    }
+    try {
+      let input: ScheduledTaskInput
+      if (armed.kind === 'new') {
+        const messageText = editor.getText().trim()
+        if (messageText === '') {
+          setScheduleError('Nothing to schedule — the draft is empty')
+          return
+        }
+        if (
+          armed.originSessionId !== null &&
+          (useAttachmentsStore.getState().uploadsBySession[armed.originSessionId]?.length ?? 0) > 0
+        ) {
+          setScheduleError('Processing attachments — save unlocks when they finish')
+          return
+        }
+        const projectId = useProjectStore.getState().activeProjectId
+        if (projectId === null) {
+          setScheduleError('Select or create a project before scheduling')
+          return
+        }
+        const origin = armed.originSessionId
+        const { selectedModel, selectedReasoning } = useInputModeStore.getState()
+        const binding = useSessionStore.getState().sessions?.find((s) => s.id === origin)?.workspace_binding
+        const pending = origin ? useSessionWorkspaceStore.getState().choices[origin] : undefined
+        const workspace = binding?.kind === 'managed_worktree' && binding.branch
+          ? { branch: binding.branch, create_branch: false, start_point: '' }
+          : pendingWorkspaceToWire(pending) ?? undefined
+        const [partitioned, dirs] = await Promise.all([
+          partitionScheduleMentions(messageText, origin),
+          origin ? listSessionWorkDirectories(origin) : [],
+        ])
+        if (useScheduleDraftStore.getState().armed !== armed) return
+        if (partitioned.ambiguous.length > 0) {
+          const list = partitioned.ambiguous.map((name) => `/${name}`).join(', ')
+          setScheduleError(
+            `Ambiguous mention: ${list} matches more than one catalog — use /agent: ${partitioned.ambiguous[0]}, /skill: ${partitioned.ambiguous[0]}, /mcp: ${partitioned.ambiguous[0]} or /command: ${partitioned.ambiguous[0]}`,
+          )
+          return
+        }
+        input = {
+          project_id: projectId,
+          name: armed.schedule.name.trim(),
+          message_text: messageText,
+          next_run_at: computeNextRunAt(armed.schedule),
+          recurrence: buildRecurrence(armed.schedule),
+          single_session: armed.schedule.singleSession,
+          active_skills: partitioned.skills,
+          active_agents: partitioned.agents,
+          active_mcp_servers: partitioned.mcpServers,
+          model_override: selectedModel ?? '',
+          reasoning_effort: selectedReasoning ?? '',
+          workspace: projectId === NO_PROJECT_ID ? undefined : workspace,
+          workdirs: dirs.map(({ path, description }) => ({ path, description })),
+          // The origin session's pending attachments freeze with the task
+          // (the backend's read-only export); the session's own staged list
+          // is left untouched.
+          origin_session_id: armed.originSessionId ?? undefined,
+        }
+        const result = await createScheduledTask(input)
+        // Partial success by design (the AttachFiles contract): surface
+        // per-file freeze failures on the dismissible line — the task stands
+        // with the successfully frozen set.
+        const failures = result.failed_attachments ?? []
+        if (failures.length > 0) {
+          setScheduleError(
+            `Attachment freeze failed: ${failures.map((f) => `${f.path} (${f.error})`).join('; ')}`,
+          )
+        }
+        // Clear the input — the draft was consumed by the freeze. Routed
+        // through writeTextToSession so the ORIGIN session's slice is
+        // cleared even if the user switched sessions mid-await.
+        writeTextToSession(armed.originSessionId, '')
+      } else {
+        const task = useScheduledStore.getState().taskById[armed.taskId ?? '']
+        if (task === undefined) {
+          setScheduleError('The scheduled task is not loaded — reopen the Scheduled list and try again')
+          return
+        }
+        input = {
+          project_id: task.project_id,
+          name: armed.schedule.name.trim(),
+          message_text: task.message_text,
+          next_run_at: computeNextRunAt(armed.schedule),
+          recurrence: buildRecurrence(armed.schedule),
+          single_session: armed.schedule.singleSession,
+          active_skills: [...task.params.active_skills],
+          active_agents: [...task.params.active_agents],
+          active_mcp_servers: [...task.params.active_mcp_servers],
+          model_override: task.params.model_override,
+          reasoning_effort: task.params.reasoning_effort,
+          workspace: task.params.workspace,
+          workdirs: [...task.params.workdirs],
+          keep_attachment_ids: task.params.attachments.map((a) => a.id),
+        }
+        await updateScheduledTask(armed.taskId ?? '', input)
+      }
+      const drafts = useScheduleDraftStore.getState()
+      if (drafts.armed === armed) drafts.disarm()
+    } catch (err) {
+      logger.error('Failed to save the scheduled task:', err)
+      const message = err instanceof Error ? err.message : String(err)
+      useChatInputStore.getState().setSendError(errorKey, message)
+    } finally {
+      scheduleSavingRef.current = false
+      setScheduleSaving(false)
+    }
+  }, [editor, writeTextToSession])
+
+  const submit = useCallback(() => useScheduleDraftStore.getState().armed
+    ? handleScheduleSave()
+    : handleSend(), [handleScheduleSave, handleSend])
+  handleSendHolder.current = submit
+
   // Auto-dismiss the optimize error (inline + banner) after a few seconds.
   // The timeout clears the ACTIVE session's error only; a stale error on a
   // background session is cleared the same way once its session is active.
@@ -728,6 +878,7 @@ export function useChatInputController(): ChatInputController {
     pausing,
     compacting,
     attachmentsUploading,
+    scheduleSaving,
     mode,
     setMode,
     height,
@@ -735,8 +886,9 @@ export function useChatInputController(): ChatInputController {
     isExpanded,
     toggleExpanded,
     activeSessionId,
-    handleSend,
+    handleSend: submit,
     handleOptimize,
+    handleScheduleSave,
     handlePause,
     handleResume,
     cancel,
