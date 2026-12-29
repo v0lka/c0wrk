@@ -13,7 +13,7 @@ Implemented (ADR-088), with v1 deltas recorded in place (each carries an inline 
 - `backend/session/persistence.go` — the `prompt_suggestions` table + lookup index (schema in ADR-088 D7), CRUD on the shared session store over `core.PromptSuggestion` rows (TEXT↔typed conversion at the SQLite boundary), including the store-level `SetPromptSuggestionStatus` (accept/dismiss persistence; no frontend caller yet)
 - `backend/session/prompt_suggest.go` — the trigger: the finish-hook outcome gate (D2), one fail-open generation pass per kind on a tracked background goroutine, atomic persistence of the pass, and the session-scoped `prompt_suggestions` event
 - `backend/frontend_api_suggestions.go` — the RPC surface: `GetPromptSuggestions` (the read-only restore getter — a `PromptSuggestionsResponse` with no error return, routed per § Read routing) and `SetPromptSuggestionsEnabled` (the config gate: persist + apply in one call)
-- `core/prompt_suggest.go` — the one-shot service call (`ServiceKindPromptSuggest`): input assembly (the D3 window, `is_nudge` filter D5, language directive D6), LLM round-trip, response parsing; owns the canonical `PromptSuggestion` row type the pipeline and the wire share
+- `core/prompt_suggest.go` — the one-shot service call (`ServiceKindPromptSuggest`): input assembly (the D3 window, `is_nudge` filter D5, the global pair-granularity transcript budget, language directive D6), LLM round-trip, response parsing; owns the canonical `PromptSuggestion` row type the pipeline and the wire share
 - `core/prompts/prompt_suggest_continuation.md` + `core/prompts/prompt_suggest_new_session.md` — the two generation prompts (embedded via `prompts.go`; a test pins every `.md` file as referenced): continuation for a session with a transcript, new-session for the project `next_task` hand-off
 - `frontend/src/api/suggestions.ts` — RPC wrappers (`@/api/*` only)
 - `frontend/src/stores/promptSuggestionsStore.ts` — single-slot active-session suggestion set + position index (`usePromptSuggestions`/`usePromptSelectedIndex` selectors); cleared on session switch/delete
@@ -41,6 +41,8 @@ const (
     nextTaskWindowSessions = 10 // D3; goal_advance reads exactly the
                                 // triggering session in v1 (cap 1, D4 delta)
     maxSuggestionsPerPass  = 3  // D7
+    promptSuggestTranscriptBudget = 12000 // bytes; the single generation-
+                                // input bound, enforced at pair granularity
 )
 ```
 
@@ -120,7 +122,9 @@ The gate reads the TYPED execution status (`result.Status`), not the completion 
 
 **v1 delta:** no `<context>` block is passed — the D3 trajectory-summary and D4 goal-condition inputs are deferred extension points; the transcripts are the whole input. Both passes run on every qualifying finish (the `goal_advance` pass always, the `next_task` pass for real project sessions — the No-Project sentinel is no project); the kind the user sees is routed at READ time by session content: `GetPromptSuggestions` serves a session with a transcript its own `goal_advance` set and an empty/brand-new session the project's freshest `next_task` set.
 
-`is_nudge` (D5): a boolean stamped into the persisted message metadata at ingestion for (a) messages injected by the resume path's `nudge` parameter (`Step.UserNudge`) and (b) live user interjections sent while a task is running (the send path stamps every non-fresh classification — `mergeIsNudgeMetadata`). **v1 delta:** short contentless continuation prompts typed by the user ("continue", "продолжай", kin) are NOT stamped — a fresh classification after a finish is never stamped, so such messages can still enter a window; stamping them needs a content classifier at ingestion and is the open D5 follow-up. The flag is metadata-only — rendering and execution never consult it; only the suggestion input builder drops it. Windows are chronological, project-scoped, and per-session bounded; no embedding retrieval in v1.
+`is_nudge` (D5): a boolean stamped into the persisted message metadata at ingestion for (a) messages injected by the resume path's `nudge` parameter (`Step.UserNudge`) and (b) live user interjections sent while a task is running (the send path stamps every non-fresh classification — `mergeIsNudgeMetadata`). **v1 delta:** short contentless continuation prompts typed by the user ("continue", "продолжай", kin) are NOT stamped — a fresh classification after a finish is never stamped, so such messages can still enter a window; stamping them needs a content classifier at ingestion and is the open D5 follow-up. The flag is metadata-only — rendering and execution never consult it; only the suggestion input builder drops it. Windows are chronological and project-scoped.
+
+The generation input is bounded by a single GLOBAL transcript budget — `promptSuggestTranscriptBudget`, 12,000 bytes of rendered transcript, a compile-time constant. It is enforced at pair granularity: a prompt→answer pair recovered from a window transcript enters the rendered transcript VERBATIM or is dropped whole — message content is never truncated, and there is no per-message cap and no per-session budget. Pairs are admitted latest-first, so the number of included pairs varies with their sizes; earlier pairs that do not fit are excluded, and the single most recent pair is always kept (it alone may exceed the budget rather than yield an empty window). A session whose pairs all fall to the budget renders no `[Session i of n]` block — headers are assigned after the trim and do not count toward it. An empty result (no complete pair) is the `errPromptSuggestEmptyWindow` error, handled fail-open. No embedding retrieval in v1.
 
 ### Read routing (`GetPromptSuggestions`)
 
@@ -167,15 +171,16 @@ Fail-open at every layer (D9): outcome-gate mismatch, empty window, LLM error/ti
 - At most one `active` suggestion set per (session, kind) exists; a fresh pass atomically stales the previous one (D7).
 - `is_nudge` messages never enter a generation window (D5).
 - `next_task` never reads beyond 10 sessions (pure recency — pinned sessions do not displace recent ones); `goal_advance` reads exactly the triggering session in v1 (D3/D4).
+- A prompt→answer pair enters the generation transcript verbatim or not at all — message content is never truncated. The single global transcript budget (12,000 bytes of rendered text) bounds the input by varying the number of included pairs, latest-first; earlier pairs that do not fit are excluded, and the single most recent pair is always kept.
 - Suggestion text matches the language of the history it was generated from (D6).
 - `↑`/`↓`/`→` are intercepted only in suggestion mode (empty input + active set); `Enter` is never captured (D8). The arrows clamp at both ends of the set (D8 v1 delta).
 - No failure in the subsystem can delay, block, or error a message send or task finish (D9).
 - The restore getter returns no error and routes by session content: a transcript session stays on its own `continuation` set (empty rather than falling through to the project window), an empty or brand-new session draws the project's freshest active `next_task` set from a newest-first scan of the same 10-session project window, and a No-Project window serves `source: "none"` with an empty set (D8/D9).
-- The only config surface is the `prompt_suggestions.enabled` gate (pointer-bool, nil = on); the 10-session window and the per-pass cap (3) remain compile-time constants (D3/D7/D9).
+- The only config surface is the `prompt_suggestions.enabled` gate (pointer-bool, nil = on); the 10-session window, the per-pass cap (3), and the global transcript budget (12,000 bytes, pair granularity) remain compile-time constants (D3/D7/D9).
 
 ## Configuration
 
-One key: `prompt_suggestions.enabled` — the opt-out the ADR deferred, shipped with the implementation. Pointer-bool per the house convention: the section or key absent reads as **on**, an explicit `false` opts out entirely (the outcome gate never fires — no generation pass, no LLM call, no store write, no event). Documented in `config.example.yaml`; toggled at runtime from Settings → General via `SetPromptSuggestionsEnabled` (persist + apply in one call, no restart); the config read path resolves the effective value through `PromptSuggestionsConfig.SuggestionsEnabled()` (nil = on). The 10-session window, the per-pass cap (3), and the fail-open posture remain compile-time constants — the gate changes nothing about boundedness.
+One key: `prompt_suggestions.enabled` — the opt-out the ADR deferred, shipped with the implementation. Pointer-bool per the house convention: the section or key absent reads as **on**, an explicit `false` opts out entirely (the outcome gate never fires — no generation pass, no LLM call, no store write, no event). Documented in `config.example.yaml`; toggled at runtime from Settings → General via `SetPromptSuggestionsEnabled` (persist + apply in one call, no restart); the config read path resolves the effective value through `PromptSuggestionsConfig.SuggestionsEnabled()` (nil = on). The 10-session window, the per-pass cap (3), the global transcript budget (12,000 bytes, pair granularity), and the fail-open posture remain compile-time constants — the gate changes nothing about boundedness.
 
 ## Extension Points
 
