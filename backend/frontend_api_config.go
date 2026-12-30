@@ -2522,7 +2522,9 @@ func (f *FrontendAPI) GetProviderTLSCertificate(req GetProviderTLSCertificateReq
 		// The global posture mirrors proxy.BuildTransport: enabled AND a URL
 		// must both be set; an enabled-but-empty proxy dials directly.
 		if f.config.Proxy.Enabled {
-			globalProxyURL = f.config.Proxy.URL
+			// Expanded like every dial-path input: the probe must parse the
+			// same URL the runtime client dials, credentials included.
+			globalProxyURL = config.ExpandEnvVars(f.config.Proxy.URL)
 		}
 		// The canonical provider list carries the raw (env-var) URLs; the
 		// expander resolves them below.

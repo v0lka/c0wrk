@@ -160,14 +160,13 @@ llm:
       # tls_fingerprint: ""
       #
       # Optional: explicit proxy for THIS provider's traffic (ADR-179):
-      #   proxy_url: "socks5://127.0.0.1:1080"   — or http:// / https://
       # Empty / omitted = the global proxy posture applies (proxy.enabled +
       # proxy.url + proxy.bypass_list). Set = this URL is the provider's
       # dial path, replacing the global proxy route for it — the URL is the
       # only switch, there is no separate on/off toggle. A tls_fingerprint
       # pin is verified on this path. Any other scheme, or a URL without a
       # host, is rejected at load.
-      # proxy_url: "socks5://127.0.0.1:1080"
+      # proxy_url: "socks5://127.0.0.1:1080"   — or http:// / https://
       #
       # Optional: automatic retry timer for this provider.
       # After a rate-limit/overload task failure the UI waits this

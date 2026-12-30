@@ -875,7 +875,12 @@ func (f *FrontendAPI) providerAuthInstanceOutboundHTTPClient(timeout time.Durati
 		return core.MisconfiguredProxyClient(err, timeout)
 	}
 	if client == nil {
-		return &http.Client{Timeout: timeout}
+		// Unreachable under BuildClient's contract ((nil, nil) only for a
+		// disabled/empty posture); a drift here must fail closed, not dial
+		// direct — same refusal shape as the build-error branch above.
+		err := errors.New("proxy.BuildClient returned no client for an enabled instance proxy_url")
+		f.log().Warn("instance proxy_url client contract violated; auth traffic refuses to dial until it resolves", "error", err)
+		return core.MisconfiguredProxyClient(err, timeout)
 	}
 	return client
 }

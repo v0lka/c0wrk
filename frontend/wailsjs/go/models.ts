@@ -501,6 +501,7 @@ export namespace backend {
 	    base_url?: string;
 	    models: string[];
 	    tls_fingerprint?: string;
+	    proxy_url?: string;
 	    auto_retry_seconds?: number;
 	    timeout_class?: string;
 	    auth_mode?: string;
@@ -516,6 +517,7 @@ export namespace backend {
 	        this.base_url = source["base_url"];
 	        this.models = source["models"];
 	        this.tls_fingerprint = source["tls_fingerprint"];
+	        this.proxy_url = source["proxy_url"];
 	        this.auto_retry_seconds = source["auto_retry_seconds"];
 	        this.timeout_class = source["timeout_class"];
 	        this.auth_mode = source["auth_mode"];
@@ -818,6 +820,7 @@ export namespace backend {
 	export class GetProviderTLSCertificateRequest {
 	    provider: string;
 	    base_url?: string;
+	    proxy_url?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new GetProviderTLSCertificateRequest(source);
@@ -827,6 +830,7 @@ export namespace backend {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.provider = source["provider"];
 	        this.base_url = source["base_url"];
+	        this.proxy_url = source["proxy_url"];
 	    }
 	}
 	export class GitPanelFocusInfo {
@@ -1054,6 +1058,7 @@ export namespace backend {
 	    tls_fingerprint?: string;
 	    auto_retry_seconds?: number;
 	    timeout_class?: string;
+	    proxy_url?: string;
 	    auth_mode?: string;
 	    auth_region?: string;
 	
@@ -1069,6 +1074,7 @@ export namespace backend {
 	        this.tls_fingerprint = source["tls_fingerprint"];
 	        this.auto_retry_seconds = source["auto_retry_seconds"];
 	        this.timeout_class = source["timeout_class"];
+	        this.proxy_url = source["proxy_url"];
 	        this.auth_mode = source["auth_mode"];
 	        this.auth_region = source["auth_region"];
 	    }
@@ -1187,6 +1193,7 @@ export namespace backend {
 	    base_url?: string;
 	    type?: string;
 	    tls_fingerprint?: string;
+	    proxy_url?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new ListProviderModelsRequest(source);
@@ -1199,6 +1206,7 @@ export namespace backend {
 	        this.base_url = source["base_url"];
 	        this.type = source["type"];
 	        this.tls_fingerprint = source["tls_fingerprint"];
+	        this.proxy_url = source["proxy_url"];
 	    }
 	}
 	export class MCPMentionableServer {
