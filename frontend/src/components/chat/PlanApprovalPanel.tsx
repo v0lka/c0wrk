@@ -1,10 +1,11 @@
-import React, { useState } from 'react'
+import React from 'react'
 import { Button } from '@/components/ui/button'
 import { Check, X, MessageSquare, ExternalLink, AlertTriangle, FileText } from 'lucide-react'
 import { emitChecked } from '@/api/runtime'
 import { PlanNoteCard } from '@/components/fileViewer/PlanNoteCard'
 import { assemblePlanFeedback, stepOrderOf } from '@/lib/planFeedback'
 import { notesOrdered, planNotesForPath, usePlanNotes, usePlanNotesStore } from '@/stores/planNotesStore'
+import { usePlanFeedbackDraftStore } from '@/stores/planFeedbackDraftStore'
 import type { DisplayItem } from '@/types/messages'
 import { getPlanReviewResolution } from '@/types/messages'
 import { useChatStore } from '@/stores/chatStore'
@@ -30,8 +31,9 @@ export const PlanApprovalPanel = React.memo(function PlanApprovalPanel({ item }:
   const requestId = item.message.metadata?.request_id as string | undefined
   const planPath = item.message.metadata?.plan_path as string | undefined
   const error = item.message.metadata?.error as string | undefined
-  const [showFeedback, setShowFeedback] = useState(false)
-  const [feedback, setFeedback] = useState('')
+  // Undefined while the Request Changes form is closed.
+  const draft = usePlanFeedbackDraftStore((s) => (requestId ? s.drafts.get(requestId) : undefined))
+  const feedback = draft ?? ''
   const { notes, editor } = usePlanNotes(planPath)
   // Chat search: the plan body is the 'content' corpus field of this item.
   const contentHighlight = useMarkdownSearchHighlight(itemKeyOf(item), 'content')
@@ -97,12 +99,15 @@ export const PlanApprovalPanel = React.memo(function PlanApprovalPanel({ item }:
         metadata: { ...item.message.metadata, error: undefined, resolved: true, decision: d },
       })
       usePlanNotesStore.getState().clearForPlan(planPath)
+      usePlanFeedbackDraftStore.getState().clearDraft(requestId)
     } else {
       useChatStore.getState().updateMessage(sessionId, item.message.id, {
         metadata: { ...item.message.metadata, error: 'Failed to send approval response' },
       })
     }
   }
+
+  const { setDraft, clearDraft } = usePlanFeedbackDraftStore.getState()
 
   const canSend = !editor && (feedback.trim().length > 0 || notes.length > 0)
 
@@ -124,7 +129,7 @@ export const PlanApprovalPanel = React.memo(function PlanApprovalPanel({ item }:
     </div>
   )
 
-  if (showFeedback) {
+  if (draft !== undefined) {
     return (
       <div className="rounded-md border border-info/30 bg-info/5 px-3 py-2">
         <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
@@ -138,7 +143,7 @@ export const PlanApprovalPanel = React.memo(function PlanApprovalPanel({ item }:
             className="w-full rounded-md border border-border bg-background p-2 text-xs resize-none custom-scrollbar"
             rows={3}
             value={feedback}
-            onChange={(e) => setFeedback(e.target.value)}
+            onChange={(e) => setDraft(requestId, e.target.value)}
             onKeyDown={(e) => {
               // Match the chat input: Enter sends, Shift+Enter inserts a newline.
               if (e.key === 'Enter' && !e.shiftKey) {
@@ -162,7 +167,7 @@ export const PlanApprovalPanel = React.memo(function PlanApprovalPanel({ item }:
             </section>
           )}
           <div className="flex gap-2 justify-end">
-            <Button variant="ghost" size="sm" onClick={() => setShowFeedback(false)} title="Discard feedback and return to the plan">Cancel</Button>
+            <Button variant="ghost" size="sm" onClick={() => clearDraft(requestId)} title="Discard feedback and return to the plan">Cancel</Button>
             <Button size="sm" onClick={sendFeedback} disabled={!canSend} title="Send the feedback to the Conductor">Send Feedback</Button>
           </div>
         </div>
@@ -196,7 +201,7 @@ export const PlanApprovalPanel = React.memo(function PlanApprovalPanel({ item }:
           <Button variant="default" size="sm" onClick={() => resolve('approve')} title="Approve the plan and let execution start">
             <Check className="size-3.5 mr-1" /> Approve
           </Button>
-          <Button variant="outline" size="sm" onClick={() => setShowFeedback(true)} title="Send changes back to the Conductor">
+          <Button variant="outline" size="sm" onClick={() => setDraft(requestId, '')} title="Send changes back to the Conductor">
             <MessageSquare className="size-3.5 mr-1" /> Request Changes
           </Button>
           <Button variant="ghost" size="sm" onClick={() => resolve('abandon')} title="Abandon the plan without executing it">

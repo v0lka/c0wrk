@@ -7,6 +7,7 @@ import { useChatStore, selectSessionMessages } from '@/stores/chatStore'
 import { useGoalStore } from '@/stores/goalStore'
 import { useActiveSessionsStore } from '@/stores/activeSessionsStore'
 import { usePlanNotesStore } from '@/stores/planNotesStore'
+import { usePlanFeedbackDraftStore } from '@/stores/planFeedbackDraftStore'
 import { getPendingActions } from '@/api/chat'
 import { logger } from '@/lib/logger'
 import { generateMessageId } from '@/lib/ids'
@@ -430,6 +431,9 @@ export function handleHitlResolvedEvent(sessionId: string, data: HitlResolvedDat
     if (msg.type === 'plan_review') {
       usePlanNotesStore.getState().clearForPlan(
         typeof msg.metadata?.plan_path === 'string' ? msg.metadata.plan_path : undefined,
+      )
+      usePlanFeedbackDraftStore.getState().clearDraft(
+        typeof msg.metadata?.request_id === 'string' ? msg.metadata.request_id : undefined,
       )
     }
     store.updateMessage(sessionId, msg.id, { metadata: { ...msg.metadata, resolved: true } })
