@@ -59,13 +59,13 @@ func TestWaitBuildOutcome_TellsTimeoutFromSettled(t *testing.T) {
 	settled := make(chan struct{})
 	close(settled)
 
-	if s, p := cs.waitBuildOutcome(settled, key, fp, 8, time.Minute); !s || !p {
+	if s, p := cs.waitBuildOutcome(context.Background(), settled, key, fp, 8, time.Minute); !s || !p {
 		t.Errorf("settled+published = (%v, %v); want (true, true)", s, p)
 	}
-	if s, p := cs.waitBuildOutcome(settled, "snap_outcome00000002", fp, 8, time.Minute); !s || p {
+	if s, p := cs.waitBuildOutcome(context.Background(), settled, "snap_outcome00000002", fp, 8, time.Minute); !s || p {
 		t.Errorf("settled+unpublished = (%v, %v); want (true, false)", s, p)
 	}
-	if s, p := cs.waitBuildOutcome(make(chan struct{}), key, fp, 8, 20*time.Millisecond); s || p {
+	if s, p := cs.waitBuildOutcome(context.Background(), make(chan struct{}), key, fp, 8, 20*time.Millisecond); s || p {
 		t.Errorf("expired = (%v, %v); want (false, false)", s, p)
 	}
 }

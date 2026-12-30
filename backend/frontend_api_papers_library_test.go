@@ -488,11 +488,16 @@ func TestPapersFileChanged_EmitsWithoutResearch(t *testing.T) {
 	if !papersChangedCount.Wait(1, 3*time.Second) {
 		t.Fatal("papers:changed NOT emitted for a paper edit with RESEARCH off")
 	}
+	// research:file_changed is emitted strictly before papers:changed in the
+	// same callback, so its counter is final once papers:changed has landed.
 	if researchChanged.Load() != 0 {
 		t.Error("research:file_changed must not fire when RESEARCH is off")
 	}
-	if treeChanged.Load() == 0 {
-		t.Error("workspace:tree_changed should still fire")
+	// workspace:tree_changed is emitted AFTER papers:changed in the same
+	// callback: waking on papers:changed does not imply the tree event has
+	// landed yet, so wait for it instead of sampling the counter.
+	if !treeChanged.Wait(1, 3*time.Second) {
+		t.Errorf("workspace:tree_changed did not fire after the paper edit (got %d, want >= 1)", treeChanged.Load())
 	}
 }
 

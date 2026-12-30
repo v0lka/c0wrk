@@ -300,7 +300,7 @@ func (r *CorpusRegistry) runChunkRecordMigration(ctx context.Context, cs *corpus
 			// sweep (the layout sweep's short-wait posture would only
 			// duplicate the wait here — the build publishes its own §3
 			// tables on completion).
-			cs.waitBuildFor(waitCh, key, embeddingFP, dims, sweepLeaseWait)
+			cs.waitBuildFor(ctx, waitCh, key, embeddingFP, dims, sweepLeaseWait)
 			remaining++
 			continue
 		}

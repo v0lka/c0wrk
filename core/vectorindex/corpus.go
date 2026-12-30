@@ -586,27 +586,36 @@ func (cs *corpusStore) liveBuildLeases() map[string]struct{} {
 
 // waitBuildOutcome blocks until the given in-flight build settles and tells
 // the two failure modes apart: settled reports whether the build settled
-// within the bound (false = the wait expired), published whether its outcome
-// is an era-compatible publication. Callers that must never destroy a
-// possibly-healthy concurrent build (the quarantine path) need the
-// distinction; plain waiters only need published.
-func (cs *corpusStore) waitBuildOutcome(waitCh <-chan struct{}, key, embeddingFP string, dims int, bound time.Duration) (settled, published bool) {
+// within the bound (false = the wait expired, or ctx ended first), published
+// whether its outcome is an era-compatible publication. Callers that must
+// never destroy a possibly-healthy concurrent build (the quarantine path)
+// need the distinction; plain waiters only need published.
+//
+// The wait is bounded by the caller's bound AND its context: a cancelled
+// caller — a root manager being shut down (Manager.Shutdown cancels the pass
+// context), a displaced pass — leaves at once instead of sitting out the
+// whole drain window on another root's build. Callers that must tell "ctx
+// ended" from "the bound expired" re-read ctx.Err() (both report
+// settled=false).
+func (cs *corpusStore) waitBuildOutcome(ctx context.Context, waitCh <-chan struct{}, key, embeddingFP string, dims int, bound time.Duration) (settled, published bool) {
 	select {
 	case <-waitCh:
 		return true, cs.publishedCompatible(key, embeddingFP, dims)
+	case <-ctx.Done():
+		return false, false
 	case <-time.After(bound):
 		return false, false
 	}
 }
 
 // waitBuildFor blocks until the given in-flight build settles; ok is false
-// when the build expired (the caller's bound) or failed to publish under the
-// given era. The unified store migration uses a short one: a sweep that
-// loses the lease to a live corpus build defers the unit to its next run
-// instead of parking for the attach path's full drain window — the sweep is
-// background hygiene, never a blocker of the opened view.
-func (cs *corpusStore) waitBuildFor(waitCh <-chan struct{}, key, embeddingFP string, dims int, bound time.Duration) bool {
-	settled, published := cs.waitBuildOutcome(waitCh, key, embeddingFP, dims, bound)
+// when the build expired (the caller's bound), ctx ended, or it failed to
+// publish under the given era. The unified store migration uses a short one:
+// a sweep that loses the lease to a live corpus build defers the unit to its
+// next run instead of parking for the attach path's full drain window — the
+// sweep is background hygiene, never a blocker of the opened view.
+func (cs *corpusStore) waitBuildFor(ctx context.Context, waitCh <-chan struct{}, key, embeddingFP string, dims int, bound time.Duration) bool {
+	settled, published := cs.waitBuildOutcome(ctx, waitCh, key, embeddingFP, dims, bound)
 	return settled && published
 }
 
@@ -1274,7 +1283,7 @@ func (cs *corpusStore) quarantineCorpusStore(ctx context.Context, key, embedding
 		// PUBLICATION aborts the quarantine: it is a fresh full rebuild
 		// whose artifacts are healthy by construction, and the congestion
 		// that led here proved nothing about them.
-		_, published := cs.waitBuildOutcome(waitCh, key, embeddingFP, dims, corpusBuildWait)
+		_, published := cs.waitBuildOutcome(ctx, waitCh, key, embeddingFP, dims, corpusBuildWait)
 		if published {
 			cs.logger.Info("vector corpus: quarantine aborted — the concurrent build published a compatible corpus",
 				"snapshot", key)
@@ -1561,11 +1570,16 @@ func (r *CorpusRegistry) EnsureCorpus(ctx context.Context, storageRoot, key, leg
 		// outcome that proves nothing about the store, so the publication
 		// stays and the repair ladder must not quarantine it), while a
 		// SETTLED build without a compatible publication is the store's own
-		// verdict (ErrCorpusNotPublished — the repair ladder owns it).
-		settled, published := cs.waitBuildOutcome(waitCh, key, embeddingFP, dims, corpusBuildWait)
+		// verdict (ErrCorpusNotPublished — the repair ladder owns it). A
+		// cancelled caller leaves the wait at once with its own context
+		// error — it is no longer interested in the outcome, and parking
+		// here would drag a shutting-down root manager past its drain.
+		settled, published := cs.waitBuildOutcome(ctx, waitCh, key, embeddingFP, dims, corpusBuildWait)
 		switch {
 		case published:
 			return nil
+		case ctx.Err() != nil:
+			return fmt.Errorf("waiting for the in-flight corpus build of %s: %w", key, ctx.Err())
 		case settled:
 			return fmt.Errorf("%w: concurrent corpus build for %s finished without a compatible publication", ErrCorpusNotPublished, key)
 		default:
