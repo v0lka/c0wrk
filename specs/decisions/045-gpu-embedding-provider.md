@@ -51,3 +51,21 @@ The PoC measured the payoff: jina-v2-small, batch 32 × 512 tokens — 1.61 s on
 - **Provider introspection from Go to detect the slide.** Rejected (unavailable): `onnxruntime_go` v1.27.0 exposes no `GetAvailableProviders`/session-provider query; the external `nvidia-smi` PID check is the only trustworthy evidence of GPU execution.
 - **Fallback detection in c0wrk glue instead of sp4rk.** Rejected: the silent slide happens below the wrapper boundary at session creation; only the layer that creates the session (sp4rk `embedding`) can distinguish "CUDA session created" from "ORT slid to CPU". c0wrk keeps the observability half (status payload) where it owns the RPC surface.
 - **Keep environment-variable knobs (`C0WRK_ONNX_EP`).** Rejected: env knobs are invisible in the settings surface, cannot be persisted per user, and were explicitly PoC-only scaffolding.
+
+## Historical Note (2026-12-30)
+
+`docs/development/` is slated for deletion as a store of temporary research
+records. The reference above to the research pass
+(`docs/development/cuda-embedding-research.md`, PoC verified 2026-09-09/10 on
+an RTX 5060 Ti, CUDA 13.3) is a decision-time pointer and stays as written —
+it records where the PoC lived when this ADR was accepted, not a live
+location. The three facts the research established are inlined in
+[domains/workspace.md](../domains/workspace.md) (Embedding Execution Provider
+section): the CUDA execution provider must be appended explicitly (ONNX
+Runtime never picks the GPU alone), the CUDA EP allocates a ~1 GB cuBLAS
+`PerThreadContext` per OS thread entering `Session.Run` so goroutine
+migration exhausts VRAM until inference dies with `CUBLAS failure 3`, and
+single-thread pinning via `runtime.LockOSThread` is a working precondition
+rather than an optimization (measured 1.61 s → 0.078 s per 32×512 embedding
+batch, ≈20×, with flat ~4 GB VRAM after the fix; cuDNN verified
+unnecessary).

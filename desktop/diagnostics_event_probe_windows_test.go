@@ -16,8 +16,9 @@ import (
 // the golang.org/x/sys/windows wrappers. Every check is hard — a failed call
 // or a wait state other than expected fails the test (the negative result
 // reopens the phase design instead of weakening the probe). Executed on the
-// windows CI leg only; the build tag keeps it out of macOS/Linux runs. See
-// docs/development/feats-paritization-roadmap.md T0.2.
+// windows CI leg only; the build tag keeps it out of macOS/Linux runs.
+// OS-parity roadmap probe (T0.2): proves the named-event round-trip the
+// diagnostics signal channel needs.
 func TestDiagnosticsEventProbeRoundTrip(t *testing.T) {
 	// A per-process name — the event is created and closed inside this test —
 	// so parallel package test binaries never collide.

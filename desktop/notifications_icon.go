@@ -1,17 +1,23 @@
 package desktop
 
-import _ "embed"
+import (
+	"embed"
+	"io/fs"
+)
 
-// notificationIconBytes embeds the application icon for notification
-// banners; go:embed cannot reference build/appicon.png, so a byte-identical
-// drift-guarded copy lives at desktop/icon/appicon.png
-// (specs/domains/frontend/system-notifications.md).
+// The literal path requires the fallback at compile time. The glob also
+// picks up the optional Wails build output (specs/architecture/layers.md).
 //
-//go:embed icon/appicon.png
-var notificationIconBytes []byte
+//go:embed icon/appicon.png icon/appicon*.png
+var applicationIcons embed.FS
 
-// notificationIconPNG returns the embedded icon; callers must treat the
-// slice as read-only (it aliases the embedded asset).
-func notificationIconPNG() []byte {
-	return notificationIconBytes
+var applicationIconPNG = loadApplicationIcon(applicationIcons)
+
+func loadApplicationIcon(icons fs.ReadFileFS) []byte {
+	for _, name := range []string{"icon/appicon-build.png", "icon/appicon.png"} {
+		if data, err := icons.ReadFile(name); err == nil {
+			return data
+		}
+	}
+	return nil
 }

@@ -1,7 +1,18 @@
 #!/usr/bin/env python3
 """agent-quality-scan — reproducible model-fault / agent-quality scan over c0wrk session artifacts.
 
-Companion runbook: docs/development/agent-quality.md
+Runbook (inlined summary of the retired investigation runbook): first-match-wins
+model-fault taxonomy over the first ~400 bytes of tool-result content —
+MODEL_* categories are calls the engine refused (parse/validation/not-found/
+policy/user-deny/HITL/batch-sub), TOOL_* are tools that ran and failed on
+their own terms, *_SUSPECT buckets are near-miss triage, never fault counts.
+Results of untrusted-source tools are wrapped in &lt;untrusted-content> before
+entering history and are excluded outright (the wrap discriminator — genuine
+tool-authored errors are never wrapped). Nudges (format-retry recoveries)
+count as near-misses, not faults. The offline taxonomy must stay mirrored
+with the live session layer: backend/session/tool_result_classify.go and the
+agent_metrics row in specs/contracts/event-catalog.md (marker drift there
+invalidates a diff between weekly runs).
 
 The scan reproduces the weekly model-fault report from two on-disk sources:
 

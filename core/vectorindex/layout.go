@@ -607,7 +607,10 @@ func (r *CorpusRegistry) RunStoreMigration(ctx context.Context, storageRoot, emb
 		if !started {
 			// A live corpus build owns the key: wait a short bound, then
 			// re-check; on expiry defer the unit to the next sweep.
-			if !cs.waitBuildFor(waitCh, key, embeddingFP, dims, sweepLeaseWait) {
+			if !cs.waitBuildFor(ctx, waitCh, key, embeddingFP, dims, sweepLeaseWait) {
+				if ctx.Err() != nil {
+					return abandon("sweep cancelled while waiting for the corpus build lease of " + key)
+				}
 				return abandon("corpus build lease for " + key + " did not settle in time")
 			}
 			if cs.publishedCompatible(key, embeddingFP, dims) {

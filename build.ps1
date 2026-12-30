@@ -210,14 +210,13 @@ function Resolve-BuildDate {
     return [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ss", [System.Globalization.CultureInfo]::InvariantCulture) + "Z"
 }
 
-function Get-VersionLdFlags {
+function Get-VersionLdFlags([string]$Stamp) {
     $v = Resolve-Version
     $c = Resolve-GitCommit
-    $b = Resolve-BuildDate
     return @(
         "-X github.com/v0lka/c0wrk/core/version.Version=$v"
         "-X github.com/v0lka/c0wrk/core/version.GitCommit=$c"
-        "-X github.com/v0lka/c0wrk/core/version.BuildDate=$b"
+        "-X github.com/v0lka/c0wrk/core/version.BuildDate=$Stamp"
     ) -join " "
 }
 
@@ -287,11 +286,18 @@ function Target-FetchEmbeddingModel {
 
 function Target-Build {
     Target-FrontendDeps
-    $ldflags = Get-VersionLdFlags
+    $stamp = Resolve-BuildDate
+    $ldflags = Get-VersionLdFlags $stamp
     Write-Step "wails build"
     $wailsArgs = @(Get-WailsBaseArgs "build")
     $wailsArgs += @("-ldflags", $ldflags)
-    Invoke-Checked -Command "wails" -Arguments $wailsArgs
+    $previousDate = $env:BUILDDATE
+    try {
+        $env:BUILDDATE = $stamp
+        Invoke-Checked -Command "wails" -Arguments $wailsArgs
+    } finally {
+        $env:BUILDDATE = $previousDate
+    }
     Target-FetchOnnx
     Target-FetchEmbeddingModel
 }
@@ -416,6 +422,9 @@ function Target-Clean {
     Write-Step "Removing build artifacts (build/bin, .cache, frontend/dist)"
     foreach ($d in @("build/bin", ".cache", "frontend/dist")) {
         if (Test-Path -LiteralPath $d) { Remove-Item -Recurse -Force -LiteralPath $d }
+    }
+    foreach ($f in @("build/appicon.png", "desktop/icon/appicon-build.png")) {
+        if (Test-Path -LiteralPath $f) { Remove-Item -Force -LiteralPath $f }
     }
     Write-Host "All build artifacts removed"
 }

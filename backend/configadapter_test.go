@@ -162,7 +162,9 @@ func TestToBuilderConfig_ModelProfilesContext(t *testing.T) {
 }
 
 // TestToBuilderConfig_ModelProfilesSamplingReasoningEffortDefault verifies the
-// seeded reasoning-effort default (docs/development/model-profiles-defaults-research.md, R3)
+// seeded reasoning-effort default (external-evidence review R3: the qwen
+// vendor default xhigh measured 22,276 reasoning tokens / 21 min on a
+// trivial SVG vs 3,715 tokens / 137 s with thinking off)
 // end to end on the c0wrk side: a freshly defaulted config (active profile
 // "generic") with the sampling variant enabled resolves to reasoning effort
 // "medium" in the builder config. applyModelProfilesPresets (core) then seeds it as

@@ -61,7 +61,8 @@ func TestModelProfilesPersistDefaultsSeeded(t *testing.T) {
 // always-present list) now live in the catalog and must still arrive intact.
 // The context variant defaults are tighter than the general executor
 // baselines (10 / 7 / 85 / 3); the reserve is deliberately LARGER than the
-// general 8192 (see defaults.go history / docs/development/model-profiles-defaults-research.md).
+// general 8192 (external evidence: reasoning traces alone span 3.7K–22.3K
+// tokens, and 16384 is already the industry "weak link" figure).
 func TestResolveModelProfilesConfig_GenericProfileDefaults(t *testing.T) {
 	cfg := &Config{}
 	ApplyDefaults(cfg)
@@ -72,7 +73,7 @@ func TestResolveModelProfilesConfig_GenericProfileDefaults(t *testing.T) {
 		t.Errorf("fresh config must resolve without warnings, got %v", warnings)
 	}
 	if resolved.Sampling.ReasoningEffort != "medium" {
-		t.Errorf("resolved sampling.reasoning_effort = %q, want the seeded default %q (docs/development/model-profiles-defaults-research.md, R3)", resolved.Sampling.ReasoningEffort, "medium")
+		t.Errorf("resolved sampling.reasoning_effort = %q, want the seeded default %q (R3 of the external-evidence review: medium is the model's native pre-training regime, cutting thinking-token spend 60–90%% vs the xhigh vendor default)", resolved.Sampling.ReasoningEffort, "medium")
 	}
 	if got := resolved.LoopHardening; got.RepeatNudgeThreshold != 2 || got.ParseErrorAbortThreshold != 3 ||
 		got.FruitlessNudgeThreshold != 3 || got.FruitlessAbortThreshold != 5 || got.SameToolRepeatNudgeThreshold != 4 {

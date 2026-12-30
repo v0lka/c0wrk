@@ -11,8 +11,8 @@ import (
 // readers/probes share one declaration; pinning sizeof and every field
 // offset is what keeps those syscalls safe, and running the canary on every
 // host makes a layout regression fail the local macOS/Linux runs too, not
-// only the windows CI leg. See docs/development/feats-paritization-roadmap.md
-// T0.2.
+// only the windows CI leg. OS-parity roadmap probe (T0.2): this untagged
+// layout canary guards the structs the windows-tagged readers/probes share.
 
 // TestWindowsFontProbeStructLayout is the untagged layout canary for the
 // fontwin.go structures: sizeof(LOGFONTW) == 92, sizeof(NONCLIENTMETRICSW)

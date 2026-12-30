@@ -34,8 +34,8 @@ var goldenModelProfilesTools = []string{
 
 // goldenModelProfiles fixes the exact catalog: 5 profiles, fixed ids, names,
 // kinds, and all 26 knob values each. Sources: four-model study (2026-09-11)
-// and the docs/development/model-profiles-defaults-research.md addendum
-// (generic).
+// and the external-evidence review's generic addendum (2026-09-13: the
+// model-agnostic maximum-support preset).
 func goldenModelProfiles() []ModelProfile {
 	return []ModelProfile{
 		{

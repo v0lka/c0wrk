@@ -229,8 +229,8 @@ func TestPlatformSend_NotifyArgumentsAndIconExport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("exported icon unreadable: %v", err)
 	}
-	if len(data) != len(notificationIconPNG()) {
-		t.Errorf("exported icon is %d bytes, embedded is %d", len(data), len(notificationIconPNG()))
+	if !bytes.Equal(data, applicationIconPNG) {
+		t.Errorf("exported icon differs from the embedded application icon (%d vs %d bytes)", len(data), len(applicationIconPNG))
 	}
 }
 
@@ -935,9 +935,9 @@ func TestLiveDBusNotification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("live exported icon unreadable at %s: %v", exported, err)
 	}
-	embedded := notificationIconPNG()
-	if len(data) != len(embedded) {
-		t.Errorf("live exported icon is %d bytes, embedded is %d", len(data), len(embedded))
+	embedded := applicationIconPNG
+	if !bytes.Equal(data, embedded) {
+		t.Errorf("live exported icon differs from the embedded application icon (%d vs %d bytes)", len(data), len(embedded))
 	}
 	if pending != 1 {
 		t.Errorf("expected the daemon-assigned id to sit in the pending map, got %d entries", pending)

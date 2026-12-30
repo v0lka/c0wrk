@@ -9,8 +9,9 @@ import (
 	"testing"
 )
 
-// TestCheckDiskSpace pins the real Windows preflight (T1.1/R1,
-// docs/development/feats-paritization-roadmap.md): the temp volume has room,
+// TestCheckDiskSpace pins the real Windows preflight (T1.1/R1 of the
+// OS-parity roadmap — GetDiskFreeSpaceEx replacing the unix statfs
+// equivalent): the temp volume has room,
 // a threshold beyond any runner volume reports the canonical shortage text,
 // and a missing path skips the best-effort check. The free-byte count is
 // runner-specific, so the shortage case pins the text shape and the known

@@ -9,8 +9,9 @@ package core
 // fails again settles failed exactly once.
 //
 // Everything runs in a synctest bubble: the fixed 30s backoff elapses on the
-// virtual clock (see the timing conventions in docs/development/
-// test-timing-migration.md), and the scripted LLM caller drives the executor
+// virtual clock (per the project's timing conventions: virtual time for
+// self-contained timer units, never a real sleep), and the scripted LLM
+// caller drives the executor
 // deterministically — a fake-launcher test, no real provider involved.
 
 import (

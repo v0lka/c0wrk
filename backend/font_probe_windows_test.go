@@ -17,7 +17,8 @@ import (
 // an empty face name fails the test (the negative result reopens the phase
 // design, e.g. DirectWrite instead of GDI, instead of weakening the probe).
 // Executed on the windows CI leg only; the build tag keeps these out of
-// macOS/Linux runs. See docs/development/feats-paritization-roadmap.md T0.2.
+// macOS/Linux runs. OS-parity roadmap probe (T0.2): proves the Win32 APIs the
+// font phase leans on are available on windows-latest.
 
 const (
 	winProbeDefaultCharset         = 1      // DEFAULT_CHARSET — enumerate every charset

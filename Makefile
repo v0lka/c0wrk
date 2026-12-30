@@ -93,27 +93,8 @@ endif
 # CI (no go.work) is unaffected.
 WAILS_MOD_FLAG := $(if $(wildcard go.work),-m,)
 
-# Application icon staged for `wails build`. Wails always reads the app icon
-# from build/appicon.png regardless of the target platform (the build packager's
-# buildassets.ReadFile hard-codes that name), so a platform-specific icon must be
-# swapped into that exact path for the duration of the build.
-#
-# Only macOS uses a variant: build/appicon-macos.{svg,png} is the same artwork on
-# an opaque solid #1d2025 background, matching the platform's opaque-icon look.
-# Windows builds the tracked transparent build/appicon.png directly (`wails build`
-# without this Makefile), and Linux is not Darwin, so both keep the transparent
-# icon. WAILS_APPICON_STAGE is the shell preamble prepended to the macOS
-# `wails build` invocation and is empty elsewhere. It backs the transparent icon
-# up to a temp file, overwrites build/appicon.png with the macOS variant, then
-# restores the original on shell exit (success or failure) via a trap, so the
-# tracked file is never left modified. `set -e` makes a missing variant fail the
-# build closed instead of silently shipping the transparent icon. The leading `@`
-# keeps the noisy staged command out of the log; the echo announces the variant.
 ifeq ($(UNAME_S),Darwin)
 	WAILS_WRAPPER := python3 scripts/wails-darwin.py
-	WAILS_APPICON_STAGE := @set -e; echo "==> Staging macOS app icon (opaque \#1d2025 background)"; bak=$$(mktemp); cp build/appicon.png "$$bak"; trap 'cp "$$bak" build/appicon.png; rm -f "$$bak"' EXIT; cp build/appicon-macos.png build/appicon.png;
-else
-	WAILS_APPICON_STAGE :=
 endif
 
 # Platform-specific output directories
@@ -152,8 +133,11 @@ ONNX_STAMP := $(APP_BUNDLE_DIR)/.onnxruntime-version
 #   make build && make fetch-onnx-gpu
 # (build installs CPU first, then the GPU target swaps the main library).
 #
-# Stamp policy, deliberately asymmetric (see docs/cuda-embedding-research.md,
-# "The version stamp trap"): the GPU build's libonnxruntime.so REPLACES the
+# Stamp policy, deliberately asymmetric (born from the version-stamp trap of
+# the 2026-09 GPU embedding PoC: a hand-installed GPU library left "1.28.1-gpu"
+# in the stamp while ONNX_VERSION said "1.28.1", so `make build` silently
+# downloaded the CPU archive over the GPU libraries): the GPU build's
+# libonnxruntime.so REPLACES the
 # CPU one under the same file name, so fetch-onnx-gpu writes its own stamp
 # (ONNX_GPU_STAMP) AND overwrites the CPU stamp (ONNX_STAMP) with the same
 # suffixed value. The next `make build`/`make fetch-onnx` therefore sees a
@@ -384,7 +368,8 @@ endef
 # back to a git-derived value, then to a safe default when git is unavailable.
 VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 GITCOMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
-BUILDDATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+# Pin one timestamp for both the Wails icon hook and the linker.
+export BUILDDATE := $(if $(BUILDDATE),$(BUILDDATE),$(shell date -u +%Y-%m-%dT%H:%M:%SZ))
 VERSION_LDFLAGS := -X github.com/v0lka/c0wrk/core/version.Version=$(VERSION) -X github.com/v0lka/c0wrk/core/version.GitCommit=$(GITCOMMIT) -X github.com/v0lka/c0wrk/core/version.BuildDate=$(BUILDDATE)
 
 # Install frontend dependencies
@@ -392,7 +377,7 @@ frontend-deps:
 	cd frontend && npm install
 
 build: frontend-deps
-	$(WAILS_APPICON_STAGE)$(WAILS_WRAPPER) wails build $(WAILS_MOD_FLAG) $(WAILS_TAGS) -ldflags "$(VERSION_LDFLAGS)"
+	$(WAILS_WRAPPER) wails build $(WAILS_MOD_FLAG) $(WAILS_TAGS) -ldflags "$(VERSION_LDFLAGS)"
 	$(MAKE) fetch-onnx
 	$(MAKE) fetch-embedding-model
 
@@ -403,7 +388,7 @@ build: frontend-deps
 # flavor on a stamp mismatch). Linux x64 only — fetch-onnx-gpu fails closed
 # elsewhere, so this target does too.
 build-gpu: frontend-deps
-	$(WAILS_APPICON_STAGE)$(WAILS_WRAPPER) wails build $(WAILS_MOD_FLAG) $(WAILS_TAGS) -ldflags "$(VERSION_LDFLAGS)"
+	$(WAILS_WRAPPER) wails build $(WAILS_MOD_FLAG) $(WAILS_TAGS) -ldflags "$(VERSION_LDFLAGS)"
 	$(MAKE) fetch-onnx-gpu
 	$(MAKE) fetch-embedding-model
 
@@ -490,7 +475,8 @@ dev-frontend:
 # ONNX_VERSION bump replaces the stale installed library instead of skipping on
 # "already exists".
 #
-# CPU/GPU stamp policy (see docs/cuda-embedding-research.md): `make
+# CPU/GPU stamp policy (asymmetric by design — rationale in the GPU flavor
+# block near the ONNX_GPU_STAMP definition): `make
 # fetch-onnx-gpu` installs the GPU flavor and overwrites this stamp with a
 # "-gpu-cuda13" suffixed value, so the short-circuit below NEVER keeps GPU
 # libraries by accident — the stamp mismatch makes this target deliberately
@@ -760,6 +746,7 @@ clean-onnx:
 
 clean:
 	rm -rf build/bin .cache frontend/dist
+	rm -f build/appicon.png desktop/icon/appicon-build.png
 	@echo "All build artifacts removed"
 
 # --- fl1nt dependency ------------------------------------------------------------

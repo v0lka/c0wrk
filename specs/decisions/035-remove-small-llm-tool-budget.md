@@ -35,3 +35,18 @@ With the Essential Tools variant active, the Conductor's advertised tool set is 
 
 - **Keep the budget, silence the diagnostic when nothing was trimmed.** Rejected: the budget's only lever (capping router-matched additions) was unused in practice, and the semantic-matching channel added prompt overhead in the router for a selection the operator had already pinned statically.
 - **Keep router matching with an unlimited budget.** Rejected: the tool list would then depend on per-task router output, contradicting the requirement that the assigned set be determined by the Essential Tools selection; it also keeps the routing-prompt tool-inventory overhead.
+
+## Historical Note (2026-12-30)
+
+`docs/development/` is slated for deletion as a store of temporary research
+records. The pointer above to the external-evidence review
+(`docs/development/model-profiles-defaults-research.md`) is a decision-time
+reference and stays as written — it records where the 10–20-tool
+selection-accuracy evidence lived when this ADR was accepted, not a live
+location. The guidance itself survives inline in
+[domains/model-profiles.md](../domains/model-profiles.md): the safe zone with
+its measured bounds (degradation begins above ~20 tools per reasoning
+context, production unreliability at 40–50, near-random selection at 100+,
+and a retrieved-subset tripling of selection accuracy on the RAG-MCP
+benchmark), stated there as operator-side advice rather than an enforced
+guard.

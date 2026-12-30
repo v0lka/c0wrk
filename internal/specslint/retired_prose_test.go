@@ -14,7 +14,7 @@ package specslint
 // This guard fails the suite on any retired identifier, config key, UI phrase
 // or void ADR citation outside the places that legitimately carry history:
 // the decision records, the changelog, the security revision table, the
-// research tree, the development docs, the review record, the migration file
+// research tree, the review record, the migration file
 // itself and the legacy mirror the loader still decodes. A new reference to
 // the retired subsystem in living prose must either be reworded or land here
 // as an explicit, justified exception — never slip through silently.
@@ -98,12 +98,11 @@ var proseSkippedFiles = map[string]bool{"package-lock.json": true}
 
 // proseHistoricalPrefixes carry the retired subsystem as HISTORY and are
 // allowed wholesale: the decision records, the ADR index, the changelog, the
-// security revision table, the research tree, the development docs and the
+// security revision table, the research tree and the
 // review record that motivated this guard.
 var proseHistoricalPrefixes = []string{
 	"specs/decisions/",
 	"research/",
-	"docs/development/",
 }
 
 // proseHistoricalFiles are the single files allowed wholesale.
