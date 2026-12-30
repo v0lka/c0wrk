@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { EditorView } from '@codemirror/view'
+import { EditorView, runScopeHandlers } from '@codemirror/view'
 import { EditorState } from '@codemirror/state'
 import { startCompletion, currentCompletions, completionStatus } from '@codemirror/autocomplete'
 import type { FileEntry } from '@/types/models'
@@ -362,6 +362,65 @@ describe('cmChatAutocomplete @-file source', () => {
 
     acceptCompletion(view)
     expect(view.state.doc.toString()).toBe("@'beta/")
+  })
+
+  it('completes nested paths, and the contents of a directory after it is accepted', async () => {
+    useFileTreeStore.setState({ rootPath: '/ws' })
+    listDirectoryMock.mockResolvedValue([
+      { name: 'src', path: '/ws/src', is_dir: true },
+      { name: 'lib', path: '/ws/src/lib', is_dir: true },
+      { name: 'util.ts', path: '/ws/src/lib/util.ts', is_dir: false },
+      { name: 'util.ts', path: '/ws/other/util.ts', is_dir: false },
+    ])
+    const labels = (view: EditorView) => currentCompletions(view.state).map((c) => c.label)
+
+    const typed = makeView()
+    views.push(typed)
+    typeAndComplete(typed.view, '@src/lib/ut')
+    await settledCompletion(typed.view)
+    expect(labels(typed.view)).toEqual(['src/lib/util.ts'])
+
+    const accepted = makeView()
+    views.push(accepted)
+    typeAndComplete(accepted.view, '@src')
+    await until(() => labels(accepted.view).includes('src'), 'the directory itself')
+    await vi.advanceTimersByTimeAsync(100)
+    acceptCompletion(accepted.view)
+    expect(accepted.view.state.doc.toString()).toBe('@src/')
+    startCompletion(accepted.view)
+    await settledCompletion(accepted.view)
+    expect(labels(accepted.view)).toEqual(['src/lib', 'src/lib/util.ts'])
+  })
+
+  it.each(['Tab', 'ArrowRight'])('%s accepts the selected completion, and is left alone without a popup', async (key) => {
+    useFileTreeStore.setState({ rootPath: '/ws' })
+    listDirectoryMock.mockResolvedValue(ENTRIES)
+    const fixture = makeView()
+    views.push(fixture)
+    const { view } = fixture
+    const press = () => runScopeHandlers(view, new KeyboardEvent('keydown', { key }), 'editor')
+
+    expect(press()).toBe(false)
+
+    typeAndComplete(view, '@al')
+    await until(() => currentCompletions(view.state).length > 0, 'the popup')
+    await vi.advanceTimersByTimeAsync(100)
+    expect(press()).toBe(true)
+    expect(view.state.doc.toString()).toBe('@alpha.txt ')
+  })
+
+  it('still matches a query without a slash against the file name only', async () => {
+    useFileTreeStore.setState({ rootPath: '/ws' })
+    listDirectoryMock.mockResolvedValue([
+      { name: 'util.ts', path: '/ws/src/util.ts', is_dir: false },
+      { name: 'src.md', path: '/ws/src.md', is_dir: false },
+    ])
+    const fixture = makeView()
+    views.push(fixture)
+
+    typeAndComplete(fixture.view, '@src')
+    await settledCompletion(fixture.view)
+    expect(currentCompletions(fixture.view.state).map((c) => c.label)).toEqual(['src.md'])
   })
 
   it('offers no completions after a quoted ref is closed', async () => {

@@ -1,4 +1,6 @@
+import { keymap } from '@codemirror/view'
 import {
+  acceptCompletion,
   autocompletion,
   type Completion,
   type CompletionContext,
@@ -607,7 +609,10 @@ async function fileSource(ctx: CompletionContext): Promise<CompletionResult | nu
       if (options.length - openTabs.length >= cap) break
     }
   } else {
-    const filtered = fuzzyFilter(query, entries, (f) => f.name)
+    // A query with a slash is a path (typed, or left by accepting a directory),
+    // and no file name contains one, so match it against the relative path.
+    const byPath = query.includes('/')
+    const filtered = fuzzyFilter(query, entries, (f) => (byPath ? relativePath(f.path, rootPath) : f.name))
     for (const f of filtered) {
       const pinned = openTabsSet.has(f.path)
       const suffix = f.is_dir ? '/' : ' '
@@ -673,6 +678,12 @@ export function createChatAutocomplete(): Extension {
         },
       ],
     }),
+    // Accept like Enter, which autocompletion() binds itself. acceptCompletion
+    // returns false while no popup is open, so both keys then act as usual.
+    keymap.of([
+      { key: 'Tab', run: acceptCompletion },
+      { key: 'ArrowRight', run: acceptCompletion },
+    ]),
     mentionTooltip(),
   ]
 }
