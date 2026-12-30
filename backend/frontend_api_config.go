@@ -2500,7 +2500,11 @@ func (f *FrontendAPI) ListProviderModels(req ListProviderModelsRequest) (Provide
 // tunnel strictly (no bypass list); otherwise the global proxy carries the
 // tunnel unless the host is bypassed, in which case — and whenever no proxy
 // is effective — the probe dials directly as before, so the fingerprint it
-// returns is exactly what a saved pin will be verified against. Snapshotted
+// returns is exactly what a saved pin will be verified against. The raw
+// per-provider value — draft or persisted — passes the same
+// ValidateProviderProxyURL gate the save boundary enforces, so the probe
+// never blesses a URL a save would reject; ${VAR} references pass the gate
+// and expand here like on the dial path. Snapshotted
 // under configMu.RLock, released before the handshake. See
 // specs/decisions/054-per-provider-tls-pinning.md and
 // specs/decisions/179-per-provider-proxy.md.
@@ -2561,7 +2565,21 @@ func (f *FrontendAPI) GetProviderTLSCertificate(req GetProviderTLSCertificateReq
 	if req.ProxyURL != nil {
 		providerProxy = *req.ProxyURL
 	}
-	effectiveProxy := strings.TrimSpace(config.ExpandEnvVars(providerProxy))
+	// The probe proves the dial path a save would persist, so the raw
+	// per-provider value — draft or persisted — passes the same
+	// ValidateProviderProxyURL gate the save boundary enforces: a scheme-less
+	// spelling fails the probe with the save's exact error instead of
+	// blessing a URL no save could accept (ADR-179 decision 4). ${VAR}
+	// references pass the gate and expand below, like on the dial path. No
+	// TrimSpace: the save gate judges the raw spelling, so the probe must
+	// too — a whitespace-padded draft is rejected here exactly as the save
+	// would reject it.
+	if providerProxy != "" {
+		if err := config.ValidateProviderProxyURL(req.Provider, providerProxy); err != nil {
+			return TLSCertificateResponse{}, err
+		}
+	}
+	effectiveProxy := config.ExpandEnvVars(providerProxy)
 	if effectiveProxy == "" && globalProxyURL != "" &&
 		!bypass.Matches(llmtls.TargetHost(raw)) {
 		// The bypass decision must use the same URL the probe will dial —

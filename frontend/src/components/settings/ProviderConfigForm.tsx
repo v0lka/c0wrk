@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { ChevronDown, Loader2 } from 'lucide-react'
-import { isCompatibleSection, type ProviderConfig } from '@/lib/llm-providers'
+import { isCompatibleSection, proxyURLHasMaskedCredentials, type ProviderConfig } from '@/lib/llm-providers'
 import { getProviderTLSCertificate, MASKED_API_KEY } from '@/api/config'
 import { logger } from '@/lib/logger'
 import { EditableCombobox } from '@/components/ui/EditableCombobox'
@@ -316,6 +316,12 @@ export function ProviderConfigForm({
                   className="h-9 text-sm flex-1"
                 />
               </div>
+              {proxyURLHasMaskedCredentials(displayedProxyUrl) && (
+                <span className="text-xs text-warning" data-testid="proxy-mask-warning">
+                  This URL hides stored credentials (***). If you edit anything, re-type the whole URL
+                  including the real password — a partially edited URL saves the asterisks literally.
+                </span>
+              )}
               <span className="text-xs text-muted-foreground">
                 Empty = follow the global HTTP proxy
                 <SettingHint text="A non-empty URL routes all of this provider's traffic strictly through it and overrides the global proxy entirely — the global HTTP proxy setting and its bypass list no longer apply to this provider. Empty follows the global proxy (Settings → General → HTTP Proxy) with its bypass list. A configured URL is stored masked: its credentials never leave the app." />

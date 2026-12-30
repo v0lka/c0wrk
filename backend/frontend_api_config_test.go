@@ -6184,6 +6184,56 @@ func TestGetProviderTLSCertificate_DraftProxyURLWins(t *testing.T) {
 	}
 }
 
+// The probe must never bless a URL the save boundary would reject: the raw
+// draft proxy_url passes the same ValidateProviderProxyURL gate
+// UpdateLLMConfig enforces (ADR-179 decision 4) — a scheme-less spelling the
+// runtime would silently normalize fails here with the save's exact error,
+// so a fetched fingerprint always pins a persistable path.
+func TestGetProviderTLSCertificate_DraftProxyURLPassesSaveGate(t *testing.T) {
+	srv := newCertificateProbeServer(t)
+
+	f, _ := newPinnedTestAPI(t)
+	f.config.LLM.OpenAICompatible["probe"] = config.OpenAICompatibleConfig{
+		BaseURL: srv.URL + "/v1", APIKey: "k", Models: []string{"m"},
+	}
+
+	schemeless := "proxy.lan:3128"
+	_, err := f.GetProviderTLSCertificate(GetProviderTLSCertificateRequest{
+		Provider: "probe",
+		ProxyURL: &schemeless,
+	})
+	if err == nil || !strings.Contains(err.Error(), "must use the http, https or socks5 scheme") {
+		t.Fatalf("scheme-less draft proxy_url error = %v, want the save gate's scheme error", err)
+	}
+
+	// The gate is the save gate verbatim, so its other rejections surface
+	// identically — an unsupported scheme never reaches the tunnel either.
+	badScheme := "ftp://proxy.lan:3128"
+	_, err = f.GetProviderTLSCertificate(GetProviderTLSCertificateRequest{
+		Provider: "probe",
+		ProxyURL: &badScheme,
+	})
+	if err == nil || !strings.Contains(err.Error(), "must use the http, https or socks5 scheme") {
+		t.Fatalf("ftp draft proxy_url error = %v, want the save gate's scheme error", err)
+	}
+
+	// A ${VAR} reference passes the same gate it would pass at save time and
+	// expands for the dial; with the variable unset here it expands to an
+	// empty override, so the probe reports the no-proxy dial path by falling
+	// through to the direct handshake rather than a gate error.
+	t.Setenv("PROBE_PROXY_VAR", "")
+	// (The expansion-empties-override case is dial-path behavior, asserted by
+	// the builder tests; here we only pin that the gate itself lets the
+	// reference through without the save gate's scheme error.)
+	envRef := "${PROBE_PROXY_VAR}"
+	if _, err := f.GetProviderTLSCertificate(GetProviderTLSCertificateRequest{
+		Provider: "probe",
+		ProxyURL: &envRef,
+	}); err != nil && strings.Contains(err.Error(), "must use the http, https or socks5 scheme") {
+		t.Fatalf("env-referencing draft proxy_url must pass the gate, got: %v", err)
+	}
+}
+
 // The probe request's proxy_url rides the pointer sentinel (ADR-179), the
 // same contract the ListProviderModels drafts use: nil = the field was
 // untouched, the persisted override stays in effect; an explicit "" = the

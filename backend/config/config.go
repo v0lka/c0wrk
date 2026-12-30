@@ -691,11 +691,19 @@ func ValidateProviderTimeoutClass(name, class string) error {
 // ValidateProviderProxyURL is the single proxy_url gate (ADR-179) shared by
 // validate() and the UpdateLLMConfig trust boundary — Save persists without
 // validate, so both frontiers must pass through here. Empty is valid (no
-// per-provider override); anything else must parse as an absolute URL with
-// an http, https or socks5 scheme and a host. See
-// specs/decisions/179-per-provider-proxy.md.
+// per-provider override); a literal value must parse as an absolute URL with
+// an http, https or socks5 scheme and a host. A value carrying a ${VAR}
+// reference skips the shape check: the URL's final shape is a consumption
+// concern — the builder expands proxy values when it builds the provider's
+// client, exactly like the global proxy.url, which carries no shape gate at
+// all — and a reference the environment resolves into an unbuildable URL
+// fails closed on the dial path (the refuse client, ADR-179 decision 6),
+// not at load. See specs/decisions/179-per-provider-proxy.md.
 func ValidateProviderProxyURL(name, raw string) error {
 	if raw == "" {
+		return nil
+	}
+	if strings.Contains(raw, "${") {
 		return nil
 	}
 	u, err := url.Parse(raw)

@@ -8,8 +8,11 @@ import (
 )
 
 // TestValidateProviderProxyURL pins the single proxy_url gate (ADR-179):
-// empty is the inherit-global state and always passes; anything else must be
-// an absolute http/https/socks5 URL carrying a host.
+// empty is the inherit-global state and always passes; a literal value must
+// be an absolute http/https/socks5 URL carrying a host; a value carrying a
+// ${VAR} reference skips the shape check — its final shape is a consumption
+// concern, resolved (and, if unbuildable, refused) on the dial path exactly
+// like the gate-free global proxy.url.
 func TestValidateProviderProxyURL(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -20,6 +23,9 @@ func TestValidateProviderProxyURL(t *testing.T) {
 		{"http", "http://proxy.lan:3128", false},
 		{"https with userinfo", "https://user:pw@corp.example:8443", false},
 		{"socks5 loopback", "socks5://127.0.0.1:1080", false},
+		{"env reference, whole value", "${CORP_PROXY}", false},
+		{"env reference in host", "http://${PROXY_HOST}:3128", false},
+		{"env reference in userinfo", "http://user:${PROXY_PW}@proxy.lan:3128", false},
 		{"unsupported scheme", "ftp://proxy.lan:3128", true},
 		{"protocol-relative URL has no scheme", "//proxy.lan:3128", true},
 		{"host:port reads as an unknown scheme", "proxy.lan:3128", true},
@@ -55,6 +61,36 @@ func TestProxyURL_LoadFailsClosed(t *testing.T) {
 	}
 	if _, err := Load(path); err == nil {
 		t.Fatal("Load accepted a provider proxy_url with a non-http/https/socks5 scheme")
+	}
+}
+
+// A ${VAR}-referencing proxy_url loads verbatim: the gate skips the shape
+// check for env-referential values — their final shape is a consumption
+// concern (the builder expands proxy values when it builds the provider's
+// client, exactly like the gate-free global proxy.url) — and a reference the
+// environment resolves into an unbuildable URL fails closed on the dial path
+// (the refuse client), not at load.
+func TestProxyURL_EnvReferenceLoadsVerbatim(t *testing.T) {
+	const yaml = `llm:
+  default_model: "selfhosted/qwen3"
+  openai_compatible:
+    selfhosted:
+      base_url: "https://llm.lan:8443/v1"
+      api_key: "k"
+      models:
+        - "qwen3"
+      proxy_url: "${CORP_PROXY}"
+`
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(yaml), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load rejected a ${VAR} proxy_url: %v", err)
+	}
+	if got := loaded.LLM.OpenAICompatible["selfhosted"].ProxyURL; got != "${CORP_PROXY}" {
+		t.Fatalf("loaded proxy_url = %q, want the raw ${CORP_PROXY} reference", got)
 	}
 }
 

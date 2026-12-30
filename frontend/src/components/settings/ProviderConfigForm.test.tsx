@@ -404,6 +404,34 @@ describe('ProviderConfigForm proxy override', () => {
     expect(proxyInput()?.value).toBe(masked)
   })
 
+  // The backend keeps the persisted URL only when the incoming value equals
+  // the EXACT mask it was served; a partially edited masked URL would be
+  // stored verbatim, turning the asterisks into the real password. The
+  // warning tells the operator to re-type the whole URL, and disappears the
+  // moment the field holds a full, mask-free value.
+  it('warns that masked credentials must be re-entered in full', () => {
+    const masked = 'http://user:%2A%2A%2A@proxy.lan:3128'
+    render({ persistedProxyMasked: masked })
+    expect(container.textContent).toContain('re-type the whole URL')
+
+    const input = proxyInput()!
+    act(() => {
+      input.focus()
+    })
+    typeInto(input, 'http://user:real-secret@proxy.lan:3128')
+    expect(container.textContent).not.toContain('re-type the whole URL')
+  })
+
+  it('warns on literal asterisks typed into the field too', () => {
+    render({ proxyUrl: null })
+    const input = proxyInput()!
+    act(() => {
+      input.focus()
+    })
+    typeInto(input, 'http://user:***@proxy.lan:3128')
+    expect(container.textContent).toContain('re-type the whole URL')
+  })
+
   it('an untouched field is a no-op: nothing on blur, nothing emitted', () => {
     const masked = 'http://user:%2A%2A%2A@proxy.lan:3128'
     render({ persistedProxyMasked: masked })

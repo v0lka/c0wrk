@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { Input } from '@/components/ui/input'
 import { getConfig, updateProxySettings } from '@/api/config'
+import { proxyURLHasMaskedCredentials } from '@/lib/llm-providers'
 import { logger } from '@/lib/logger'
 import { useProxyDraftStore, isProxyEffective } from '@/stores/proxyDraftStore'
 import { SettingHint } from './SettingHint'
@@ -183,6 +184,12 @@ export function ProxySettings() {
                 onChange={(e) => handleUrlChange(e.target.value)}
                 className="h-9 text-sm"
               />
+              {proxyURLHasMaskedCredentials(config.url) && (
+                <p className="text-xs text-warning" data-testid="proxy-mask-warning">
+                  This URL hides stored credentials (***). If you edit anything, re-type the whole URL
+                  including the real password — a partially edited URL saves the asterisks literally.
+                </p>
+              )}
               <p className="text-xs text-muted-foreground">
                 <HighlightedText text={GENERAL_PROXY_URL_UNIT.description} />
               </p>

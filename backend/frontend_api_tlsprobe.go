@@ -194,13 +194,24 @@ func probeProxyAddr(proxyURL *url.URL) string {
 // probeProxyCAPool resolves the CA set the proxy leg must trust — the same
 // pool proxy.BuildTransport configures for the runtime dial paths, so the
 // probe and the chat path see the proxy identically. No cert dir (or no
-// usable certificates) means the system pool, like the runtime path.
+// usable certificates) means the system pool, like the runtime path. A
+// transport that fails to build falls back to the system pool with a warn
+// naming the failure — this is attended diagnostics only; the chat path
+// refuses to dial on the same shape, so the reported pool never silently
+// diverges from what a working request would trust.
 func probeProxyCAPool(proxyCfg proxy.Config, logger *slog.Logger) *x509.CertPool {
 	if proxyCfg.TLSCertDir == "" {
 		return nil
 	}
 	transport, err := proxy.BuildTransport(proxyCfg, logger)
-	if err != nil || transport == nil || transport.TLSClientConfig == nil {
+	if err != nil {
+		if logger != nil {
+			logger.Warn("failed to build the proxy transport for the CA-pool probe; reporting the system pool while the chat path refuses to dial",
+				"error", err)
+		}
+		return nil
+	}
+	if transport == nil || transport.TLSClientConfig == nil {
 		return nil
 	}
 	return transport.TLSClientConfig.RootCAs
@@ -208,7 +219,13 @@ func probeProxyCAPool(proxyCfg proxy.Config, logger *slog.Logger) *x509.CertPool
 
 // parseProbeProxyURL mirrors the runtime proxy URL normalization
 // (proxy.BuildTransport): a scheme-less spelling is read as http; the
-// supported schemes are http, https and socks5.
+// supported schemes are http, https and socks5. Raw per-provider values
+// never reach this parser — GetProviderTLSCertificate gates them through
+// config.ValidateProviderProxyURL first (the same rules the save boundary
+// enforces), so a scheme-less draft fails there. This lenient normalization
+// serves the values the runtime itself normalizes: expanded ${VAR}
+// references and the global posture, whose persisted spelling carries no
+// shape gate.
 func parseProbeProxyURL(raw string) (*url.URL, error) {
 	if raw == "" {
 		return nil, errors.New("empty proxy URL")

@@ -131,3 +131,16 @@ export interface ProviderConfig {
   auth_region?: 'global' | 'mainland_cn'
 }
 
+/**
+ * True when a proxy URL display value carries masked credentials — the
+ * `***` password `proxy.MaskURL` serves (percent-encoded `%2A%2A%2A` in the
+ * userinfo, ADR-179) or literal asterisks someone typed. The backend keeps
+ * the persisted URL only when the incoming value equals the EXACT mask it
+ * was served, so a partially edited masked URL is stored verbatim and the
+ * asterisks become the real password — UIs show a re-enter-in-full warning
+ * while this is true.
+ */
+export function proxyURLHasMaskedCredentials(value: string | null | undefined): boolean {
+  return /\*\*\*|%2A%2A%2A/i.test(value ?? '')
+}
+

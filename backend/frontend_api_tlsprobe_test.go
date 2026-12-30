@@ -6,6 +6,7 @@ package backend
 // credential-free error.
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -16,6 +17,7 @@ import (
 	"encoding/pem"
 	"io"
 	"log"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
@@ -102,6 +104,11 @@ func newTLSConnectProxy(t *testing.T, cert tls.Certificate) *httptest.Server {
 		Certificates: []tls.Certificate{cert},
 		MinVersion:   tls.VersionTLS12,
 	}
+	// Tests whose negative paths abort the proxy handshake on purpose (a
+	// broken cert-dir expansion refusing the leg) would otherwise leak the
+	// double's "TLS handshake error" line into the run — the deliberate
+	// failure is asserted through the probe's error, not this log.
+	srv.Config.ErrorLog = discardHTTPLogger()
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	return srv
@@ -330,5 +337,62 @@ func TestProbeProxyAddr(t *testing.T) {
 		if got := probeProxyAddr(u); got != tc.want {
 			t.Errorf("probeProxyAddr(%q) = %q, want %q", tc.raw, got, tc.want)
 		}
+	}
+}
+
+// A proxy transport that fails to build (here: a tls_cert_dir that is not a
+// directory) must not silently report the system pool: the probe logs a warn
+// naming the failure and falls back. This is attended diagnostics only — the
+// chat path refuses to dial on the same shape — so the warn is what keeps
+// the reported pool from silently diverging from what a working request
+// would trust.
+func TestProbeProxyCAPool_BuildFailureWarnsAndFallsBack(t *testing.T) {
+	certFile := filepath.Join(t.TempDir(), "certs")
+	if err := os.WriteFile(certFile, []byte("not a directory"), 0o644); err != nil {
+		t.Fatalf("write cert path: %v", err)
+	}
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	pool := probeProxyCAPool(proxy.Config{
+		Enabled:    true,
+		URL:        "http://127.0.0.1:1",
+		TLSCertDir: certFile,
+	}, logger)
+
+	if pool != nil {
+		t.Fatal("a failing transport must fall back to the system pool (nil), not report a custom one")
+	}
+	if !strings.Contains(buf.String(), "failed to build the proxy transport") {
+		t.Fatalf("log = %q, want the build-failure warn", buf.String())
+	}
+}
+
+// The no-cert-dir shape returns before any transport work: system pool, no
+// log at all. An empty cert dir reaches fl1nt's certificate loader, which
+// warns about finding no valid certificates before the system-pool fallback
+// — that loader diagnostic is expected here, asserted at its source so the
+// healthy shape stays explicit about the one warning it carries (and never
+// takes the build-failure path this file's other test pins).
+func TestProbeProxyCAPool_SystemPoolShapes(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	if pool := probeProxyCAPool(proxy.Config{Enabled: true, URL: "http://127.0.0.1:1"}, logger); pool != nil {
+		t.Fatal("no cert dir must report the system pool (nil)")
+	}
+	if buf.String() != "" {
+		t.Fatalf("no-cert-dir shape must not log, got %q", buf.String())
+	}
+
+	certDir := t.TempDir()
+	if pool := probeProxyCAPool(proxy.Config{Enabled: true, URL: "http://127.0.0.1:1", TLSCertDir: certDir}, logger); pool != nil {
+		t.Fatal("an empty cert dir has no usable certificates; the system pool (nil) is the report")
+	}
+	if !strings.Contains(buf.String(), "no valid certificates found") {
+		t.Fatalf("log = %q, want the certificate loader's no-valid-certificates warn", buf.String())
+	}
+	if strings.Contains(buf.String(), "failed to build the proxy transport") {
+		t.Fatalf("a cert-dir-empty shape must not take the build-failure path, got %q", buf.String())
 	}
 }

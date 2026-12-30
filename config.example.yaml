@@ -165,7 +165,8 @@ llm:
       # dial path, replacing the global proxy route for it — the URL is the
       # only switch, there is no separate on/off toggle. A tls_fingerprint
       # pin is verified on this path. Any other scheme, or a URL without a
-      # host, is rejected at load.
+      # host, is rejected at load. A ${VAR} reference skips that shape check
+      # and is expanded at use time, like every config value.
       # proxy_url: "socks5://127.0.0.1:1080"   — or http:// / https://
       #
       # Optional: automatic retry timer for this provider.
