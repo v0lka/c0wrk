@@ -9,6 +9,7 @@ import { useChatStore, selectSessionMessages } from '@/stores/chatStore'
 import { useGoalStore } from '@/stores/goalStore'
 import { useActiveSessionsStore } from '@/stores/activeSessionsStore'
 import { usePlanNotesStore } from '@/stores/planNotesStore'
+import { usePlanFeedbackDraftStore } from '@/stores/planFeedbackDraftStore'
 import { getPendingActions, type PendingActionsResponse } from '@/api/chat'
 import { handleToolConfirmEvent, handleAskUserEvent, handleMCPInputEvent, handleStepLimitEvent, handlePlanReviewEvent, handleHitlResolvedEvent, resolveConfirmForToolResult } from './hitlHandlers'
 import { handleGoalProposalEvent, handleGoalSuggestionEvent } from './goalHandlers'
@@ -209,6 +210,18 @@ describe('handleHitlResolvedEvent — ask_user / step_limit / plan_review', () =
 
     expect(findMsg(sessionId, 'plan-review-pr-1')?.metadata?.resolved).toBe(true)
     expect(usePlanNotesStore.getState().reviews.has('/p.md')).toBe(false)
+  })
+
+  it('settles a plan review card and drops only its unsent Request Changes text', () => {
+    const sessionId = `sess-resolved-${idc++}`
+    handlePlanReviewEvent(sessionId, { request_id: 'pr-3', plan_path: '/p3.md', plan_content: '# Plan' })
+    const { setDraft } = usePlanFeedbackDraftStore.getState()
+    setDraft('pr-3', 'too late')
+    setDraft('pr-other', 'still open')
+
+    resolve(sessionId, { kind: 'plan_review', id: 'pr-3' })
+
+    expect([...usePlanFeedbackDraftStore.getState().drafts.keys()]).toEqual(['pr-other'])
   })
 
   it('settles a plan review card WITHOUT touching notes scoped to another plan', () => {

@@ -32,6 +32,7 @@ vi.mock('@/api/runtime', () => ({ emitChecked }))
 import { PlanReviewViewer } from '@/components/fileViewer/PlanReviewViewer'
 import { PlanApprovalPanel } from './PlanApprovalPanel'
 import { usePlanNotesStore, type PlanNoteField } from '@/stores/planNotesStore'
+import { usePlanFeedbackDraftStore } from '@/stores/planFeedbackDraftStore'
 import type { DisplayItem } from '@/types/messages'
 
 type PlanReviewItem = Extract<DisplayItem, { kind: 'plan_review' }>
@@ -90,6 +91,66 @@ function pressEnter(textarea: HTMLTextAreaElement, shiftKey = false): KeyboardEv
   act(() => { textarea.dispatchEvent(event) })
   return event
 }
+
+beforeEach(() => {
+  usePlanFeedbackDraftStore.setState({ drafts: new Map() })
+})
+
+/** Unmount and mount again, as switching to another chat and back does. */
+function switchChats(root: Root, item = makeItem()): { container: HTMLElement; root: Root } {
+  act(() => { root.unmount() })
+  return render(<PlanApprovalPanel item={item} />)
+}
+
+describe('PlanApprovalPanel Request Changes draft', () => {
+  const textareaOf = (c: HTMLElement) => c.querySelector('textarea')
+
+  it('keeps the open form and its text across a chat switch', () => {
+    let view = render(<PlanApprovalPanel item={makeItem()} />)
+    setTextareaValue(openFeedbackEditor(view.container), 'split step 2')
+
+    view = switchChats(view.root)
+    expect(textareaOf(view.container)?.value).toBe('split step 2')
+
+    act(() => { sendBtn(view.container, 'Send Feedback').click() })
+    expect(emitChecked).toHaveBeenLastCalledWith('plan_approval_response', {
+      request_id: 'req-1', decision: 'request_changes', feedback: 'split step 2',
+    })
+    expect(usePlanFeedbackDraftStore.getState().drafts.size).toBe(0)
+    act(() => { view.root.unmount() })
+  })
+
+  it('does not show the draft on another plan review', () => {
+    let view = render(<PlanApprovalPanel item={makeItem()} />)
+    setTextareaValue(openFeedbackEditor(view.container), 'for the first plan')
+
+    const other = makeItem()
+    other.message = { ...other.message, id: 'msg-2', metadata: { request_id: 'req-2' } }
+    view = switchChats(view.root, other)
+    expect(textareaOf(view.container)).toBeNull()
+    act(() => { view.root.unmount() })
+  })
+
+  it('Cancel discards the draft', () => {
+    let view = render(<PlanApprovalPanel item={makeItem()} />)
+    setTextareaValue(openFeedbackEditor(view.container), 'never mind')
+    act(() => { sendBtn(view.container, 'Cancel').click() })
+
+    view = switchChats(view.root)
+    expect(textareaOf(view.container)).toBeNull()
+    expect(openFeedbackEditor(view.container).value).toBe('')
+    act(() => { view.root.unmount() })
+  })
+
+  it('a failed send keeps the draft', () => {
+    emitChecked.mockReturnValueOnce(false)
+    const view = render(<PlanApprovalPanel item={makeItem()} />)
+    setTextareaValue(openFeedbackEditor(view.container), 'try again')
+    act(() => { sendBtn(view.container, 'Send Feedback').click() })
+    expect(textareaOf(view.container)?.value).toBe('try again')
+    act(() => { view.root.unmount() })
+  })
+})
 
 describe('PlanApprovalPanel', () => {
   let container: HTMLElement
