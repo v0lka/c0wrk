@@ -474,6 +474,119 @@ describe('extractFields', () => {
       expect(fields[0]!.text).toBe('resolve_library_id')
     })
 
+    // Invalid-call request spoiler (ADR-137): the card renders the model's
+    // own arguments in the collapsed Request block, so the per-body args
+    // gates stop holding — the corpus counts the shared formatGenericArgs
+    // projection on EXACTLY the card's condition (status=error + the class).
+    it('an invalid_call card counts the Request block projection', () => {
+      // bash_exec is a NO_ARGS_TEXT_TOOLS body (the command lives in the
+      // header title) — the spoiler is what makes the args renderable text.
+      const bash: DisplayItem = {
+        kind: 'tool', id: 'tool-req', toolName: 'bash_exec',
+        args: '{"command":"npm test"}',
+        result: 'input for "bash_exec" is invalid: required parameters: command (string)',
+        status: 'error', errorKind: 'invalid_call',
+      }
+      const fields = extractFields(bash)
+      expect(fields.map((f) => f.id)).toEqual(['headerTitle', 'args', 'result'])
+      expect(fields.find((f) => f.id === 'args')!.text).toBe('- command: npm test')
+    })
+
+    it('a compact no-body card counts its args projection on invalid_call', () => {
+      const compact: DisplayItem = {
+        kind: 'tool', id: 'tool-req-c', toolName: 'delete_file',
+        args: '{"path":123}',
+        result: 'input for "delete_file" is invalid: path must be a string',
+        status: 'error', errorKind: 'invalid_call',
+      }
+      const fields = extractFields(compact)
+      expect(fields.map((f) => f.id)).toEqual(['headerTitle', 'args'])
+      expect(fields[1]!.text).toBe('- path: 123')
+    })
+
+    it('an MCP-backed invalid_call card counts its args projection too', () => {
+      const mcp: DisplayItem = {
+        kind: 'tool', id: 'tool-req-m', toolName: 'create_issue', source: 'mcp:github',
+        args: '{"title":42}',
+        result: 'input for "create_issue" is invalid: title must be a string',
+        status: 'error', errorKind: 'invalid_call',
+      }
+      const fields = extractFields(mcp)
+      expect(fields.map((f) => f.id)).toEqual(['headerTitle', 'args', 'result'])
+      expect(fields.find((f) => f.id === 'args')!.text).toBe('- title: 42')
+    })
+
+    it('a diff-gated write_file invalid_call counts the Request projection', () => {
+      // DIFF_PREVIEW_TOOLS branch: on an error the card prints the FULL
+      // result (no preview slice), and the Request projection overrides the
+      // branch's never-rendered-args rule — exactly one 'args' field.
+      const write: DisplayItem = {
+        kind: 'tool', id: 'tool-req-d', toolName: 'write_file',
+        args: '{"path":"main.go","content":"hello"}',
+        result: 'input for "write_file" is invalid: path must be a string',
+        status: 'error', errorKind: 'invalid_call',
+      }
+      const fields = extractFields(write)
+      expect(fields.map((f) => f.id)).toEqual(['headerTitle', 'result', 'args'])
+      expect(fields.find((f) => f.id === 'result')!.text).toBe('input for "write_file" is invalid: path must be a string')
+      expect(fields.find((f) => f.id === 'args')!.text).toBe('- path: main.go\n- content: hello')
+    })
+
+    it('a line-result glob invalid_call counts the Request projection', () => {
+      // LINE_RESULT_TOOLS branch: the result field stays SEGMENT-PARTITIONED
+      // display lines (the blank row never renders), and the Request
+      // projection adds the one 'args' field on the card's condition.
+      const glob: DisplayItem = {
+        kind: 'tool', id: 'tool-req-l', toolName: 'glob',
+        args: '{"pattern":"*.ts"}',
+        result: 'src/a.ts\n\nsrc/b.ts',
+        status: 'error', errorKind: 'invalid_call',
+      }
+      const fields = extractFields(glob)
+      expect(fields.map((f) => f.id)).toEqual(['headerTitle', 'result', 'args'])
+      expect(fields.find((f) => f.id === 'result')!.text).toBe('src/a.ts\u0000src/b.ts')
+      expect(fields.find((f) => f.id === 'args')!.text).toBe('- pattern: *.ts')
+    })
+
+    it('a store_fact invalid_call keeps ONE args field (payload fallback must not co-fire)', () => {
+      // ARGS_PAYLOAD_TOOLS branch — the fragile invariant: the body shows
+      // `result || payload`, and every backend emitter builds an invalid_call
+      // result as non-empty rejection text, so the payload fallback above
+      // stays silent and the ONLY 'args' field is the Request projection.
+      // The exact ids array is the pin: a co-firing fallback would push a
+      // SECOND 'args' entry and break 1 field ↔ 1 markable node.
+      const fact: DisplayItem = {
+        kind: 'tool', id: 'tool-req-p', toolName: 'store_fact',
+        args: '{"content":"remember the cap","keywords":["cap"]}',
+        result: 'input for "store_fact" is invalid: keywords must be 3-10 items',
+        status: 'error', errorKind: 'invalid_call',
+      }
+      const fields = extractFields(fact)
+      expect(fields.map((f) => f.id)).toEqual(['headerTitle', 'result', 'args'])
+      // The args text is the PROJECTION, not the payload slice — the two
+      // sources never merge into one field either.
+      expect(fields.find((f) => f.id === 'args')!.text).toBe('- content: remember the cap\n- keywords: ["cap"]')
+    })
+
+    it('an execution-class error keeps args out (no Request block, gating unchanged)', () => {
+      const bash: DisplayItem = {
+        kind: 'tool', id: 'tool-exec', toolName: 'bash_exec',
+        args: '{"command":"npm test"}',
+        result: 'npm ERR! test failed',
+        status: 'error',
+      }
+      expect(extractFields(bash).map((f) => f.id)).toEqual(['headerTitle', 'result'])
+    })
+
+    it('a stray errorKind on a non-error status counts nothing extra (the status guard wins)', () => {
+      const card: DisplayItem = {
+        kind: 'tool', id: 'tool-req-s', toolName: 'read_file',
+        args: '{"path":"main.go"}', result: 'file body',
+        status: 'success', errorKind: 'invalid_call',
+      }
+      expect(extractFields(card).map((f) => f.id)).toEqual(['headerTitle', 'result'])
+    })
+
     it('an MCP card counts the PRETTY-PRINTED result McpBody renders (pretty-format parity)', () => {
       // McpBody pretty-prints a JSON result (shared prettyJsonOrRaw) before
       // rendering — counting the raw compact string would count matches that

@@ -450,6 +450,114 @@ describe('ToolCard', () => {
     expect(container.querySelector('.lucide-x')).toBeNull()
   })
 
+  // --- Invalid-call request spoiler (ADR-137): the card shows the model's
+  // --- own arguments next to the rejection text, on every tool kind.
+
+  const requestBlock = () => container.querySelector('[data-testid="tool-request-block"]')
+  const requestButton = () => container.querySelector<HTMLButtonElement>('[data-testid="tool-request-block"] > button')
+
+  const openCardBody = () => {
+    const trigger = container.querySelector('[data-slot="collapsible-trigger"]') as HTMLElement
+    act(() => {
+      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+  }
+
+  it('renders the Request spoiler above the body for an invalid_call card', () => {
+    render(makeItem({
+      toolName: 'bash_exec',
+      args: '{"command":"npm run build"}',
+      parsedArgs: { command: 'npm run build' },
+      result: 'input for "bash_exec" is invalid: missing command',
+      status: 'error',
+      errorKind: 'invalid_call',
+    }))
+    // The closed CARD unmounts its whole body area (collapsible-content is
+    // empty until the trigger opens it — Radix renders no children while
+    // closed), so the spoiler's own collapsed-default assert comes AFTER
+    // opening the card.
+    openCardBody()
+    expect(requestBlock()).not.toBeNull()
+    // Collapsed by default — like the card body, no auto-expansion on mount.
+    expect(requestButton()!.getAttribute('aria-expanded')).toBe('false')
+    // The spoiler sits ABOVE the body block (chronological: request → result).
+    const bodyBlock = container.querySelector('.border-l-2')
+    expect(bodyBlock).not.toBeNull()
+    expect(requestBlock()!.compareDocumentPosition(bodyBlock!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // Expanding the spoiler shows the shared - key: value projection.
+    act(() => {
+      requestButton()!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(requestButton()!.getAttribute('aria-expanded')).toBe('true')
+    expect(container.textContent).toContain('- command: npm run build')
+  })
+
+  it('keeps no Request spoiler for an execution-class error (no errorKind)', () => {
+    render(makeItem({
+      toolName: 'bash_exec',
+      args: '{"command":"npm run build"}',
+      parsedArgs: { command: 'npm run build' },
+      result: 'npm ERR! build failed',
+      status: 'error',
+    }))
+    expect(requestBlock()).toBeNull()
+  })
+
+  it('ignores a stray errorKind on a success card (the success check wins)', () => {
+    render(makeItem({
+      toolName: 'read_file',
+      args: '{"path":"x"}',
+      parsedArgs: { path: 'x' },
+      result: 'file content',
+      status: 'success',
+      errorKind: 'invalid_call',
+    }))
+    expect(requestBlock()).toBeNull()
+  })
+
+  it('renders the Request spoiler under a body-less compact card', () => {
+    render(makeItem({
+      toolName: 'delete_file',
+      // A wrong-TYPE path: non-empty args project to real lines, so the
+      // spoiler has something to show ({} would project to nothing and
+      // render no block at all — the empty-projection rule).
+      args: '{"path":123}',
+      parsedArgs: { path: 123 },
+      result: 'input for "delete_file" is invalid: path must be a string',
+      status: 'error',
+      errorKind: 'invalid_call',
+    }))
+    // The flat row and the spoiler coexist: the single-line card otherwise
+    // carries no trace of the model's request — the block is what makes the
+    // call shape inspectable. No card collapsible here: the block renders
+    // immediately.
+    expect(container.querySelector('.flex.items-center.gap-1\\.5')).not.toBeNull()
+    expect(requestBlock()).not.toBeNull()
+    expect(requestButton()!.getAttribute('aria-expanded')).toBe('false')
+    act(() => {
+      requestButton()!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(container.textContent).toContain('- path: 123')
+  })
+
+  it('renders the Request spoiler on an MCP-backed invalid_call card', () => {
+    render(makeItem({
+      toolName: 'create_issue',
+      args: '{"title":42}',
+      parsedArgs: { title: 42 },
+      source: 'mcp:github',
+      result: 'input for "create_issue" is invalid: title must be a string',
+      status: 'error',
+      errorKind: 'invalid_call',
+    }))
+    openCardBody()
+    expect(requestBlock()).not.toBeNull()
+    act(() => {
+      requestButton()!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(container.textContent).toContain('- title: 42')
+  })
+
   // ADR-136: the wait tools carry a collapsible result body. The still-running
   // listing a timed-out wait_for_all returns is a NON-error, so without the
   // body it would render exactly like a wait where every delegation settled.

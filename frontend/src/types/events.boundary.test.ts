@@ -12,6 +12,7 @@ import {
   isGoalStatusData,
   isGoalVerdictData,
   isGoalPhaseData,
+  isInvalidCallError,
   isPlanData,
   isPlanStepStartData,
   isReflectionData,
@@ -109,6 +110,22 @@ describe('isToolResultData (#126 result / result_preview)', () => {
     // The key rides only with `error: true` — a kind on a success is ignored.
     expect(toolResultErrorKind({ ...base, error: false, error_kind: 'invalid_call' })).toBeUndefined()
     expect(toolResultErrorKind({ ...base, error_kind: 'invalid_call' })).toBeUndefined()
+  })
+})
+
+describe('isInvalidCallError (the shared ADR-137 gate)', () => {
+  // One predicate behind the exclamation glyph, the Request spoiler and the
+  // chat-search corpus's 'args' push (ToolCard + lib/chatSearch) — these
+  // assertions pin the exact condition the three consumers must share.
+  it('is true exactly for an error-status item carrying the invalid_call kind', () => {
+    expect(isInvalidCallError('error', 'invalid_call')).toBe(true)
+  })
+  it('is false for the execution class, non-error statuses and a missing kind', () => {
+    expect(isInvalidCallError('error', 'execution')).toBe(false)
+    expect(isInvalidCallError('error', undefined)).toBe(false)
+    expect(isInvalidCallError('success', 'invalid_call')).toBe(false)
+    expect(isInvalidCallError('running', 'invalid_call')).toBe(false)
+    expect(isInvalidCallError('awaiting_confirmation', 'invalid_call')).toBe(false)
   })
 })
 

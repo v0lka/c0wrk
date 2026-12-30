@@ -13,6 +13,7 @@ import { useSessionStore } from '@/stores/sessionStore'
 import { interruptWait } from '@/api/chat'
 import { Button } from '@/components/ui/button'
 import { resolveSkillResourcePath } from '@/api/skills'
+import { isInvalidCallError } from '@/types/events'
 import { resolveCardConfig } from './toolCardRegistry'
 import { baseToolName } from '@/lib/toolCardTitles'
 import { shellCommandMarkdown } from './shared/shellCommand'
@@ -22,6 +23,7 @@ import { ImageThumbnail } from './shared/ImageThumbnail'
 import { SearchMarkText } from '@/components/chat/SearchMarkText'
 import { makeWorkspacePathResolver } from './shared/workspacePathResolver'
 import { EllipsisHint } from './shared/EllipsisHint'
+import { RequestBlock } from './shared/RequestBlock'
 
 type ToolItem = Extract<DisplayItem, { kind: 'tool' }>
 
@@ -35,8 +37,10 @@ function StatusIcon({ status, errorKind }: { status: ToolItem['status']; errorKi
   // (`error_kind: invalid_call` — schema/argument contract, gated tool) is a
   // fix-the-arguments problem, so it renders an exclamation circle instead of
   // the red X that means "the tool ran and failed". Same destructive tint,
-  // same header, same body — only the glyph and its label differ.
-  if (status === 'error' && errorKind === 'invalid_call') {
+  // same header, same body — only the glyph and its label differ. The gate is
+  // the shared isInvalidCallError predicate (types/events) — the same
+  // condition ToolCard's Request spoiler and the chat-search corpus key on.
+  if (isInvalidCallError(status, errorKind)) {
     return <AlertCircle className="h-3.5 w-3.5 shrink-0 text-destructive" role="img" aria-label="Invalid tool call — fix the arguments" />
   }
   if (status === 'error') return <X className="h-3.5 w-3.5 shrink-0 text-destructive" role="img" aria-label="Tool call failed" />
@@ -342,20 +346,43 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
     )
   }, [item.images, filePath, linkResolve])
 
-  // Body-less cards: single-line flat display
+  // Invalid-call request spoiler (ADR-137): an invalid_call result tells the
+  // model its ARGUMENTS were wrong, so the card also shows WHAT it sent — a
+  // collapsed-by-default RequestBlock above the body. The status guard is
+  // the same precedence the error glyph pins (the success check wins): the
+  // grouping only stamps `errorKind` on settled error rows, so the second
+  // clause is the load-bearing one — judge denials, user denials and
+  // execution failures keep the zero kind and render without the block.
+  // Every tool kind gets the block uniformly — the body-less compact cards'
+  // single-line rendering otherwise carries no trace of the request at all.
+  const showRequest = isInvalidCallError(item.status, item.errorKind)
+
+  // Body-less cards: single-line flat display (plus the request spoiler on
+  // an invalid_call — the row alone would not carry it).
   if (!Body) {
     return (
-      <div className="flex items-center gap-1.5 text-muted-foreground min-w-0">
-        <StatusIcon status={item.status} errorKind={item.errorKind} />
-        <Icon className={`h-3.5 w-3.5 shrink-0 ${item.status === 'error' ? 'text-destructive' : ''}`} />
-        {titleNode}
-        {cachedBadge}
-        {batchedBadge}
-        {mcpBadge}
-        {cacheRangeNode}
-        {thumbNode}
-        {interruptNode}
-      </div>
+      <>
+        <div className="flex items-center gap-1.5 text-muted-foreground min-w-0">
+          <StatusIcon status={item.status} errorKind={item.errorKind} />
+          <Icon className={`h-3.5 w-3.5 shrink-0 ${item.status === 'error' ? 'text-destructive' : ''}`} />
+          {titleNode}
+          {cachedBadge}
+          {batchedBadge}
+          {mcpBadge}
+          {cacheRangeNode}
+          {thumbNode}
+          {interruptNode}
+        </div>
+        {showRequest && (
+          <RequestBlock
+            args={item.args}
+            parsedArgs={item.parsedArgs}
+            highlight={argsHighlight}
+            searchActive={searchActive}
+            searchNavStamp={searchNavStamp}
+          />
+        )}
+      </>
     )
   }
 
@@ -370,6 +397,15 @@ export const ToolCard = React.memo(function ToolCard({ item }: { item: ToolItem 
       headerAction={interruptNode ?? undefined}
       revealId={itemKey}
     >
+      {showRequest && (
+        <RequestBlock
+          args={item.args}
+          parsedArgs={item.parsedArgs}
+          highlight={argsHighlight}
+          searchActive={searchActive}
+          searchNavStamp={searchNavStamp}
+        />
+      )}
       <Body
         parsedArgs={item.parsedArgs}
         args={item.args}
