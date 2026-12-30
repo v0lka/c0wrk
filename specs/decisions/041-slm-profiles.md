@@ -66,3 +66,19 @@ above is unchanged.
   `NewModelProfile` and `GetModelProfiles` / `CreateModelProfile` /
   `UpdateModelProfile` / `DeleteModelProfile` / `SelectModelProfile` /
   `SetModelProfilesEnabled`.
+
+## Historical Note (2026-12-30)
+
+`docs/development/` is slated for deletion as a store of temporary research
+records. The references above to the external-evidence review
+(`docs/development/model-profiles-defaults-research.md`, incl. the
+2026-09-13 generic addendum) are decision-time pointers and stay as written —
+they record where the four-model evidence matrix and the generic preset's
+defaults were established, not a live location. The durable record of the
+values is the compiled catalog itself (`PredefinedModelProfiles()`,
+`backend/config/model_profiles.go`, pinned by golden tests), and the key
+defaults' provenance is inlined in [domains/model-profiles.md](../domains/model-profiles.md):
+the `medium` reasoning-effort default (R3: qwen `xhigh` measured 22,276
+reasoning tokens / 21 min on a trivial SVG; `medium` is the native
+pre-training regime, cutting thinking-token spend 60–90%), the 16384
+output-token reserve, and the 10–20-tool selection-accuracy guidance.

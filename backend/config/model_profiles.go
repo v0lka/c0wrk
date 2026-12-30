@@ -266,8 +266,8 @@ func mustBuildPredefinedModelProfiles() []ModelProfile {
 }
 
 func buildPredefinedModelProfiles() ([]ModelProfile, error) {
-	// Shared value sets (docs/development/model-profiles-defaults-research.md):
-	// loop-breaker shape 2/3/3/5/4 and the default always-present tool list.
+	// Shared value sets (per the external-evidence review behind the profile
+	// catalog): loop-breaker shape 2/3/3/5/4 and the default always-present tool list.
 	// wait_tools is spelled out as true on every entry: the knob defaults to
 	// true through absence, but the predefined catalog is the documented
 	// reference shape and the golden test pins it explicitly.

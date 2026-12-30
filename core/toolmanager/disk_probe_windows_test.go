@@ -14,8 +14,8 @@ import (
 // volume. Every check is hard — a call error, a zero count, or free bytes
 // exceeding the total fails the test (the negative result reopens the phase
 // design instead of weakening the probe). Executed on the windows CI leg
-// only; the build tag keeps it out of macOS/Linux runs. See
-// docs/development/feats-paritization-roadmap.md T0.2.
+// only; the build tag keeps it out of macOS/Linux runs. OS-parity roadmap
+// probe (T0.2): proves GetDiskFreeSpaceEx answers for the temp volume.
 func TestDiskProbeGetDiskFreeSpaceEx(t *testing.T) {
 	dir := t.TempDir()
 	path, err := windows.UTF16PtrFromString(dir)

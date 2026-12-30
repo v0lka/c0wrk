@@ -93,3 +93,17 @@ c0wrk learns per-model request budgets from live traffic and applies them as the
 - [ADR-065](065-auto-resend-retryable-errors.md) — the distinct task-level auto-resend layer (post-failure, 429/529 only); unaffected by this ADR.
 - [ADR-067](067-memory-aware-embedded-llm-provisioning.md) — the exported-limits precedent (`core/embeddedllm/limits.go`) that D8 follows.
 - [ADR-031](031-gowork-repo-root.md) — the cross-repo development cycle D12 deliberately avoids requiring.
+
+## Historical Note (2026-12-30)
+
+`docs/development/` is slated for deletion as a store of temporary research
+records. The reference above to the reasoning-trace measurement
+(22,276 reasoning tokens / 21 minutes for a single trivial request at high
+effort, recorded in `docs/development/model-profiles-defaults-research.md`)
+is a decision-time pointer and stays as written — it records where the
+measurement lived when this ADR was accepted, not a live location. The
+measurement itself is inlined in [domains/model-profiles.md](../domains/model-profiles.md)
+(the `ReasoningEffort` entry: the qwen vendor default `xhigh` measured
+22,276 reasoning tokens / 21 min on a trivial SVG vs 3,715 tokens / 137 s
+with thinking off) and in the external-evidence review's R3 finding quoted
+there.

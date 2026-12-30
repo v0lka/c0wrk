@@ -62,3 +62,15 @@ decision above is unchanged.
   with its methodology, parsing greps and SHA256s in
   `docs/development/embedded-llm-cuda-measurements.md`, plus
   `TestCUDAMeasuredProfileReplay`, which asserts every row.
+
+## Historical Note (2026-12-30)
+
+`docs/development/` is slated for deletion as a store of temporary research
+records. The references above into that catalog — including
+`docs/development/embedded-llm-cuda-measurements.md`, which already left the
+tree together with the embedded-LLM subsystem per ADR-163 — are decision-time
+pointers and stay as written: they record where the CUDA measurement
+transcription with its methodology and SHA256s lived when this ADR was
+accepted, not live locations. The measured numbers themselves remain pinned
+by `TestCUDAMeasuredProfileReplay`, which asserts every row of the
+transcribed table in code.

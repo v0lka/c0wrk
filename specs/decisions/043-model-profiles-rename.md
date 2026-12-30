@@ -37,3 +37,17 @@ Rename the feature to **Model Profiles** and apply the rename mechanically to ev
 - **Rename only the code identifiers, keep the user-facing "Small LLM" label.** Rejected: the label is the surface the user actually reads; a split name preserves exactly the confusion the rename exists to remove.
 - **Migrate the old profile store into the new file.** Rejected for the same reason ADR-041 rejected value migration: interpreting a foreign file under a new format adds failure modes for a one-time convenience, and the experiment-gated feature's operators can re-create their profiles.
 - **Rename historical ADR files/prose.** Rejected: ADRs are immutable records; renaming files would break inbound links and falsify history.
+
+## Historical Note (2026-12-30)
+
+`docs/development/` is slated for deletion as a store of temporary research
+records. The pointer above naming the evidence review
+(`docs/development/model-profiles-defaults-research.md`) as the review
+location is a decision-time reference and stays as written — this ADR's rule
+that historical ADRs keep their original prose applies to this record too.
+The review's substantive findings live on inline in
+[domains/model-profiles.md](../domains/model-profiles.md) (each default's
+provenance: 23 of 27 audited defaults confirmed, the qwen thinking-mode
+temperature preset refuted, the output-token reserve raised to 16384,
+`presence_penalty` added) and in the compiled catalog
+(`backend/config/model_profiles.go`) that the rename created.

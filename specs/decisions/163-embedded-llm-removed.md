@@ -70,3 +70,15 @@ The embedded-LLM subsystem is removed from c0wrk in full, and the decisions that
 - [llm-providers.md](../domains/llm-providers.md) - the `openai_compatible` provider path a user-run local server takes.
 - [model-profiles.md](../domains/model-profiles.md) - the catalog D3 trims back to five predefined entries.
 - `SECURITY.md` - ASI04 (supply chain) and ASI05 (agent-invokable binaries): the constraints behind ADR-066 D3 and D11, which leave with the artifacts they governed.
+
+## Historical Note (2026-12-30)
+
+`docs/development/` is slated for deletion as a store of temporary research
+records. The removal list above names
+`docs/development/embedded-llm-cuda-measurements.md` among the artifacts that
+left the tree with the subsystem — that file was already deleted by this
+ADR's implementation; the whole `docs/development/` catalog (including the
+remaining eleven development records) is now slated to follow. Nothing in
+this ADR changes: the catalog
+was a store of temporary research records, and this decision remains the
+authority for what left the tree and why.

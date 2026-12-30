@@ -3,7 +3,8 @@ package toolmanager
 import "testing"
 
 // TestDiskSpaceShortageError pins the canonical cross-OS shortage verdict
-// (T1.1/R1, docs/development/feats-paritization-roadmap.md): a byte count
+// (T1.1/R1 of the OS-parity roadmap — the preflight disk-space check
+// paritised to Windows): a byte count
 // meeting the threshold is not a shortage, both counts truncate to whole MB
 // in the message, and the text is byte-exact — one message on every OS.
 func TestDiskSpaceShortageError(t *testing.T) {

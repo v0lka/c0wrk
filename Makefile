@@ -133,8 +133,11 @@ ONNX_STAMP := $(APP_BUNDLE_DIR)/.onnxruntime-version
 #   make build && make fetch-onnx-gpu
 # (build installs CPU first, then the GPU target swaps the main library).
 #
-# Stamp policy, deliberately asymmetric (see docs/cuda-embedding-research.md,
-# "The version stamp trap"): the GPU build's libonnxruntime.so REPLACES the
+# Stamp policy, deliberately asymmetric (born from the version-stamp trap of
+# the 2026-09 GPU embedding PoC: a hand-installed GPU library left "1.28.1-gpu"
+# in the stamp while ONNX_VERSION said "1.28.1", so `make build` silently
+# downloaded the CPU archive over the GPU libraries): the GPU build's
+# libonnxruntime.so REPLACES the
 # CPU one under the same file name, so fetch-onnx-gpu writes its own stamp
 # (ONNX_GPU_STAMP) AND overwrites the CPU stamp (ONNX_STAMP) with the same
 # suffixed value. The next `make build`/`make fetch-onnx` therefore sees a
@@ -472,7 +475,8 @@ dev-frontend:
 # ONNX_VERSION bump replaces the stale installed library instead of skipping on
 # "already exists".
 #
-# CPU/GPU stamp policy (see docs/cuda-embedding-research.md): `make
+# CPU/GPU stamp policy (asymmetric by design — rationale in the GPU flavor
+# block near the ONNX_GPU_STAMP definition): `make
 # fetch-onnx-gpu` installs the GPU flavor and overwrites this stamp with a
 # "-gpu-cuda13" suffixed value, so the short-circuit below NEVER keeps GPU
 # libraries by accident — the stamp mismatch makes this target deliberately
