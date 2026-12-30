@@ -1076,11 +1076,13 @@ export interface GetProviderTLSCertificateRequest {
   provider: string
   /** Draft base URL from the settings form; empty → persisted base_url. */
   base_url?: string
-  /** Draft per-provider proxy override (ADR-179) from the settings form;
-   *  absent/empty → the persisted provider proxy_url, itself falling back
-   *  to the global proxy posture (bypass-aware). The probe dials the same
-   *  path a working request would, so the fingerprint is what the endpoint
-   *  presents through the effective proxy. */
+  /** Draft per-provider proxy override (ADR-179) as a pointer sentinel:
+   *  absent (null/undefined) → the persisted provider proxy_url, itself
+   *  falling back to the global proxy posture (bypass-aware); an explicit
+   *  '' → the override is CLEARED for the probe (it dials the global
+   *  posture). The probe dials the same path a working request would, so
+   *  the fingerprint is what the endpoint presents through the effective
+   *  proxy. */
   proxy_url?: string
 }
 

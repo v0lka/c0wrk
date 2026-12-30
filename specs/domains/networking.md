@@ -107,7 +107,7 @@ Composition is load-bearing (`llm-providers.md` owns the full table): `llmtls.Cl
 | MCP gateway | `mcpCfg.HTTPClient = b.proxyClient` | yes | — | — |
 | Built-in HTTP tools (web fetch/search) | tools built with `b.proxyClient` | yes | — | — |
 | Model registry metadata | `ModelRegistry.SetHTTPClient(b.proxyClient)` | yes | — | — |
-| Provider OAuth token endpoints + signed-in catalogs | `providerAuthInstanceOutboundHTTPClient`: the instance's `proxy_url` when set, else `proxy.BuildClient` from the global posture | yes (per-instance override) | — | — |
+| Provider OAuth token endpoints + signed-in catalogs | `providerAuthInstanceOutboundHTTPClient`: the instance's `proxy_url` when set, else `proxy.BuildClient` from the global posture; an instance client that cannot build (ADR-179 §6) REFUSES to dial — a transport failing every request with the build reason, never a silent direct fallback | yes (per-instance override) | — | — |
 | TLS-pin Get probe (`GetProviderTLSCertificate`) | `probeTLSCertificateThroughProxy` CONNECT tunnel on the effective path, else direct `llmtls.FetchFingerprint` | yes (effective path) | — | — |
 | Update check | `NewCheckerWithProxy` → `securehttp.SecureHTTPClient` | yes | — | yes |
 | Update download | `proxy.BuildClient` → `NewDownloader` → `securehttp` | yes | — | yes |

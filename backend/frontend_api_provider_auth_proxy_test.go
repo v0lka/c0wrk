@@ -135,9 +135,11 @@ func TestProviderAuthInstanceClient_EmptyURLKeepsTheGlobalPosture(t *testing.T) 
 		t.Fatalf("env-expanded instance URL = %v (ok=%v), want http://env-proxy:9", pu, ok)
 	}
 
-	// A tls_cert_dir that cannot load fails the transport build; the
-	// fallback is the plain bounded client, with the warning intercepted at
-	// its source (the resolver's only expected diagnostic).
+	// A tls_cert_dir that cannot load fails the transport build; the client
+	// FAILS CLOSED (ADR-179: the instance URL is the only dial path — a
+	// silent direct fallback would defeat the strict routing). Every request
+	// through it refuses with the build reason, and the warning is
+	// intercepted at its source (the resolver's only expected diagnostic).
 	var buf bytes.Buffer
 	f.logger = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	t.Cleanup(func() { f.logger = nil })
@@ -145,11 +147,26 @@ func TestProviderAuthInstanceClient_EmptyURLKeepsTheGlobalPosture(t *testing.T) 
 	f.config.Proxy.TLSCertDir = t.TempDir() + "/missing-certs"
 	f.configMu.Unlock()
 	fallback := f.providerAuthInstanceOutboundHTTPClient(time.Second, "http://instance-proxy:9")
-	if fallback.Transport != nil || fallback.Timeout != time.Second {
-		t.Fatalf("broken cert dir fallback = %+v, want the plain bounded client", fallback)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(origin.Close)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, origin.URL, http.NoBody)
+	if err != nil {
+		t.Fatalf("building the probe request: %v", err)
 	}
-	if out := buf.String(); !strings.Contains(out, "proceeding without proxy") {
-		t.Fatalf("the transport-build warning was not captured, log: %q", out)
+	if resp, err := fallback.Do(req); err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("the unbuildable instance client must refuse to dial (it silently rode a direct connection)")
+	} else if !strings.Contains(err.Error(), "provider proxy_url client failed to build") {
+		t.Errorf("refusal error %q, want the surfaced build reason", err)
+	}
+	if fallback.Timeout != time.Second {
+		t.Fatalf("refusing client timeout = %v, want the requested bound", fallback.Timeout)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "level=WARN") || !strings.Contains(out, "refuses to dial") {
+		t.Fatalf("the transport-build warning was not captured at WARN with the refusal message, log: %q", out)
 	}
 }
 

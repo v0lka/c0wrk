@@ -865,8 +865,14 @@ func (f *FrontendAPI) providerAuthInstanceOutboundHTTPClient(timeout time.Durati
 	}
 	client, err := proxy.BuildClient(cfg, timeout, f.log())
 	if err != nil {
-		f.log().Warn("failed to build the subscription-auth outbound proxy client from the instance proxy_url, proceeding without proxy", "error", err)
-		return &http.Client{Timeout: timeout}
+		// ADR-179, fail-closed: the instance proxy_url is the ONLY dial path
+		// of this client — silently riding a direct (or global) client would
+		// defeat the strict routing the operator configured. The refusal
+		// travels WITH the client: every request fails with the build reason
+		// until the posture builds again.
+		f.log().Warn("failed to build the subscription-auth outbound proxy client from the instance proxy_url; auth traffic refuses to dial until it builds",
+			"error", err)
+		return core.MisconfiguredProxyClient(err, timeout)
 	}
 	if client == nil {
 		return &http.Client{Timeout: timeout}

@@ -6162,7 +6162,7 @@ func TestGetProviderTLSCertificate_DraftProxyURLWins(t *testing.T) {
 
 	resp, err := f.GetProviderTLSCertificate(GetProviderTLSCertificateRequest{
 		Provider: "probe",
-		ProxyURL: proxySrv.URL,
+		ProxyURL: &proxySrv.URL,
 	})
 	if err != nil {
 		t.Fatalf("GetProviderTLSCertificate through the draft proxy: %v", err)
@@ -6174,12 +6174,105 @@ func TestGetProviderTLSCertificate_DraftProxyURLWins(t *testing.T) {
 	// The mirrored negative: a dead draft proxy_url fails — the probe never
 	// falls back to the (working) global posture, because the provider's
 	// own proxy is the strict route.
+	deadDraft := "http://127.0.0.1:1"
 	_, err = f.GetProviderTLSCertificate(GetProviderTLSCertificateRequest{
 		Provider: "probe",
-		ProxyURL: "http://127.0.0.1:1",
+		ProxyURL: &deadDraft,
 	})
 	if err == nil {
 		t.Fatal("a dead draft proxy_url must fail the probe (strict route, no global fallback)")
+	}
+}
+
+// The probe request's proxy_url rides the pointer sentinel (ADR-179), the
+// same contract the ListProviderModels drafts use: nil = the field was
+// untouched, the persisted override stays in effect; an explicit "" = the
+// operator CLEARED the field, so the probe must dial the global posture and
+// must NOT resurrect the persisted URL the upcoming save will drop — the
+// fingerprint it returns stays exactly what the post-save dial path will
+// verify a pin against.
+func TestGetProviderTLSCertificate_ProxyURLSentinel(t *testing.T) {
+	srv := newCertificateProbeServer(t)
+	want := llmtls.SPKIFingerprint(srv.Certificate())
+	proxySrv := newConnectProxy(t) // the working persisted override
+
+	f, _ := newPinnedTestAPI(t)
+	f.config.Proxy.Enabled = true
+	f.config.Proxy.URL = "http://127.0.0.1:1" // dead global posture
+	// Clear the default bypass list: the "" leg must actually attempt the
+	// (dead) global proxy, not classify the loopback target as bypassed.
+	f.config.Proxy.BypassList = []string{}
+	f.config.LLM.OpenAICompatible["probe"] = config.OpenAICompatibleConfig{
+		BaseURL: srv.URL + "/v1", APIKey: "k", Models: []string{"m"},
+		ProxyURL: proxySrv.URL,
+	}
+
+	// nil: the untouched field keeps the persisted override — the strict
+	// route through it succeeds (the dead global posture is ignored).
+	resp, err := f.GetProviderTLSCertificate(GetProviderTLSCertificateRequest{Provider: "probe"})
+	if err != nil {
+		t.Fatalf("nil draft must keep the persisted proxy: %v", err)
+	}
+	if resp.Fingerprint != want {
+		t.Errorf("fingerprint = %q, want %q", resp.Fingerprint, want)
+	}
+
+	// Explicit "": the cleared field must not resurrect the persisted URL —
+	// the probe falls to the global posture, whose dead port fails it.
+	_, err = f.GetProviderTLSCertificate(GetProviderTLSCertificateRequest{
+		Provider: "probe",
+		ProxyURL: strPtr(""),
+	})
+	if err == nil {
+		t.Fatal(`an explicit "" draft must clear the persisted proxy (the probe resurrected it instead of falling to the global posture)`)
+	}
+}
+
+// tls_cert_dir is expanded at use time like every other env-referenced
+// dial-path input: the proxied leg trusts the CA pool the directory defines,
+// so an https CONNECT proxy signed by that CA is reachable exactly like the
+// chat path — and a broken expansion (the var unset) fails it closed with a
+// handshake error instead of silently trusting the system pool.
+func TestGetProviderTLSCertificate_ExpandsEnvRefCertDir(t *testing.T) {
+	srv := newCertificateProbeServer(t)
+	want := llmtls.SPKIFingerprint(srv.Certificate())
+	certDir := t.TempDir()
+	proxySrv := newTLSConnectProxy(t, writeProxyCA(t, certDir))
+
+	newAPI := func(certDirRef string) *FrontendAPI {
+		f, _ := newPinnedTestAPI(t)
+		f.config.Proxy.Enabled = true
+		f.config.Proxy.TLSCertDir = certDirRef
+		f.config.LLM.OpenAICompatible["probe"] = config.OpenAICompatibleConfig{
+			BaseURL: srv.URL + "/v1", APIKey: "k", Models: []string{"m"},
+		}
+		return f
+	}
+	draft := proxySrv.URL
+
+	// The env reference resolves: the proxy leg trusts the CA and succeeds.
+	t.Setenv("C0WRK_TEST_TLS_CERT_DIR", certDir)
+	resp, err := newAPI("${C0WRK_TEST_TLS_CERT_DIR}").GetProviderTLSCertificate(GetProviderTLSCertificateRequest{
+		Provider: "probe",
+		ProxyURL: &draft,
+	})
+	if err != nil {
+		t.Fatalf("probe through the https proxy with the env-ref cert dir: %v", err)
+	}
+	if resp.Fingerprint != want {
+		t.Errorf("fingerprint = %q, want %q", resp.Fingerprint, want)
+	}
+
+	// A broken expansion (the variable absent — t.Setenv above lives for the
+	// whole test, so the negative uses its own reference) must not silently
+	// fall back to the system pool: the operator pointed the dial path at
+	// anchors it then cannot load — the probe fails so the operator sees it.
+	_, err = newAPI("${C0WRK_TEST_TLS_CERT_DIR_ABSENT}").GetProviderTLSCertificate(GetProviderTLSCertificateRequest{
+		Provider: "probe",
+		ProxyURL: &draft,
+	})
+	if err == nil {
+		t.Fatal("a broken cert-dir expansion must fail the https-proxy leg (it fell back to the system CA pool)")
 	}
 }
 

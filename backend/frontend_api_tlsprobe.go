@@ -140,8 +140,20 @@ func dialProbeProxy(ctx context.Context, proxyURL *url.URL, targetAddr string, p
 // sendProbeConnect writes an HTTP CONNECT through the proxy connection and
 // requires a 200 reply before the tunnel may carry the TLS handshake. The
 // request is built exactly like net/http's own proxy dialer (Opaque target
-// authority), so the serialization is the wire-proven one.
+// authority), so the serialization is the wire-proven one. The exchange is
+// deadline-bounded: req.Write and http.ReadResponse do not consult ctx, so
+// a proxy that accepts TCP but never answers CONNECT would otherwise hang
+// the probe until the TCP session dies.
 func sendProbeConnect(ctx context.Context, conn net.Conn, proxyURL *url.URL, targetAddr string) error {
+	// Reuse the probe's overall deadline for this phase only, then release
+	// the connection — the target TLS handshake inside the tunnel is
+	// governed by its own HandshakeContext deadline.
+	if dl, ok := ctx.Deadline(); ok {
+		if err := conn.SetDeadline(dl); err != nil {
+			return fmt.Errorf("bounding CONNECT exchange: %w", err)
+		}
+		defer func() { _ = conn.SetDeadline(time.Time{}) }()
+	}
 	req := (&http.Request{
 		Method: http.MethodConnect,
 		URL:    &url.URL{Opaque: targetAddr},

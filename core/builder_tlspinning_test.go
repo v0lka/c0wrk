@@ -1,10 +1,12 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -276,6 +278,73 @@ func newConnectProxy(t *testing.T) *httptest.Server {
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// ADR-179, fail-closed: a per-provider proxy client that cannot build (here:
+// the global tls_cert_dir is unreadable) must hand out a REFUSING client —
+// the provider's dials fail with the build reason at the next dial instead
+// of silently riding the global posture — and the refusal must survive the
+// llmtls pin-wrapping (the transport stays a *http.Transport, so the derived
+// pinned clone keeps the refusing Proxy function).
+func TestProviderProxyClientFor_BuildFailureRefusesToDial(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(origin.Close)
+
+	cfg := &BuilderConfig{
+		LLM: BuilderLLMConfig{
+			ProviderConfigs: map[string]BuilderProviderConfig{
+				"selfhosted": {ProviderType: "openai", ProxyURL: "http://127.0.0.1:9", Models: []string{"m"}},
+			},
+		},
+		Proxy: proxy.Config{
+			Enabled:    true,
+			URL:        origin.URL,                     // a WORKING global posture — the old fail-soft fallback would ride it
+			TLSCertDir: t.TempDir() + "/missing-certs", // ...which must not mask the broken provider proxy
+		},
+		Timeouts:      BuilderTimeoutsConfig{WebFetchProxyTimeout: 5},
+		ExpandEnvVars: identityExpand,
+	}
+	b := &OrchestratorBuilder{}
+	// The build failure is an expected diagnostic of this test — intercept it
+	// at its source and assert severity, payload and call count.
+	var logBuf bytes.Buffer
+	b.logger = slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	b.rebuildProviderProxyClients(cfg)
+
+	client := b.providerProxyClientFor("selfhosted", "http://127.0.0.1:9", cfg, nil)
+	if client == nil {
+		t.Fatal("the cache must hold a refusing client for the unbuildable posture (nil = silent global-posture fallback)")
+	}
+	if out := logBuf.String(); strings.Count(out, "level=WARN") != 1 ||
+		!strings.Contains(out, "refuse until the posture builds again") || !strings.Contains(out, "provider=selfhosted") {
+		t.Errorf("build-failure diagnostics = %q, want exactly one WARN naming the provider and the refusal", out)
+	}
+	build := func() *http.Request {
+		t.Helper()
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, origin.URL, http.NoBody)
+		if err != nil {
+			t.Fatalf("building the probe request: %v", err)
+		}
+		return req
+	}
+	if resp, err := client.Do(build()); err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("the unbuildable per-provider client must refuse to dial (it rode the global posture)")
+	} else if !strings.Contains(err.Error(), "provider proxy_url client failed to build") {
+		t.Errorf("refusal error %q, want the surfaced build reason", err)
+	}
+
+	// The pin-wrapped clone keeps the refusal: llmtls clones the
+	// *http.Transport (preserving Proxy) instead of replacing it.
+	pinned := dialClientForTarget(nil, client, proxy.NewBypassMatcher(nil), origin.URL, pinFixture, nil)
+	if resp, err := pinned.Do(build()); err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("the pinned clone of a refusing client must still refuse (the pin wrap must not re-enable the global posture)")
+	} else if !strings.Contains(err.Error(), "provider proxy_url client failed to build") {
+		t.Errorf("pinned refusal error %q, want the surfaced build reason", err)
+	}
 }
 
 // chatGPTListingConfig builds the fixed-provider listing config (no pin —
@@ -606,26 +675,26 @@ func TestLookupOpenAIProviderBaseURL_CarriesTLSFingerprint(t *testing.T) {
 		ExpandEnvVars: identityExpand,
 	}
 
-	_, base, key, pin, ok := lookupOpenAIProviderBaseURL(cfg, "qwen3", identityExpand)
+	_, pc, base, ok := lookupOpenAIProviderBaseURL(cfg, "qwen3", identityExpand)
 	if !ok {
 		t.Fatal("expected the pinned provider to match qwen3")
 	}
-	if base != "https://llm.lan:8443/v1" || key != "pinned-key" {
-		t.Errorf("base=%q key=%q, want the pinned provider's values", base, key)
+	if base != "https://llm.lan:8443/v1" || identityExpand(pc.APIKey) != "pinned-key" {
+		t.Errorf("base=%q key=%q, want the pinned provider's values", base, identityExpand(pc.APIKey))
 	}
-	if pin != pinFixture {
-		t.Errorf("pin = %q, want %q", pin, pinFixture)
+	if pc.TLSFingerprint != pinFixture {
+		t.Errorf("pin = %q, want %q", pc.TLSFingerprint, pinFixture)
 	}
 
-	_, _, _, pin, ok = lookupOpenAIProviderBaseURL(cfg, "llama-3.1-8b", identityExpand)
+	_, pc, _, ok = lookupOpenAIProviderBaseURL(cfg, "llama-3.1-8b", identityExpand)
 	if !ok {
 		t.Fatal("expected the unpinned provider to match llama-3.1-8b")
 	}
-	if pin != "" {
-		t.Errorf("unpinned provider reported pin %q, want empty", pin)
+	if pc.TLSFingerprint != "" {
+		t.Errorf("unpinned provider reported pin %q, want empty", pc.TLSFingerprint)
 	}
 
-	if _, _, _, _, ok := lookupOpenAIProviderBaseURL(cfg, "no-such-model", identityExpand); ok {
+	if _, _, _, ok := lookupOpenAIProviderBaseURL(cfg, "no-such-model", identityExpand); ok {
 		t.Error("an unknown model must not match any provider")
 	}
 }

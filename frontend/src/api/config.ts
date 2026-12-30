@@ -146,10 +146,10 @@ export async function updateLLMConfig(req: LLMFullConfigRequest): Promise<void> 
  *
  * Unconditional with respect to any configured pin: the request carries no
  * fingerprint and the answer is always "what is this endpoint serving right
- * now?". The draft base_url wins over the persisted one.
- *
- * Rejects while an effective HTTP proxy is enabled: the probe dials directly,
- * so a pin fetched then would be inert (proxy wins).
+ * now?". The draft base_url wins over the persisted one; the draft proxy_url
+ * is a pointer sentinel (ADR-179): absent → the persisted override (itself
+ * falling back to the global posture, bypass-aware), an explicit '' → the
+ * override is cleared for the probe.
  */
 export async function getProviderTLSCertificate(
   req: GetProviderTLSCertificateRequest,

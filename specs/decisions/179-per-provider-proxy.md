@@ -89,13 +89,32 @@ Values survive saves: the wire `ProviderConfigRequest.ProxyURL` is a pointer
 sentinel (nil = keep the persisted value; non-nil applies verbatim, so an
 explicit `""` clears it), resolved per instance like the pin (ADR-054 §6)
 and carried through every section merge, so a debounced partial save never
-drops a hand-edited `proxy_url`. The gate checks shape only — it never dials.
+drops a hand-edited `proxy_url`. The pin probe's draft rides the same
+sentinel: `GetProviderTLSCertificateRequest.ProxyURL` is a pointer too —
+nil = the persisted override, an explicit `""` = the override is cleared for
+the probe (it dials the global posture) — so a fingerprint is never fetched
+through a URL the pending save is about to drop. The gate checks shape
+only — it never dials.
 
 **5. The enumeration carries the key.** `providerEntry` and
 `ProviderWithModels` (hence `GetAllProviderConfigs` and
 `ResolveDefaultModelProvider`) carry `ProxyURL` for all five families, so the
 dial-path wiring consumes the one canonical provider list instead of a
 parallel per-family read.
+
+**6. A proxy client that cannot build refuses instead of rerouting.** When a
+per-provider client build fails at runtime (an unreadable `proxy.tls_cert_dir`,
+drift between the shape gate and the build) the dial paths hand out a
+REFUSING client — a transport whose proxy resolution fails every request with
+the build reason — instead of silently rerouting: the builder's per-provider
+cache (`rebuildProviderProxyClients` / `providerProxyClientFor`) never falls
+back to the global posture, and the provider-auth instance client never falls
+back to a direct connection. A mis-typed `proxy_url` takes its provider down
+at the next dial, exactly as the Consequences promise; the failure surfaces
+where the request was going, not as a working connection over a different
+route. The refusal stays a `*http.Transport` under the hood, so the llmtls
+pin-wrapping clones it unchanged — a pinned provider refuses with the same
+reason instead of silently dialing direct.
 
 ## Consequences
 

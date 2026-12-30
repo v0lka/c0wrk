@@ -424,10 +424,15 @@ type GetProviderTLSCertificateRequest struct {
 	Provider string `json:"provider"`
 	// BaseURL is the DRAFT base URL from the settings form; empty = persisted.
 	BaseURL string `json:"base_url,omitempty"`
-	// ProxyURL is the DRAFT proxy_url (ADR-179) from the settings form;
-	// empty = the persisted provider proxy_url, itself falling back to the
-	// global proxy posture (bypass-aware: a bypassed host dials direct).
-	ProxyURL string `json:"proxy_url,omitempty"`
+	// ProxyURL is the DRAFT proxy_url (ADR-179) from the settings form as a
+	// pointer sentinel: nil = the persisted provider proxy_url (itself
+	// falling back to the global proxy posture, bypass-aware — a bypassed
+	// host dials direct); non-nil applies VERBATIM, so an explicit ""
+	// expresses "clear the draft — dial the global posture" and is no longer
+	// indistinguishable from "field absent" (GetProviderTLSCertificate must
+	// probe the path the form shows, not one the persistence happens to
+	// still hold).
+	ProxyURL *string `json:"proxy_url,omitempty"`
 }
 
 // TLSCertificateResponse carries the fetched leaf-certificate pin.

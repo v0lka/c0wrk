@@ -2514,7 +2514,11 @@ func (f *FrontendAPI) GetProviderTLSCertificate(req GetProviderTLSCertificateReq
 	var tlsCertDir, globalProxyURL, persistedBaseURL, persistedProxyURL string
 	if f.config != nil {
 		bypass = proxy.NewBypassMatcher(f.config.Proxy.BypassList)
-		tlsCertDir = f.config.Proxy.TLSCertDir
+		// Expanded at use time like every other env-referenced dial-path
+		// input (the persisted value stays raw) — the proxied leg trusts the
+		// pool this dir defines, so "${CERTS}" must resolve before
+		// probeProxyCAPool loads it.
+		tlsCertDir = config.ExpandEnvVars(f.config.Proxy.TLSCertDir)
 		// The global posture mirrors proxy.BuildTransport: enabled AND a URL
 		// must both be set; an enabled-but-empty proxy dials directly.
 		if f.config.Proxy.Enabled {
@@ -2546,10 +2550,14 @@ func (f *FrontendAPI) GetProviderTLSCertificate(req GetProviderTLSCertificateReq
 
 	// Effective proxy (ADR-179): the provider's own proxy_url — the draft
 	// wins over the persisted one — routes the probe strictly (no bypass
-	// list); without one the global posture applies, bypass-aware.
-	providerProxy := req.ProxyURL
-	if providerProxy == "" {
-		providerProxy = persistedProxyURL
+	// list); without one the global posture applies, bypass-aware. The
+	// draft rides the same pointer sentinel the listing request uses: nil
+	// = persisted (the default), non-nil verbatim — an explicit "" means
+	// the operator cleared the field, so the probe must not resurrect the
+	// persisted URL.
+	providerProxy := persistedProxyURL
+	if req.ProxyURL != nil {
+		providerProxy = *req.ProxyURL
 	}
 	effectiveProxy := strings.TrimSpace(config.ExpandEnvVars(providerProxy))
 	if effectiveProxy == "" && globalProxyURL != "" &&

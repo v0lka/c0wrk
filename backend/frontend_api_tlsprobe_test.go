@@ -7,11 +7,22 @@ package backend
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"io"
 	"log"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -26,12 +37,12 @@ func discardHTTPLogger() *log.Logger {
 	return log.New(io.Discard, "", 0)
 }
 
-// newConnectProxy starts a minimal HTTP CONNECT proxy: it accepts CONNECT
-// requests, dials the target and pipes bytes both ways. It handles exactly
-// one CONNECT per connection — the only shape the probe issues.
-func newConnectProxy(t *testing.T) *httptest.Server {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// connectProxyHandler is the CONNECT-proxy body shared by the plain and
+// TLS fixtures: it accepts CONNECT requests, dials the target and pipes
+// bytes both ways. It handles exactly one CONNECT per connection — the only
+// shape the probe issues.
+func connectProxyHandler() http.HandlerFunc {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodConnect {
 			http.Error(w, "CONNECT only", http.StatusMethodNotAllowed)
 			return
@@ -70,9 +81,92 @@ func newConnectProxy(t *testing.T) *httptest.Server {
 		}()
 		_, _ = io.Copy(conn, upstream)
 		_ = conn.Close()
-	}))
+	})
+}
+
+// newConnectProxy starts a minimal plain-HTTP CONNECT proxy.
+func newConnectProxy(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(connectProxyHandler())
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// newTLSConnectProxy starts the same CONNECT proxy behind TLS with the
+// given certificate — the https proxy leg the probe handshakes with the
+// operator's CA pool (probeProxyCAPool).
+func newTLSConnectProxy(t *testing.T, cert tls.Certificate) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(connectProxyHandler())
+	srv.TLS = &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS12,
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// writeProxyCA generates an ECDSA CA, writes it into dir (the shape
+// proxy.loadCertPool reads) and returns the CA-signed certificate for
+// 127.0.0.1/localhost — the identity a loopback https proxy presents.
+func writeProxyCA(t *testing.T, dir string) tls.Certificate {
+	t.Helper()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generating CA key: %v", err)
+	}
+	caTemplate := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "c0wrk probe test CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatalf("creating CA certificate: %v", err)
+	}
+
+	proxyKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generating proxy key: %v", err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatalf("parsing CA certificate: %v", err)
+	}
+	proxyTemplate := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "c0wrk probe test proxy"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
+		DNSNames:     []string{"localhost"},
+	}
+	proxyDER, err := x509.CreateCertificate(rand.Reader, proxyTemplate, caCert, &proxyKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatalf("creating proxy certificate: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "ca.crt"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}), 0o600); err != nil {
+		t.Fatalf("writing CA PEM: %v", err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(proxyKey)
+	if err != nil {
+		t.Fatalf("marshaling proxy key: %v", err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: proxyDER})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		t.Fatalf("loading proxy key pair: %v", err)
+	}
+	return pair
 }
 
 // The probe through an http CONNECT proxy must see the same SPKI a direct
@@ -166,6 +260,60 @@ func TestParseProbeProxyURL(t *testing.T) {
 			t.Fatal("empty must be rejected")
 		}
 	})
+}
+
+// A proxy that accepts the TCP connection but never answers the CONNECT
+// must not hang the probe forever: the exchange is deadline-bounded by the
+// probe's overall deadline (sendProbeConnect sets it on the conn — neither
+// req.Write nor http.ReadResponse consults ctx), and it fails with a read
+// timeout instead.
+func TestSendProbeConnect_StallingProxyIsDeadlineBounded(t *testing.T) {
+	// Accept and hold: no CONNECT response, ever.
+	var lc net.ListenConfig
+	listener, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			// Deliberately never writes: the CONNECT exchange stalls.
+		}
+	}()
+
+	proxyURL, err := url.Parse("http://" + listener.Addr().String())
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	conn, err := (&net.Dialer{}).DialContext(context.Background(), "tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- sendProbeConnect(ctx, conn, proxyURL, "127.0.0.1:1")
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a stalling proxy must fail the CONNECT exchange")
+		}
+		if !strings.Contains(err.Error(), "reading CONNECT response") && !strings.Contains(err.Error(), "i/o timeout") {
+			t.Errorf("error %q, want the bounded read timeout", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the CONNECT exchange hung past the ctx deadline — the deadline bound is not in effect")
+	}
 }
 
 // Proxy dial addresses default the port per scheme.

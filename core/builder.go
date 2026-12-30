@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -1331,6 +1332,34 @@ func (b *OrchestratorBuilder) ListProviderModels(ctx context.Context, provider s
 	return listing, nil
 }
 
+// chatGPTProviderName is the fixed key of the typed ChatGPT provider
+// (llm.chatgpt, specs/domains/llm-providers.md) — the name every
+// ChatGPT-specific dial/auth shape branches on.
+const chatGPTProviderName = "chatgpt"
+
+// misconfiguredProxyTransport builds the dial-path dead end for a provider
+// proxy_url whose client failed to build (ADR-179: a mis-typed URL takes its
+// provider down at the next dial — fail visible, not silent). The transport
+// keeps the *http.Transport shape llmtls pin-wrapping clones, but its Proxy
+// function refuses every request with the build reason: no dial ever
+// happens, so neither the global posture nor a direct route can mask the
+// routing the operator asked for.
+func misconfiguredProxyTransport(buildErr error) *http.Transport {
+	return &http.Transport{
+		Proxy: func(*http.Request) (*url.URL, error) {
+			return nil, fmt.Errorf("provider proxy_url client failed to build; routing refused: %w", buildErr)
+		},
+	}
+}
+
+// MisconfiguredProxyClient wraps misconfiguredProxyTransport into a bounded
+// client — the shared fail-closed shape for a per-provider proxy posture
+// that cannot build: the builder's per-provider cache and the backend
+// provider-auth instance dial path both hand it out.
+func MisconfiguredProxyClient(buildErr error, timeout time.Duration) *http.Client {
+	return &http.Client{Transport: misconfiguredProxyTransport(buildErr), Timeout: timeout}
+}
+
 // fetchProviderModels resolves the raw model-name list (built-in registry entries or an
 // endpoint fetch; names sorted where the fetch produces them) plus, for
 // OpenAI-compatible endpoints, the detector-chain metadata from the same
@@ -1350,8 +1379,8 @@ func (b *OrchestratorBuilder) fetchProviderModels(ctx context.Context, provider 
 	switch provider {
 	case "anthropic":
 		return ProviderModelsListing{Models: llm.BuiltInModelNames("anthropic-api")}, nil
-	case "chatgpt":
-		pc, ok := cfg.LLM.ProviderConfigs["chatgpt"]
+	case chatGPTProviderName:
+		pc, ok := cfg.LLM.ProviderConfigs[chatGPTProviderName]
 		if !ok {
 			return ProviderModelsListing{}, errors.New("ChatGPT provider not configured")
 		}
@@ -1361,7 +1390,7 @@ func (b *OrchestratorBuilder) fetchProviderModels(ctx context.Context, provider 
 		}
 		// Fixed provider: no pin key exists (api.openai.com has a public certificate) —
 		// this only threads the dial policy.
-		ownClient := b.providerProxyClientFor("chatgpt", pc.ProxyURL, cfg, log)
+		ownClient := b.providerProxyClientFor(chatGPTProviderName, pc.ProxyURL, cfg, log)
 		models, err := listOpenAIModels(ctx, "", apiKey, dialClientForTarget(proxyClient, ownClient, bypass, "api.openai.com", "", log))
 		if err != nil {
 			return ProviderModelsListing{}, err
@@ -1496,7 +1525,7 @@ func (b *OrchestratorBuilder) SetSubscriptionTokenSource(cfg BuilderSubscription
 	}
 	name := cfg.ProviderName
 	if name == "" {
-		name = "chatgpt"
+		name = chatGPTProviderName
 	}
 	if cfg.TokenSource == nil {
 		delete(b.subscriptionAuth.TokenSources, name)
@@ -1985,7 +2014,7 @@ func (b *OrchestratorBuilder) buildRouter(ctx context.Context, cfg *BuilderConfi
 		configureOpenCodeGoEntry(&entry, llmClient, pc.SubscriptionAuth, goSessionID)
 		return entry
 	}
-	providerOrder := []string{"anthropic", "chatgpt", "kimi"}
+	providerOrder := []string{"anthropic", chatGPTProviderName, "kimi"}
 	for _, name := range providerOrder {
 		pc, ok := cfg.LLM.ProviderConfigs[name]
 		if !ok || len(pc.Models) == 0 {
@@ -2154,7 +2183,7 @@ func (b *OrchestratorBuilder) buildLocalModelProbe(cfg *BuilderConfig, registry 
 		if model == "" || registry == nil {
 			return
 		}
-		providerName, baseURL, apiKey, tlsFingerprint, ok := lookupOpenAIProviderBaseURL(cfg, model, expand)
+		providerName, pc, baseURL, ok := lookupOpenAIProviderBaseURL(cfg, model, expand)
 		if !ok || isOpenCodeGoBaseURL(baseURL) {
 			return
 		}
@@ -2163,10 +2192,10 @@ func (b *OrchestratorBuilder) buildLocalModelProbe(cfg *BuilderConfig, registry 
 		// with the pin applied to the tunneled handshake too. Resolved here
 		// on the caller's goroutine (one brief RLock) so the detached probe
 		// receives a ready client.
-		ownClient := b.providerProxyClientFor(providerName, cfg.LLM.ProviderConfigs[providerName].ProxyURL, cfg, log)
-		probeClient := dialClientForTarget(proxyClient, ownClient, bypass, baseURL, tlsFingerprint, log)
+		ownClient := b.providerProxyClientFor(providerName, pc.ProxyURL, cfg, log)
+		probeClient := dialClientForTarget(proxyClient, ownClient, bypass, baseURL, pc.TLSFingerprint, log)
 		goRun(func() {
-			metadata, err := probeSelfHostedMetadata(context.Background(), baseURL, apiKey, model, probeClient, log)
+			metadata, err := probeSelfHostedMetadata(context.Background(), baseURL, expand(pc.APIKey), model, probeClient, log)
 			if err != nil {
 				log.Warn("lazy model probe failed", "model", model, "base_url", baseURL, "error", err)
 			}
@@ -2206,24 +2235,25 @@ func (b *OrchestratorBuilder) buildLocalModelProbe(cfg *BuilderConfig, registry 
 }
 
 // lookupOpenAIProviderBaseURL finds the OpenAI-compatible provider serving `model`;
-// false only when none serves it; names the provider and claims its per-provider
-// TLS pin and proxy_url (ADR-179 — the caller resolves the effective dial
-// client). Host locality is deliberately NOT
+// false only when none serves it; names the provider, hands back its config
+// (raw values — the caller expands what it needs, including proxy_url,
+// ADR-179 — the caller resolves the effective dial client) and the expanded
+// base_url. Host locality is deliberately NOT
 // filtered — a public self-hosted server is probed like a local one.
 //
 // Subscription-auth (oauth) entries are EXCLUDED: probing them would stamp the retained
 // static API key onto the vendor's keyless probe paths, leaking a key the operator
 // believed unused. See specs/domains/llm-providers.md (Context Window Resolution).
-func lookupOpenAIProviderBaseURL(cfg *BuilderConfig, model string, expand func(string) string) (providerName, baseURL, apiKey, tlsFingerprint string, ok bool) {
-	for name, pc := range cfg.LLM.ProviderConfigs {
-		if pc.ProviderType != "openai" {
+func lookupOpenAIProviderBaseURL(cfg *BuilderConfig, model string, expand func(string) string) (providerName string, pc BuilderProviderConfig, expandedBaseURL string, ok bool) {
+	for name, c := range cfg.LLM.ProviderConfigs {
+		if c.ProviderType != "openai" {
 			continue
 		}
-		if pc.SubscriptionAuth {
+		if c.SubscriptionAuth {
 			continue
 		}
 		enabled := false
-		for _, m := range pc.Models {
+		for _, m := range c.Models {
 			if m == model {
 				enabled = true
 				break
@@ -2232,13 +2262,13 @@ func lookupOpenAIProviderBaseURL(cfg *BuilderConfig, model string, expand func(s
 		if !enabled {
 			continue
 		}
-		raw := expand(pc.BaseURL)
+		raw := expand(c.BaseURL)
 		if raw == "" {
 			continue
 		}
-		return name, raw, expand(pc.APIKey), pc.TLSFingerprint, true
+		return name, c, raw, true
 	}
-	return "", "", "", "", false
+	return "", BuilderProviderConfig{}, "", false
 }
 
 // buildLLMHTTPClient creates an *http.Client dedicated to LLM inference; it
@@ -2280,9 +2310,12 @@ func providerProxyConfig(expandedURL string, cfg *BuilderConfig) proxy.Config {
 // rebuildProviderProxyClients rebuilds the per-provider proxy-client cache
 // from cfg — the pattern of b.proxyClient (built in Build/RebuildProxy,
 // replaced read-only-whole-map under b.mu). A provider whose URL fails to
-// build keeps the global proxy posture (Warn, fail-soft): validation already
-// fail-closes malformed proxy_url values at the config boundary, so this
-// only guards runtime drift such as an expansion turning the URL empty.
+// build gets a REFUSING client (ADR-179, fail-closed): its dials fail with
+// the build reason at the next dial instead of silently riding the global
+// posture — "a mis-typed proxy_url takes its provider down at the next
+// dial". Validation already fail-closes malformed proxy_url values at the
+// config boundary, so this guards the runtime-drift shapes BuildClient can
+// still fail on (an unreadable tls_cert_dir, env expansion drift).
 func (b *OrchestratorBuilder) rebuildProviderProxyClients(cfg *BuilderConfig) {
 	timeout := time.Duration(cfg.Timeouts.WebFetchProxyTimeout) * time.Second
 	clients := make(map[string]providerProxyEntry)
@@ -2292,12 +2325,16 @@ func (b *OrchestratorBuilder) rebuildProviderProxyClients(cfg *BuilderConfig) {
 			continue
 		}
 		client, err := proxy.BuildClient(providerProxyConfig(expanded, cfg), timeout, b.logger)
-		if err != nil {
-			b.log().Warn("failed to build per-provider proxy client; the provider keeps the global proxy posture",
+		if err != nil || client == nil {
+			if err == nil {
+				// BuildClient yields (nil, nil) only for a disabled or empty
+				// posture; providerProxyConfig pins both, so treat the shape
+				// as an invariant break rather than guessing a fallback.
+				err = errors.New("proxy.BuildClient returned no client for a non-empty provider proxy_url")
+			}
+			b.log().Warn("failed to build the per-provider proxy client; the provider's dials refuse until the posture builds again",
 				"provider", name, "error", err)
-			continue
-		}
-		if client == nil {
+			clients[name] = providerProxyEntry{url: expanded, client: MisconfiguredProxyClient(err, timeout)}
 			continue
 		}
 		clients[name] = providerProxyEntry{url: expanded, client: client}
@@ -2311,8 +2348,10 @@ func (b *OrchestratorBuilder) rebuildProviderProxyClients(cfg *BuilderConfig) {
 // dial path: the cached client while it was built from the same expanded URL
 // the cfg still carries (the live router posture), else a one-off client
 // from the cfg value — an unsaved draft or an edited proxy_url dials what
-// the form says, not the last persisted spelling. Empty URL or a build
-// failure yields nil (the caller keeps its global posture).
+// the form says, not the last persisted spelling. Empty URL yields nil (the
+// caller keeps its global posture); a build failure yields a REFUSING
+// client (ADR-179 fail-closed) — the provider's dials fail with the build
+// reason instead of silently riding the global posture.
 func (b *OrchestratorBuilder) providerProxyClientFor(name, rawURL string, cfg *BuilderConfig, logger *slog.Logger) *http.Client {
 	expanded := cfg.ExpandEnvVars(rawURL)
 	if expanded == "" {
@@ -2327,11 +2366,14 @@ func (b *OrchestratorBuilder) providerProxyClientFor(name, rawURL string, cfg *B
 	client, err := proxy.BuildClient(providerProxyConfig(expanded, cfg),
 		time.Duration(cfg.Timeouts.WebFetchProxyTimeout)*time.Second, logger)
 	if err != nil || client == nil {
+		if err == nil {
+			err = errors.New("proxy.BuildClient returned no client for a non-empty provider proxy_url")
+		}
 		if logger != nil {
-			logger.Warn("failed to build one-off per-provider proxy client; keeping the global proxy posture",
+			logger.Warn("failed to build one-off per-provider proxy client; the provider's dials refuse until the posture builds again",
 				"provider", name, "error", err)
 		}
-		return nil
+		return MisconfiguredProxyClient(err, time.Duration(cfg.Timeouts.WebFetchProxyTimeout)*time.Second)
 	}
 	return client
 }
@@ -2578,7 +2620,7 @@ func subscriptionAuthEntry(name string, pc BuilderProviderConfig, seam BuilderSu
 	}
 	return &dynamicSubscriptionSource{
 		builder: b, providerName: name, seam: seam, builderDefault: seam.followBuilderDefault,
-	}, name == "chatgpt"
+	}, name == chatGPTProviderName
 }
 
 // errSignInRequired is retained as ChatGPT's signed-out sentinel for callers
@@ -2589,7 +2631,7 @@ var errSignInRequired = errors.New(
 )
 
 func subscriptionSignInRequired(providerName string) error {
-	if providerName == "chatgpt" {
+	if providerName == chatGPTProviderName {
 		return errSignInRequired
 	}
 	displayName := providerName
