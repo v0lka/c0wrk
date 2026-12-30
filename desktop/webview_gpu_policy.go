@@ -75,7 +75,10 @@ func webviewGpuPolicyOptions(goos, agentDir string, stderrObserved bool, logger 
 		logger.Debug("webview GPU policy resolved",
 			"policy", run.Policy, "source", run.Source, "setting", run.Setting)
 	}
-	return &linux.Options{WebviewGpuPolicy: wailsWebviewGpuPolicy(resolved)}
+	return &linux.Options{
+		Icon:             applicationIconPNG,
+		WebviewGpuPolicy: wailsWebviewGpuPolicy(resolved),
+	}
 }
 
 // webview2GpuDisabled maps the canonical effective policy onto the WebView2

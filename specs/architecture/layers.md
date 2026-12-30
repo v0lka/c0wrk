@@ -54,9 +54,15 @@ Top-level entries outside the layer stack:
 - `main.go` — the binary's entry point: CLI parse, single-instance lock, crash capture, window-bounds load, then `wails.Run`
 - `internal/` — shared leaf utilities importable from every Go layer (see below)
 - `scripts/` — helper scripts: `fetch-onnx.ps1` and `fetch-embedding-model.ps1` sit behind Makefile targets (the Windows branch of `fetch-onnx` / `fetch-embedding-model` delegates to them), while `benchmark-vector-index.sh` has no Makefile/CI wiring and is run manually — see `core/vectorindex/BENCHMARKS.md` — and `agent-quality-scan.py` is a likewise manual, runbook-backed model-fault / agent-quality scan (`docs/development/agent-quality.md`) with no Makefile/CI wiring; the repo-root `build.ps1` is the Windows analog of the Makefile and reproduces every target
-- `build/` — Wails build assets: app icons, the `darwin/` bundle metadata, the `bin/` output directory
+- `build/` — [application icons](#application-icon), the `darwin/` bundle metadata and the `bin/` output directory
 - `specs/`, `docs/`, `research/` — the specification system, developer guides, and the research catalog
 - `config.example.yaml`, `Makefile`, `wails.json`, `go.mod` — the authoritative config reference, the build/test entry points, the Wails project metadata, and the single Go module
+
+### Application icon
+
+The Wails pre-build hook in `wails.json` runs `internal/appicon` before compilation and packaging. It selects the Christmas artwork from December 25 through January 13 inclusive, every year, using the same UTC `BUILDDATE` as `core/version.BuildDate`. Direct Wails invocations without that variable use the current UTC time. The selection is fixed for the life of the build.
+
+The hook stages the selected PNG in the ignored `build/appicon.png`. macOS uses the opaque version, Windows and Linux use the transparent version. Windows regenerates its cached ICO for each build. Linux embeds the selected icon for its GTK window and notification banners. The [tray glyphs](../domains/tray.md) remain independent.
 
 ## Import Rules
 

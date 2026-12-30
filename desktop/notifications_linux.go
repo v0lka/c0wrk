@@ -597,7 +597,7 @@ func exportNotificationIcon() (string, bool) {
 	if err := safeio.MkdirAllReal(filepath.Dir(path), 0o755); err != nil {
 		return "", false
 	}
-	if err := safeio.WriteFile(path, notificationIconPNG(), notificationIconFileMode); err != nil {
+	if err := safeio.WriteFile(path, applicationIconPNG, notificationIconFileMode); err != nil {
 		return "", false
 	}
 	return (&url.URL{Scheme: "file", Path: path}).String(), true

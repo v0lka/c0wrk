@@ -191,6 +191,7 @@ func TestJudgeContext_EscalationRootsReplaceReconstruction(t *testing.T) {
 // missing session still degrades rather than synthesizing a half scope.
 func TestJudgeContext_EscalationRootsUnknownSessionIgnored(t *testing.T) {
 	m, _, _ := testManager(t)
+	captureManagerDiagnostics(t, m, warningDiagnostic("judge context: session not found", map[string]string{"session_id": "missing-session"}))
 
 	ctx := m.JudgeContext(context.Background(), "missing-session", "/captured/root")
 

@@ -358,11 +358,12 @@ jobs:
       # workflow level to the pushed tag) so all platforms agree.
       - name: Build (Wails)
         shell: bash
-        run: >-
-          wails build -ldflags
-          "-X github.com/v0lka/c0wrk/core/version.Version=${VERSION}
-          -X github.com/v0lka/c0wrk/core/version.GitCommit=$(git rev-parse --short HEAD)
-          -X github.com/v0lka/c0wrk/core/version.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        run: |
+          BUILDDATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          export BUILDDATE
+          wails build -ldflags "-X github.com/v0lka/c0wrk/core/version.Version=${VERSION} \
+            -X github.com/v0lka/c0wrk/core/version.GitCommit=$(git rev-parse --short HEAD) \
+            -X github.com/v0lka/c0wrk/core/version.BuildDate=${BUILDDATE}"
 
       - name: Fetch ONNX Runtime (Windows)
         run: powershell -ExecutionPolicy Bypass -File scripts/fetch-onnx.ps1
@@ -436,11 +437,12 @@ jobs:
       # Same build contract as build-windows (see there for the ldflags story).
       - name: Build (Wails)
         shell: bash
-        run: >-
-          wails build -ldflags
-          "-X github.com/v0lka/c0wrk/core/version.Version=${VERSION}
-          -X github.com/v0lka/c0wrk/core/version.GitCommit=$(git rev-parse --short HEAD)
-          -X github.com/v0lka/c0wrk/core/version.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        run: |
+          BUILDDATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          export BUILDDATE
+          wails build -ldflags "-X github.com/v0lka/c0wrk/core/version.Version=${VERSION} \
+            -X github.com/v0lka/c0wrk/core/version.GitCommit=$(git rev-parse --short HEAD) \
+            -X github.com/v0lka/c0wrk/core/version.BuildDate=${BUILDDATE}"
 
       # Must run in this order, never swapped: the CPU fetch first lays down
       # the plain onnxruntime.dll + models, then the DirectML recipe replaces
@@ -498,7 +500,7 @@ jobs:
         # never checksums itself.
         working-directory: release-assets
         run: |
-          sha256sum * > SHA256SUMS
+          sha256sum -- * > SHA256SUMS
           echo "=== SHA256SUMS ==="
           cat SHA256SUMS
 
