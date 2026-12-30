@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted — amended 2026-12-03 by the ADR-141 descend wave (release window №2): the package `core/llmtls` now lives in fl1nt as `fl1nt/llmtls`; the decision body below keeps its historical paths.
+Accepted — superseded in part 2026-12-30 by [ADR-179](./179-per-provider-proxy.md): Decision §2 ("Proxy wins, on every dial path") no longer holds — a compatible family's pin is enforced on the effective dial path (through the global or a per-provider proxy it matches the SPKI that hop presents), and §5's while-the-proxy-dials probe rejection and §8's UI gate keyed on the old rule follow the successor rule with its wiring; §1's pin-is-the-switch, the bypass-list direct-dial route and the two-resolver transport disciplines stand — amended 2026-12-03 by the ADR-141 descend wave (release window №2): the package `core/llmtls` now lives in fl1nt as `fl1nt/llmtls`; the decision body below keeps its historical paths.
 
 > **Historical scope (2026-12-06):** The former client consumer in Consequences is provenance only. The host still chooses policy and wires the client; the TLS mechanism lives in `fl1nt/llmtls` as described above.
 

@@ -2,19 +2,19 @@
 
 ## Purpose
 
-Defines the outbound-network policy every c0wrk HTTP client obeys: proxy routing and bypass semantics, operator-supplied CA trust, per-provider TLS certificate pinning for self-signed LLM endpoints, and HTTPS-only hardening for security-relevant downloads. The domain owns transport composition, not protocol clients — LLM, MCP, search, update and tool-download traffic each build their own client on these rules.
+Defines the outbound-network policy every c0wrk HTTP client obeys: proxy routing — the global posture plus per-provider overrides — and bypass semantics, operator-supplied CA trust, per-provider TLS certificate pinning enforced on the effective dial path, and HTTPS-only hardening for security-relevant downloads. The domain owns transport composition, not protocol clients — LLM, MCP, search, update and tool-download traffic each build their own client on these rules.
 
 ## Key Files
 
 - `fl1nt/proxy/proxy.go` (descended from `core/proxy` to fl1nt — the [ADR-141](../decisions/141-fl1nt-extraction.md) descend set; fl1nt owns the package, c0wrk only wires its config) — `Config`, `BuildTransport`/`BuildClient`, `BypassMatcher` (the single authority on bypass semantics), `SetEnvVars`/`ClearEnvVars`, and `MaskURL` for safe display
-- `fl1nt/llmtls/llmtls.go` (descended from `core/llmtls` in the same set) — per-provider pinning: `DialPolicy`, `Client`/`RouterEntryClient`/`DirectDialClient`, `SPKIFingerprint`, `FetchFingerprint`
+- `fl1nt/llmtls/llmtls.go` (descended from `core/llmtls` in the same set) — per-provider pinning: `Client` (the composition primitive called with the effective dial path's client), `SPKIFingerprint`, `FetchFingerprint`, `TargetHost`, plus the `DialPolicy`/`DirectDialClient` pair that routes the bypassed/direct leg of the global posture (the DialPolicy-gated `RouterEntryClient` resolver has no c0wrk caller left)
 - `internal/securehttp/securehttp.go` — the HTTPS-only download policy shared by the update and tool-manager download surfaces (`RequireHTTPS`, `SecureRedirectCheck`, `SecureHTTPClient`, `ErrNonHTTPS`, `MaxRedirects`)
-- `core/builder.go` — builds the proxy client once per builder (`proxy.BuildClient` with `timeouts.webFetchProxyTimeout`) and threads it into the router, the built-in tool HTTP client, and the model registry; applies the pin resolvers on every provider dial path
+- `core/builder.go` — builds the global proxy client once per builder (`proxy.BuildClient` with `timeouts.webFetchProxyTimeout`) and threads it into the router, the built-in tool HTTP client, and the model registry; builds the per-provider proxy clients (`rebuildProviderProxyClients`, `providerProxyClientFor`) and composes `llmtls.Client` over the effective dial path's client on every provider connection (`providerEntryFromConfig`, `dialClientForTarget`)
 - `core/builder_mcp.go` — hands the proxy client to the MCP gateway (`mcpCfg.HTTPClient`)
 - `backend/configadapter.go` — `config.ProxyConfig` → `proxy.Config`, plus the `BuilderConfig.ExpandEnvVars` seam the proxy values and every consumer use
 - `core/updater/checker.go`, `core/updater/downloader.go` — proxy-aware release check/download, both hardened with `securehttp`
 - `core/toolmanager/download.go` — archive downloads behind `securehttp.SecureHTTPClient`
-- `backend/frontend_api_provider_auth.go`, `backend/frontend_api_updater.go` — backend-owned clients (OAuth token endpoints, update check/download) built from the live config
+- `backend/frontend_api_provider_auth.go`, `backend/frontend_api_subscription_catalog.go`, `backend/frontend_api_updater.go` — backend-owned clients built from the live config: the OAuth token endpoints and the signed-in catalogs dial the instance's `proxy_url` first through `providerAuthInstanceOutboundHTTPClient` (empty = the global posture, bypass-aware, as before), while the update check/download follow the global posture
 
 ## Core Types
 
@@ -33,8 +33,10 @@ type Config struct {
 // nothing. See specs/decisions/054-per-provider-tls-pinning.md.
 type BypassMatcher struct{ /* exact hosts + "*.suffix" entries */ }
 
-// Whether one provider dial goes through the proxy and whether that host
-// bypasses it — the gate deciding whether a pin applies.
+// How the global posture routes one provider dial — through the proxy, or
+// direct because the host bypasses it. Decides the direct-vs-tunnel leg
+// only: a set pin is enforced on both outcomes (ADR-179), so this is a
+// routing verdict, not a pin gate.
 type DialPolicy struct {
     ProxyActive    bool
     TargetBypassed bool
@@ -44,7 +46,7 @@ type DialPolicy struct {
 ## Flow
 
 ```
-config.yaml (proxy.*, llm.<provider>.tls_fingerprint)
+config.yaml (proxy.*, llm.<provider>.proxy_url, llm.<provider>.tls_fingerprint)
         │
         ├─ configadapter.ToBuilderConfig → proxy.Config (+ ExpandEnvVars seam)
         │        │
@@ -57,10 +59,11 @@ config.yaml (proxy.*, llm.<provider>.tls_fingerprint)
         │        ├─ ModelRegistry.SetHTTPClient    (model metadata)
         │        └─ mcpCfg.HTTPClient              (MCP transports)
         │
-        └─ per provider dial: llmtls.DialPolicy + fingerprint
-                 ├─ proxy dials  → no pin (proxy wins)
-                 ├─ bypassed host→ direct dial, pin applies
-                 └─ no proxy     → direct dial, pin applies
+        └─ per provider dial: effective path = own proxy_url ? own tunnel
+                 : (global proxy ∧ ¬bypassed) ? global tunnel : direct
+                 ├─ own or global tunnel → llmtls.Client: pin matches the SPKI
+                 │                          the CONNECT-tunnel hop presents
+                 └─ bypassed / no proxy  → pin matches the endpoint's own SPKI
 
 download surfaces (updater, tool manager)
         └─ securehttp.SecureHTTPClient(client): every URL and every redirect
@@ -71,7 +74,9 @@ download surfaces (updater, tool manager)
 
 `proxy.BuildTransport` returns `(nil, nil)` when the section is disabled or the URL is empty, and every consumer treats a nil transport as "dial directly". A configured URL is normalized (a missing scheme becomes `http`), restricted to `http`, `https`, or `socks5`, and required to carry a host. Parse failures surface only the underlying reason, never the raw URL, so a proxy password cannot leak into logs or RPC errors.
 
-Bypass matching is centralized in `BypassMatcher`: entries are trimmed and lowercased; matching is on the hostname without a port; an exact entry matches that host, and a `*.` entry matches every subdomain. The proxy transport's `Proxy` function and the TLS resolvers share this matcher — a bypassed host both dials direct and re-arms its pin.
+**Per-provider override** ([ADR-179](../decisions/179-per-provider-proxy.md)): every provider family carries one optional flat key, `llm.<provider>.proxy_url`. Empty or absent keeps the global posture above unchanged; a non-empty URL is that provider's **only dial path** — it replaces the global proxy route outright for every request to the provider, and the global bypass list is not consulted (there is nothing to bypass: the provider never rides the global proxy). The URL is the only switch — no enable flag — and there is no chaining or failover: a per-provider URL is never composed with or behind the global proxy, and a shape error fails closed at the config boundary (`config.ValidateProviderProxyURL` is the single gate, passed by both frontiers — the load path's `validate()` and the `UpdateLLMConfig` trust boundary, since Save persists without validate), so the only runtime failure left is genuine unreachability: the provider's requests fail visibly at the next dial. One fail-soft carve-out covers runtime drift only — if a per-provider URL that passed validation can no longer build a transport (for example a `${VAR}` expansion turning the URL empty), the builder Warns and the provider keeps the global posture. Values support `${VAR}` expansion like every other config value.
+
+Bypass matching is centralized in `BypassMatcher`: entries are trimmed and lowercased; matching is on the hostname without a port; an exact entry matches that host, and a `*.` entry matches every subdomain. The global proxy transport's `Proxy` function, the global dial policy (`dialPolicy`) and the TLS Get-probe share this matcher — a bypassed host dials direct on every one of them. A per-provider `proxy_url` never consults the matcher.
 
 When `tls_cert_dir` is set, the transport trusts the system pool **plus** every `.pem`/`.crt` file in that directory, with `MinVersion` TLS 1.2. Unreadable or non-PEM files are warned and skipped; a directory with no usable certificate leaves the system pool in force rather than failing the dial.
 
@@ -81,9 +86,9 @@ When `tls_cert_dir` is set, the transport trusts the system pool **plus** every 
 
 The pin is the switch: an empty `tls_fingerprint` means ordinary system verification, and there is no accept-any state. A set pin accepts only the certificate whose base64 SPKI SHA-256 matches; a mismatch wraps `llmtls.ErrPinMismatch` and carries no certificate material.
 
-Pinning composes with the proxy by the **proxy-wins** rule: while a host's dial goes through the proxy, its pin is not applied (a MITM proxy re-encrypts with its own certificate); a bypassed host dials direct, so its pin applies even while the proxy serves everyone else. The rule gates application only — the pin stays persisted and re-arms when the proxy stops dialing for that host.
+Pinning applies on the **effective dial path** ([ADR-179](../decisions/179-per-provider-proxy.md), superseding [ADR-054](../decisions/054-per-provider-tls-pinning.md) §2's proxy-wins rule): a set pin is verified against whatever the path actually presents — a proxy-free or bypassed dial matches the endpoint's own SPKI, a dial through the global or a per-provider proxy matches the SPKI that hop presents. For an inspecting MITM proxy the presented SPKI is the proxy's own certificate, so the pin then pins the **controlled MITM hop** — the one trust decision an operator can actually make on that path. No dial path ignores a pin: whenever the presented SPKI differs from the pinned one the handshake fails closed with `llmtls.ErrPinMismatch`. For an existing config that combines a pin with an effective global proxy this is an upgrade-time behavior change (the pin was previously inert); the remedies are explicit — re-pin through the proxy (the fetched fingerprint is then the proxied path's SPKI, exactly what a pin on that path must match), or add the host to `proxy.bypass_list` so it dials direct and its origin pin applies.
 
-Resolver choice is load-bearing (`llm-providers.md` owns the full table): `RouterEntryClient` returns nil for proxied/unpinned entries so the SDK falls back to the router-level client, which carries the request budget; `DirectDialClient` resolves the listing, probe, and direct-dial paths and strips proxy routing from a cloned transport on a bypassed host.
+Composition is load-bearing (`llm-providers.md` owns the full table): `llmtls.Client` is called with the client the effective path already carries — a router entry composes it over the shared LLM client (which holds the request budget) or, for a provider with its own `proxy_url`, over that provider's proxy transport rebuilt under the LLM request timeout; the Fetch Models listing and the lazy probe compose it over the global client only when the host actually rides the proxy, and `DirectDialClient` strips proxy routing from a cloned transport for the bypassed/direct leg. `llmtls.Client` returns the handed client verbatim when no effective pin is set, so an unpinned entry stays byte-identical to the un-pinned path.
 
 ## HTTPS-Only Download Hardening
 
@@ -98,22 +103,24 @@ Resolver choice is load-bearing (`llm-providers.md` owns the full table): `Route
 
 | Consumer | Client composition | Proxy | TLS pin | HTTPS-only |
 | -------- | ------------------ | ----- | ------- | ---------- |
-| LLM router / main loop | builder proxy client + per-provider `llmtls` client | yes | yes (proxy-wins) | — |
+| LLM router / main loop | global builder proxy client, or the provider's own proxy client when `proxy_url` is set + `llmtls.Client` composition | yes (global, bypass-aware; a per-provider URL replaces the route strictly) | yes (on the effective path) | — |
 | MCP gateway | `mcpCfg.HTTPClient = b.proxyClient` | yes | — | — |
 | Built-in HTTP tools (web fetch/search) | tools built with `b.proxyClient` | yes | — | — |
 | Model registry metadata | `ModelRegistry.SetHTTPClient(b.proxyClient)` | yes | — | — |
-| Provider OAuth token endpoints | `proxy.BuildClient(...)` per rebuild | yes | — | — |
+| Provider OAuth token endpoints + signed-in catalogs | `providerAuthInstanceOutboundHTTPClient`: the instance's `proxy_url` when set, else `proxy.BuildClient` from the global posture | yes (per-instance override) | — | — |
+| TLS-pin Get probe (`GetProviderTLSCertificate`) | `probeTLSCertificateThroughProxy` CONNECT tunnel on the effective path, else direct `llmtls.FetchFingerprint` | yes (effective path) | — | — |
 | Update check | `NewCheckerWithProxy` → `securehttp.SecureHTTPClient` | yes | — | yes |
 | Update download | `proxy.BuildClient` → `NewDownloader` → `securehttp` | yes | — | yes |
 | Tool-manager archive downloads | `NewManager` default 5-minute client → `securehttp.SecureHTTPClient` | not routed | — | yes |
 
 ## Invariants
 
-- One bypass matcher decides routing: the proxy transport and the TLS resolvers always agree on whether a host is bypassed.
+- One bypass matcher decides the global posture's routing: the global proxy transport, the global dial policy and the TLS Get-probe always agree on whether a host is bypassed. A provider's own `proxy_url` consults no bypass list — it replaces the route outright.
 - A proxy password never leaves the process: display masking keeps the username and substitutes `***`; the environment export strips the userinfo entirely.
 - TLS verification is never disabled. Trust is widened only by the operator's CA directory, and narrowed only by an explicit per-provider pin.
 - An empty pin always means system verification; there is no configuration that accepts any certificate.
-- A pin never applies to a dial that traverses the proxy, and always applies to a direct (unproxied or bypassed) dial.
+- A pin always applies on the effective dial path: a direct (unproxied or bypassed) dial matches the endpoint's own SPKI; a dial through any configured proxy — global or per-provider — matches the SPKI the proxy hop presents. No dial path ignores a set pin.
+- An empty per-provider `proxy_url` means the global proxy posture; a set URL is that provider's only dial path and is never chained through, bypassed by, or composed with the global proxy.
 - Every security-relevant download fetch starts on `https` and stays on `https` across every redirect hop, except loopback.
 - `securehttp` never mutates a caller's `*http.Client`; each hardened client is a copy.
 - The proxy client is built with `timeouts.webFetchProxyTimeout`, never with the LLM request budget; an entry that needs a budget receives a clone carrying it rather than the raw proxy client.
@@ -127,7 +134,8 @@ Resolver choice is load-bearing (`llm-providers.md` owns the full table): `Route
 | `proxy.bypass_list` | `["localhost", "127.0.0.1"]` | Hostnames that skip the proxy; `*.example.com` matches subdomains (seeded by `ApplyDefaults` when the key is absent) |
 | `proxy.tls_cert_dir` | `""` | Directory of `.pem`/`.crt` CA bundles appended to the system pool |
 | `proxy.set_global_env` | `true` when enabled (`*bool`) | Export the proxy (credentials stripped) and `SSL_CERT_DIR` to child processes |
-| `llm.<provider>.tls_fingerprint` | `""` | Base64 SPKI SHA-256 pin for a compatible provider ([llm-providers.md](llm-providers.md)) |
+| `llm.<provider>.tls_fingerprint` | `""` | Base64 SPKI SHA-256 pin for a compatible provider, enforced on the effective dial path ([llm-providers.md](llm-providers.md)) |
+| `llm.<provider>.proxy_url` | `""` | Per-provider proxy override on every family: empty = the global `proxy.*` posture; a set URL (`http`/`https`/`socks5`, host required) is that provider's only dial path — the bypass list is not consulted ([ADR-179](../decisions/179-per-provider-proxy.md), [llm-providers.md](llm-providers.md)) |
 | `timeouts.webFetchProxyTimeout` | `30` s | Timeout of the shared proxy client (web fetch); deliberately not an inference budget |
 
 Values support `${VAR}` expansion, resolved at consumption through the adapter's `ExpandEnvVars` seam.
@@ -149,6 +157,7 @@ A new outbound consumer joins the policy by composing an existing client instead
 - [tool-manager.md](tool-manager.md) — the download surface hardened here
 - [updates.md](updates.md) — the update check/download surface hardened here
 - [web-access.md](web-access.md) — the inbound-facing sidecar, which is a separate trust boundary
-- [../decisions/054-per-provider-tls-pinning.md](../decisions/054-per-provider-tls-pinning.md) — the pinning decision, including the proxy-wins rule
+- [../decisions/054-per-provider-tls-pinning.md](../decisions/054-per-provider-tls-pinning.md) — the pinning decision; §2's proxy-wins rule superseded in part by ADR-179
+- [../decisions/179-per-provider-proxy.md](../decisions/179-per-provider-proxy.md) — per-provider proxy URLs and pin-through-proxy
 - [../contracts/core-fl1nt.md](../contracts/core-fl1nt.md) — the exported `fl1nt/proxy` interface table
 - [../architecture/security-model.md](../architecture/security-model.md) — the threat model this policy serves

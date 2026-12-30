@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -599,6 +600,11 @@ type AnthropicConfig struct {
 	// classifies the failure and stamps the advisory deadline, the UI owns
 	// the countdown. See ADR-127.
 	AutoRetrySeconds int `yaml:"auto_retry_seconds,omitempty"`
+	// ProxyURL routes this provider's traffic through an explicit proxy
+	// (ADR-179): empty = the global proxy posture applies, set = this
+	// http/https/socks5 URL is the dial path — the URL is the only switch.
+	// See specs/decisions/179-per-provider-proxy.md.
+	ProxyURL string `yaml:"proxy_url,omitempty"`
 }
 
 // OpenAICompatibleConfig holds OpenAI-compatible provider configuration.
@@ -608,7 +614,10 @@ type OpenAICompatibleConfig struct {
 	Models  []string `yaml:"models"` // enabled models for this provider
 	// TLSFingerprint pins the endpoint SPKI (base64(SHA-256(SPKI DER))):
 	// set = pin-only (self-signed/internal PKI), empty = system CAs — no
-	// accept-any state; ignored under an HTTP proxy. See ADR-054.
+	// accept-any state. Enforced on the effective dial path (ADR-179): on a
+	// direct dial it matches the endpoint, through a proxy it matches the
+	// SPKI that hop presents — for an inspecting MITM, its own. See
+	// ADR-054, ADR-179.
 	TLSFingerprint string `yaml:"tls_fingerprint,omitempty"`
 	// OutputTokenReserve overrides the per-provider output-token budget; 0
 	// inherits executor.output_token_reserve.
@@ -622,6 +631,11 @@ type OpenAICompatibleConfig struct {
 	// (ADR-071 D3): "local" or "remote"; empty = infer (loopback base_url is
 	// local). validate() rejects anything but the enum.
 	TimeoutClass string `yaml:"timeout_class,omitempty"`
+	// ProxyURL routes this provider's traffic through an explicit proxy
+	// (ADR-179): empty = the global proxy posture applies, set = this
+	// http/https/socks5 URL is the dial path — the URL is the only switch.
+	// See specs/decisions/179-per-provider-proxy.md.
+	ProxyURL string `yaml:"proxy_url,omitempty"`
 }
 
 // maxAutoRetrySeconds is the inclusive upper bound for per-provider
@@ -674,6 +688,31 @@ func ValidateProviderTimeoutClass(name, class string) error {
 	return nil
 }
 
+// ValidateProviderProxyURL is the single proxy_url gate (ADR-179) shared by
+// validate() and the UpdateLLMConfig trust boundary — Save persists without
+// validate, so both frontiers must pass through here. Empty is valid (no
+// per-provider override); anything else must parse as an absolute URL with
+// an http, https or socks5 scheme and a host. See
+// specs/decisions/179-per-provider-proxy.md.
+func ValidateProviderProxyURL(name, raw string) error {
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("llm provider %q proxy_url %q does not parse: %w", name, raw, err)
+	}
+	switch u.Scheme {
+	case "http", "https", "socks5":
+	default:
+		return fmt.Errorf("llm provider %q proxy_url %q must use the http, https or socks5 scheme", name, raw)
+	}
+	if u.Host == "" {
+		return fmt.Errorf("llm provider %q proxy_url %q must include a host", name, raw)
+	}
+	return nil
+}
+
 // AnthropicCompatibleConfig holds Anthropic-compatible provider configuration
 // (custom endpoints speaking Anthropic's Messages API, e.g. a proxy or gateway).
 type AnthropicCompatibleConfig struct {
@@ -681,8 +720,10 @@ type AnthropicCompatibleConfig struct {
 	APIKey  string   `yaml:"api_key"`
 	Models  []string `yaml:"models"` // enabled models for this provider
 	// TLSFingerprint pins the endpoint SPKI (base64(SHA-256(SPKI DER))):
-	// set = pin-only, empty = system CAs — no accept-any state; ignored
-	// under an HTTP proxy. See ADR-054.
+	// set = pin-only, empty = system CAs — no accept-any state. Enforced on
+	// the effective dial path (ADR-179): on a direct dial it matches the
+	// endpoint, through a proxy it matches the SPKI that hop presents —
+	// for an inspecting MITM, its own. See ADR-054, ADR-179.
 	TLSFingerprint string `yaml:"tls_fingerprint,omitempty"`
 	// OutputTokenReserve overrides the per-provider output-token budget; 0
 	// inherits executor.output_token_reserve.
@@ -696,6 +737,11 @@ type AnthropicCompatibleConfig struct {
 	// (ADR-071 D3): "local" or "remote"; empty = infer (loopback base_url is
 	// local). validate() rejects anything but the enum.
 	TimeoutClass string `yaml:"timeout_class,omitempty"`
+	// ProxyURL routes this provider's traffic through an explicit proxy
+	// (ADR-179): empty = the global proxy posture applies, set = this
+	// http/https/socks5 URL is the dial path — the URL is the only switch.
+	// See specs/decisions/179-per-provider-proxy.md.
+	ProxyURL string `yaml:"proxy_url,omitempty"`
 }
 
 // ChatGPT auth-mode values (llm.chatgpt.auth.mode).
@@ -728,6 +774,11 @@ type ChatGPTConfig struct {
 	// classifies the failure and stamps the advisory deadline, the UI owns
 	// the countdown. See ADR-127.
 	AutoRetrySeconds int `yaml:"auto_retry_seconds,omitempty"`
+	// ProxyURL routes this provider's traffic through an explicit proxy
+	// (ADR-179): empty = the global proxy posture applies, set = this
+	// http/https/socks5 URL is the dial path — the URL is the only switch.
+	// See specs/decisions/179-per-provider-proxy.md.
+	ProxyURL string `yaml:"proxy_url,omitempty"`
 }
 
 const (
@@ -760,6 +811,11 @@ type KimiConfig struct {
 	// the countdown. See ADR-127.
 	AutoRetrySeconds   int `yaml:"auto_retry_seconds,omitempty"`
 	OutputTokenReserve int `yaml:"output_token_reserve"`
+	// ProxyURL routes this provider's traffic through an explicit proxy
+	// (ADR-179): empty = the global proxy posture applies, set = this
+	// http/https/socks5 URL is the dial path — the URL is the only switch.
+	// See specs/decisions/179-per-provider-proxy.md.
+	ProxyURL string `yaml:"proxy_url,omitempty"`
 }
 
 // MaxModelContextWindow is the sanity ceiling for a llm.models.<name>
@@ -1991,6 +2047,9 @@ type ProviderWithModels struct {
 	// TimeoutClass is the adaptive budget's class override (ADR-071 D3;
 	// empty = infer; fixed providers always report "").
 	TimeoutClass string
+	// ProxyURL is the per-provider proxy override (ADR-179): empty = the
+	// global proxy posture applies.
+	ProxyURL string
 }
 
 // providerEntry is the canonical, single-source-of-truth provider list.
@@ -2000,6 +2059,7 @@ type providerEntry struct {
 	baseURL            string
 	models             []string
 	tlsFingerprint     string
+	proxyURL           string
 	outputTokenReserve int
 	autoRetrySeconds   int
 	timeoutClass       string
@@ -2020,29 +2080,29 @@ func (c *LLMConfig) allProviderEntries() []providerEntry {
 	entries := make([]providerEntry, 0, len(c.Anthropic)+len(c.ChatGPT)+len(c.Kimi)+len(openaiKeys)+len(anthropicKeys))
 	for _, name := range sortedMapKeys(c.Anthropic) {
 		cfg := c.Anthropic[name]
-		entries = append(entries, providerEntry{name: name, apiKey: cfg.APIKey, models: cfg.Models, outputTokenReserve: cfg.OutputTokenReserve, autoRetrySeconds: cfg.AutoRetrySeconds})
+		entries = append(entries, providerEntry{name: name, apiKey: cfg.APIKey, models: cfg.Models, proxyURL: cfg.ProxyURL, outputTokenReserve: cfg.OutputTokenReserve, autoRetrySeconds: cfg.AutoRetrySeconds})
 	}
 	for _, name := range sortedMapKeys(c.ChatGPT) {
 		cfg := c.ChatGPT[name]
-		entries = append(entries, providerEntry{name: name, apiKey: cfg.APIKey, models: cfg.Models, outputTokenReserve: cfg.OutputTokenReserve, autoRetrySeconds: cfg.AutoRetrySeconds})
+		entries = append(entries, providerEntry{name: name, apiKey: cfg.APIKey, models: cfg.Models, proxyURL: cfg.ProxyURL, outputTokenReserve: cfg.OutputTokenReserve, autoRetrySeconds: cfg.AutoRetrySeconds})
 	}
 	for _, name := range sortedMapKeys(c.Kimi) {
 		cfg := c.Kimi[name]
-		entries = append(entries, providerEntry{name: name, apiKey: cfg.APIKey, baseURL: KimiAPIKeyBaseURL, models: cfg.Models, outputTokenReserve: cfg.OutputTokenReserve, autoRetrySeconds: cfg.AutoRetrySeconds})
+		entries = append(entries, providerEntry{name: name, apiKey: cfg.APIKey, baseURL: KimiAPIKeyBaseURL, models: cfg.Models, proxyURL: cfg.ProxyURL, outputTokenReserve: cfg.OutputTokenReserve, autoRetrySeconds: cfg.AutoRetrySeconds})
 	}
 	for _, name := range openaiKeys {
 		if shadowed[name] {
 			continue
 		}
 		cfg := c.OpenAICompatible[name]
-		entries = append(entries, providerEntry{name: name, apiKey: cfg.APIKey, baseURL: cfg.BaseURL, models: cfg.Models, tlsFingerprint: cfg.TLSFingerprint, outputTokenReserve: cfg.OutputTokenReserve, autoRetrySeconds: cfg.AutoRetrySeconds, timeoutClass: cfg.TimeoutClass})
+		entries = append(entries, providerEntry{name: name, apiKey: cfg.APIKey, baseURL: cfg.BaseURL, models: cfg.Models, tlsFingerprint: cfg.TLSFingerprint, proxyURL: cfg.ProxyURL, outputTokenReserve: cfg.OutputTokenReserve, autoRetrySeconds: cfg.AutoRetrySeconds, timeoutClass: cfg.TimeoutClass})
 	}
 	for _, name := range anthropicKeys {
 		if shadowed[name] {
 			continue
 		}
 		cfg := c.AnthropicCompatible[name]
-		entries = append(entries, providerEntry{name: name, apiKey: cfg.APIKey, baseURL: cfg.BaseURL, models: cfg.Models, tlsFingerprint: cfg.TLSFingerprint, outputTokenReserve: cfg.OutputTokenReserve, autoRetrySeconds: cfg.AutoRetrySeconds, timeoutClass: cfg.TimeoutClass})
+		entries = append(entries, providerEntry{name: name, apiKey: cfg.APIKey, baseURL: cfg.BaseURL, models: cfg.Models, tlsFingerprint: cfg.TLSFingerprint, proxyURL: cfg.ProxyURL, outputTokenReserve: cfg.OutputTokenReserve, autoRetrySeconds: cfg.AutoRetrySeconds, timeoutClass: cfg.TimeoutClass})
 	}
 	return entries
 }
@@ -2231,6 +2291,7 @@ func (c *LLMConfig) GetAllProviderConfigs() []ProviderWithModels {
 			BaseURL:            p.baseURL,
 			Models:             p.models,
 			TLSFingerprint:     p.tlsFingerprint,
+			ProxyURL:           p.proxyURL,
 			OutputTokenReserve: p.outputTokenReserve,
 			AutoRetrySeconds:   p.autoRetrySeconds,
 			TimeoutClass:       p.timeoutClass,
@@ -2278,6 +2339,7 @@ func (c *LLMConfig) ResolveDefaultModelProvider() (ProviderWithModels, string, e
 					BaseURL:        p.baseURL,
 					Models:         p.models,
 					TLSFingerprint: p.tlsFingerprint,
+					ProxyURL:       p.proxyURL,
 				}, m, nil
 			}
 		}
@@ -2567,6 +2629,10 @@ func validate(cfg *Config) error {
 		}
 		// Full timeout_class rules (ADR-071 D3) — the shared single gate.
 		if err := ValidateProviderTimeoutClass(p.name, p.timeoutClass); err != nil {
+			return err
+		}
+		// Per-provider proxy_url shape (ADR-179) — the shared single gate.
+		if err := ValidateProviderProxyURL(p.name, p.proxyURL); err != nil {
 			return err
 		}
 	}

@@ -734,6 +734,12 @@ export interface ConfigProviderFull {
   /** Per-provider TLS pin (ADR-054). Display round-trip from config.
    *  Empty/absent = standard CA verification (no override). */
   tls_fingerprint?: string
+  /** Per-provider HTTP proxy override (ADR-179). Served MASKED
+   *  (proxy.MaskURL): credentials never leave the backend, the same
+   *  discipline as the global proxy URL. Display-only on the frontend —
+   *  a save that did not touch the field keeps the persisted value via the
+   *  null sentinel, never by echoing the mask back. */
+  proxy_url?: string
   /** Session-layer resend interval. Absent/0 = disabled. */
   auto_retry_seconds?: number
   /** How a subscription-capable ChatGPT or Kimi provider authenticates.
@@ -950,6 +956,13 @@ export interface ProviderConfigRequest {
    *  (debounce-safe); a present value is applied verbatim, so '' clears the
    *  pin and disables the override. */
   tls_fingerprint?: string
+  /** Per-provider HTTP proxy override (ADR-179). An explicit null (the
+   *  untouched field) keeps the persisted value via the Go *string nil
+   *  sentinel; '' clears the override (back to the global proxy posture);
+   *  any other value applies verbatim and routes ALL of the provider's
+   *  traffic strictly through it (the global posture and its bypass list
+   *  no longer apply to this provider). */
+  proxy_url?: string | null
   /** Session-layer resend interval. Omitted = keep persisted; 0 disables. */
   auto_retry_seconds?: number
   /** How a ChatGPT or Kimi provider authenticates. Omitted = keep the
@@ -1023,6 +1036,10 @@ export interface ListProviderModelsRequest {
    *  before the provider is persisted. Omitted = keep the persisted value;
    *  '' = standard verification. */
   tls_fingerprint?: string
+  /** Draft proxy override (ADR-179) so Fetch Models dials the path the
+   *  form shows before persistence. Omitted = the persisted value
+   *  (possibly empty = the global posture); '' = an explicit draft clear. */
+  proxy_url?: string
 }
 
 /** One listing entry's detector-chain view returned by ListProviderModels
@@ -1059,6 +1076,12 @@ export interface GetProviderTLSCertificateRequest {
   provider: string
   /** Draft base URL from the settings form; empty → persisted base_url. */
   base_url?: string
+  /** Draft per-provider proxy override (ADR-179) from the settings form;
+   *  absent/empty → the persisted provider proxy_url, itself falling back
+   *  to the global proxy posture (bypass-aware). The probe dials the same
+   *  path a working request would, so the fingerprint is what the endpoint
+   *  presents through the effective proxy. */
+  proxy_url?: string
 }
 
 export interface TLSCertificateResponse {

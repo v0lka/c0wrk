@@ -110,6 +110,16 @@ export interface ProviderConfig {
    *  Compatible sections only — typed families talk to vendor endpoints
    *  with public certificates. */
   tls_fingerprint: string
+  /** Per-provider HTTP proxy override (ADR-179). null/undefined = the
+   *  field is untouched (the save carries an explicit null keep sentinel);
+   *  '' = an explicit clear (back to the global proxy posture); any other
+   *  value is the committed draft, applied verbatim. */
+  proxy_url?: string | null
+  /** The persisted override as GetConfig served it — MASKED
+   *  (proxy.MaskURL), credentials never leave the backend. Display-only
+   *  seed shown while `proxy_url` is untouched; it NEVER enters a save
+   *  payload (the untouched field saves null = keep, not the mask). */
+  persisted_proxy_url_masked?: string
   /** Session-layer resend interval: undefined keeps persisted; 0 disables. */
   auto_retry_seconds?: number
   /**

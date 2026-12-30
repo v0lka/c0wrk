@@ -136,6 +136,11 @@ type ConfigProviderFull struct {
 	// TLSFingerprint is the per-provider SPKI pin (ADR-054): non-empty = only
 	// the pinned key is accepted; empty = system CA verification.
 	TLSFingerprint string `json:"tls_fingerprint,omitempty"`
+	// ProxyURL is the per-provider proxy override (ADR-179), served MASKED —
+	// proxy.MaskURL replaces the password with "***" so credentials never
+	// leave the backend. Echoing the mask back keeps the persisted URL
+	// (resolveProxyURL); an explicit "" clears the override.
+	ProxyURL string `json:"proxy_url,omitempty"`
 	// AutoRetrySeconds is the per-provider session resend interval; 0 = disabled.
 	AutoRetrySeconds int `json:"auto_retry_seconds,omitempty"`
 	// TimeoutClass is the adaptive budget's class override (ADR-071 D3):
@@ -243,6 +248,14 @@ type ProviderConfigRequest struct {
 	// TimeoutClass (ADR-071 D3): nil = keep; non-nil applies verbatim after
 	// enum validation, so an explicit "" CLEARS the override.
 	TimeoutClass *string `json:"timeout_class,omitempty"`
+	// ProxyURL (ADR-179) is the per-provider proxy override. nil = keep the
+	// persisted URL (debounced partial saves must not drop it); a non-nil
+	// value equal to the mask GetConfig served keeps the persisted URL too
+	// (the round-tripped display form never becomes the stored password);
+	// any other non-nil value applies verbatim after scheme/host validation,
+	// so an explicit "" CLEARS it (the provider returns to the global proxy
+	// posture).
+	ProxyURL *string `json:"proxy_url,omitempty"`
 	// AuthMode selects chatgpt or kimi auth: "api_key" (static key) or
 	// "oauth" (ADR-074/ADR-117). nil = keep the persisted mode; non-nil
 	// applies after enum validation. Other providers ignore it.
@@ -372,6 +385,10 @@ type ListProviderModelsRequest struct {
 	// TLSFingerprint is the draft pin override (ADR-054) so "Fetch Models"
 	// reaches a self-pinned endpoint before persistence; nil = saved value.
 	TLSFingerprint *string `json:"tls_fingerprint,omitempty"`
+	// ProxyURL is the draft proxy override (ADR-179) so the listing dials
+	// the path the form shows before persistence; nil = saved value (which
+	// may itself be empty = the global proxy posture).
+	ProxyURL *string `json:"proxy_url,omitempty"`
 }
 
 // ProviderModelsResponse is the ListProviderModels reply: the provider's
@@ -402,11 +419,15 @@ type ModelMetadataInfo struct {
 // GetProviderTLSCertificateRequest asks the backend to connect (draft
 // BaseURL, else the persisted one) and report the certificate the server
 // presents right now — deliberately unverified and pin-independent
-// (ADR-054, specs/decisions/054-per-provider-tls-pinning.md).
+// (ADR-054, specs/decisions/179-per-provider-proxy.md for the proxied leg).
 type GetProviderTLSCertificateRequest struct {
 	Provider string `json:"provider"`
 	// BaseURL is the DRAFT base URL from the settings form; empty = persisted.
 	BaseURL string `json:"base_url,omitempty"`
+	// ProxyURL is the DRAFT proxy_url (ADR-179) from the settings form;
+	// empty = the persisted provider proxy_url, itself falling back to the
+	// global proxy posture (bypass-aware: a bypassed host dials direct).
+	ProxyURL string `json:"proxy_url,omitempty"`
 }
 
 // TLSCertificateResponse carries the fetched leaf-certificate pin.

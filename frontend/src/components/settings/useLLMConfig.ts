@@ -83,6 +83,10 @@ function toProviderConfig(p: ConfigProviderFull, section: ProviderSection): Prov
         models: Array.isArray(p.models) ? [...p.models] : [],
         section,
         tls_fingerprint: p.tls_fingerprint ?? '',
+        // Untouched: the save carries the explicit null keep sentinel, never
+        // the masked display value (which rides separately below — ADR-179).
+        proxy_url: null,
+        persisted_proxy_url_masked: p.proxy_url,
         // Passed through VERBATIM (undefined stays undefined): a disabled or
         // absent interval must not become an explicit 0 in the draft, or every
         // full-form save would send 0 and disable a persisted interval. An

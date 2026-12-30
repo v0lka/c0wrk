@@ -1,12 +1,20 @@
 // @vitest-environment jsdom
 //
-// The per-provider TLS pin section (ADR-054). Two properties matter most:
+// The per-provider TLS pin section (ADR-054) and the per-provider proxy
+// override (ADR-179). Properties that matter most:
 //
 //  - The pin IS the switch, so the field is always present for a compatible
 //    provider and there is no separate toggle checkbox.
 //  - The "Get" button is UNCONDITIONAL with respect to the configured pin:
 //    it is enabled whether or not a pin exists, sends no pin, and overwrites
-//    whatever the field holds.
+//    whatever the field holds. It dials the provider's effective path: the
+//    committed draft proxy override rides along, an untouched field omits it
+//    (the backend falls back to the persisted override, then the global
+//    posture), so the answer is what a working request would verify against.
+//  - The proxy field is present for EVERY provider family. It is an
+//    explicit-commit field like the API key: an untouched field stays null
+//    (the masked persisted value is display-only seed), a committed value
+//    applies verbatim, an explicit clear emits ''.
 
 // Radix popper positioning (autoUpdate) observes the trigger/content with
 // ResizeObserver, which jsdom does not provide (needed by the preset
@@ -37,7 +45,6 @@ vi.mock('@/api/config', () => ({
 import { ProviderConfigForm } from './ProviderConfigForm'
 import type { ProviderSection } from '@/lib/llm-providers'
 import type { SubscriptionPresentation } from './providers/ProviderAccordion'
-import { useProxyDraftStore } from '@/stores/proxyDraftStore'
 import { withVirtualTimers } from '@/test/virtualTime'
 
 const pin = 'k3J9vQ1Z0mF7hD2xS8pL4wR6tY5uI3oP1aE9cX0bN7g='
@@ -54,7 +61,6 @@ beforeEach(() => {
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
-  useProxyDraftStore.setState({ active: null, bypassList: [] })
 })
 
 afterEach(() => {
@@ -70,18 +76,20 @@ interface RenderOpts {
   fingerprint?: string
   /** Stored API key for the draft config; defaults to a real 'key'. */
   apiKey?: string
-  proxyActive?: boolean
-  bypassList?: string[]
+  /** Committed draft proxy override; null/undefined = untouched field. */
+  proxyUrl?: string | null
+  /** Masked persisted override as GetConfig served it (display seed). */
+  persistedProxyMasked?: string
   /** Draft auto-retry interval in seconds; undefined = not carried. */
   autoRetry?: number
   /** Server-published auto-retry upper bound (llm.auto_retry_max_seconds);
    *  omit for the 3600 a healthy backend always publishes. */
   autoRetryMax?: number
   /**
-   * The Advanced settings section (auto-retry interval + TLS pin) ships
-   * COLLAPSED by default; tests that touch its fields expand it first (the
-   * default), mirroring the user's click on the section header. The collapse
-   * behavior itself is tested with expandAdvanced: false.
+   * The Advanced settings section (auto-retry interval + proxy + TLS pin)
+   * ships COLLAPSED by default; tests that touch its fields expand it first
+   * (the default), mirroring the user's click on the section header. The
+   * collapse behavior itself is tested with expandAdvanced: false.
    */
   expandAdvanced?: boolean
 }
@@ -92,8 +100,8 @@ function render({
   baseUrl = 'https://llm.lan:8443/v1',
   fingerprint = '',
   apiKey = 'key',
-  proxyActive = false,
-  bypassList = [],
+  proxyUrl = null,
+  persistedProxyMasked,
   autoRetry,
   autoRetryMax,
   expandAdvanced = true,
@@ -104,12 +112,11 @@ function render({
     ? (provider as ProviderSection)
     : 'openai_compatible'
   act(() => {
-    useProxyDraftStore.setState({ active: proxyActive, bypassList })
     root.render(
       <ProviderConfigForm
         activeProvider={provider}
         subscription={subscription}
-        config={{ api_key: apiKey, base_url: baseUrl, models: [], section, tls_fingerprint: fingerprint, auto_retry_seconds: autoRetry }}
+        config={{ api_key: apiKey, base_url: baseUrl, models: [], section, tls_fingerprint: fingerprint, auto_retry_seconds: autoRetry, proxy_url: proxyUrl, persisted_proxy_url_masked: persistedProxyMasked }}
         apiKeyDirty={false}
         hasRequiredCredentials={true}
         modelsLoading={false}
@@ -138,6 +145,10 @@ function render({
 
 function fingerprintInput(): HTMLInputElement | null {
   return container.querySelector('input[placeholder*="SPKI DER"]')
+}
+
+function proxyInput(): HTMLInputElement | null {
+  return container.querySelector('input[placeholder^="http://user:password@proxy"]')
 }
 
 function getButton(): HTMLButtonElement | null {
@@ -295,6 +306,23 @@ describe('ProviderConfigForm Get button', () => {
     const req = spies.getProviderTLSCertificate.mock.calls[0]![0]
     expect(req).toEqual({ provider: 'selfhosted', base_url: 'https://draft.lan:8443/v1' })
     expect(req).not.toHaveProperty('tls_fingerprint')
+    // The untouched proxy field stays absent: the backend probes through the
+    // persisted override, itself falling back to the global posture — what a
+    // working dial would use.
+    expect(req).not.toHaveProperty('proxy_url')
+  })
+
+  // The committed draft proxy rides along (ADR-179): the probe dials the same
+  // path a working request would.
+  it('sends the committed draft proxy override with the probe', async () => {
+    render({ fingerprint: pin, proxyUrl: 'socks5://proxy.lan:1080' })
+    await act(async () => {
+      getButton()!.click()
+    })
+    await flush()
+
+    const req = spies.getProviderTLSCertificate.mock.calls[0]![0]
+    expect(req).toMatchObject({ provider: 'selfhosted', proxy_url: 'socks5://proxy.lan:1080' })
   })
 
   // "It just takes the current one": an existing pin is replaced, not kept.
@@ -356,53 +384,112 @@ describe('ProviderConfigForm Get button', () => {
   })
 })
 
-describe('ProviderConfigForm proxy gate', () => {
-  it('disables the field and the button, and explains why', () => {
-    render({ fingerprint: pin, proxyActive: true })
-
-    expect(fingerprintInput()?.disabled).toBe(true)
-    expect(getButton()?.disabled).toBe(true)
-    // The one-line visible explanation, plus the "?" affordance carrying the
-    // full remediation (disable the proxy / bypass this host) in its hover
-    // tooltip — those details no longer render inline.
-    expect(container.textContent).toContain('Unavailable while the proxy dials for this host')
-    expect(container.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
+describe('ProviderConfigForm proxy override', () => {
+  // ADR-179: the override exists for every provider family — typed ones
+  // included — while the pin block stays compatible-only.
+  it('renders for every provider family, fixed ones included', () => {
+    for (const provider of ['anthropic', 'chatgpt', 'kimi', 'selfhosted']) {
+      render({ provider, baseUrl: '' })
+      expect(proxyInput()).not.toBeNull()
+      expect(container.textContent).toContain('Proxy')
+      expect(container.textContent).toContain('Empty = follow the global HTTP proxy')
+    }
   })
 
-  // Bypass re-arms the pin (ADR-054): a host on the draft bypass list dials
-  // directly, so its pin and its Get button stay usable even while the proxy
-  // is on for everyone else.
-  it('keeps the controls usable for a bypassed host', () => {
-    render({ fingerprint: pin, proxyActive: true, bypassList: ['llm.lan'] })
+  it('shows the persisted override in its masked form while untouched', () => {
+    const masked = 'http://user:%2A%2A%2A@proxy.lan:3128'
+    render({ persistedProxyMasked: masked })
+    // Credentials never reach the frontend: the mask is what "configured"
+    // looks like, exactly like the global proxy field.
+    expect(proxyInput()?.value).toBe(masked)
+  })
 
+  it('an untouched field is a no-op: nothing on blur, nothing emitted', () => {
+    const masked = 'http://user:%2A%2A%2A@proxy.lan:3128'
+    render({ persistedProxyMasked: masked })
+    const input = proxyInput()!
+    act(() => {
+      input.focus()
+    })
+    act(() => {
+      input.blur()
+    })
+    // The masked display value never enters the draft record: the untouched
+    // field saves the null keep sentinel, not the mask.
+    expect(changes).toEqual([])
+    expect(proxyInput()?.value).toBe(masked)
+  })
+
+  it('keeps keystrokes local: typing never calls onConfigChange', () => {
+    render({ proxyUrl: null })
+    typeInto(proxyInput()!, 'http://p')
+    expect(changes).toEqual([])
+    expect(proxyInput()?.value).toBe('http://p')
+  })
+
+  it('commits the typed value verbatim on blur and then on Enter', () => {
+    render({ proxyUrl: null })
+    const input = proxyInput()!
+    act(() => {
+      input.focus()
+    })
+    typeInto(input, 'socks5://proxy.lan:1080')
+    act(() => {
+      input.blur()
+    })
+    expect(changes).toEqual([{ proxy_url: 'socks5://proxy.lan:1080' }])
+
+    // A second edit commits through Enter without a blur.
+    act(() => {
+      proxyInput()!.focus()
+    })
+    typeInto(proxyInput()!, 'http://other.lan:3128')
+    act(() => {
+      proxyInput()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    expect(changes).toEqual([
+      { proxy_url: 'socks5://proxy.lan:1080' },
+      { proxy_url: 'http://other.lan:3128' },
+    ])
+  })
+
+  it('an explicit clear emits an empty string (back to the global posture)', () => {
+    render({ proxyUrl: 'socks5://proxy.lan:1080' })
+    const input = proxyInput()!
+    act(() => {
+      input.focus()
+    })
+    typeInto(input, '')
+    act(() => {
+      input.blur()
+    })
+    expect(changes).toEqual([{ proxy_url: '' }])
+  })
+
+  it('an edit reverted to the displayed value commits nothing', () => {
+    const masked = 'http://user:%2A%2A%2A@proxy.lan:3128'
+    render({ persistedProxyMasked: masked })
+    const input = proxyInput()!
+    act(() => {
+      input.focus()
+    })
+    typeInto(input, 'http://user:%2A%')
+    typeInto(input, masked)
+    act(() => {
+      input.blur()
+    })
+    // Equal to the untouched display → no-op; the mask never reaches the
+    // record and the field keeps its untouched (keep) semantics.
+    expect(changes).toEqual([])
+  })
+
+  it('carries no pin gate: the Get button is enabled while the proxy is configured', async () => {
+    render({ fingerprint: pin, persistedProxyMasked: 'http://user:%2A%2A%2A@proxy.lan:3128' })
     expect(fingerprintInput()?.disabled).toBe(false)
     expect(getButton()?.disabled).toBe(false)
-  })
-
-  // A configured pin stays visible while the proxy is on: it is preserved and
-  // re-arms when the proxy is disabled.
-  it('still shows the persisted pin', () => {
-    render({ fingerprint: pin, proxyActive: true })
-    expect(fingerprintInput()?.value).toBe(pin)
-  })
-
-  it('leaves the controls usable when no proxy is active', () => {
-    render({ fingerprint: pin, proxyActive: false })
-    expect(fingerprintInput()?.disabled).toBe(false)
-    expect(getButton()?.disabled).toBe(false)
-    expect(container.textContent).not.toContain('HTTP Proxy')
-  })
-
-  // The gate reads the live draft store: editing the bypass list in the
-  // General tab re-enables the section in an already-mounted LLM tab with no
-  // config re-read — the same propagation path the enabled/URL toggles use.
-  it('reacts to a bypass-list edit published by the General tab', () => {
-    render({ fingerprint: pin, proxyActive: true })
-    expect(fingerprintInput()?.disabled).toBe(true)
-
-    act(() => useProxyDraftStore.getState().setBypassList(['llm.lan']))
-    expect(fingerprintInput()?.disabled).toBe(false)
-    expect(getButton()?.disabled).toBe(false)
+    // The old gate's explanation is gone; the pin help is the standard one.
+    expect(container.textContent).not.toContain('Unavailable while the proxy dials')
+    expect(container.textContent).toContain('Controls which TLS certificate this provider accepts')
   })
 })
 

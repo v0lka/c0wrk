@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -2586,6 +2585,192 @@ func TestUpdateProxySettings_EmptiedURLClearsTheProxy(t *testing.T) {
 	}
 	if reloaded.Proxy.URL != "" {
 		t.Errorf("persisted proxy URL = %q, want cleared", reloaded.Proxy.URL)
+	}
+}
+
+// --- Per-provider proxy_url: masked serve + round-trip (ADR-179) ---
+
+// TestGetConfig_MasksProviderProxyURL verifies that the per-provider proxy
+// override is served through proxy.MaskURL in every one of the five provider
+// families — credentials (the userinfo password) never leave the backend,
+// the same discipline as the global proxy URL and the masked API key.
+func TestGetConfig_MasksProviderProxyURL(t *testing.T) {
+	f, _, _ := newTestAPI(t)
+	const (
+		httpRaw  = "http://user:secret@proxy.lan:3128"
+		socksRaw = "socks5://user:secret@proxy.lan:1080"
+	)
+	f.configMu.Lock()
+	anthroInst := f.config.LLM.Anthropic["anthropic"]
+	anthroInst.ProxyURL = httpRaw
+	f.config.LLM.Anthropic["anthropic"] = anthroInst
+	f.config.LLM.ChatGPT = map[string]config.ChatGPTConfig{
+		"gpt": {APIKey: "k", Models: []string{"gpt-5"}, ProxyURL: httpRaw},
+	}
+	f.config.LLM.Kimi = map[string]config.KimiConfig{
+		"kimi": {APIKey: "k", Models: []string{"k2"}, ProxyURL: socksRaw},
+	}
+	f.config.LLM.OpenAICompatible = map[string]config.OpenAICompatibleConfig{
+		"lmstudio": {BaseURL: "http://localhost:1234/v1", APIKey: "k", Models: []string{"qwen3"}, ProxyURL: httpRaw},
+	}
+	f.config.LLM.AnthropicCompatible = map[string]config.AnthropicCompatibleConfig{
+		"selfhost": {BaseURL: "http://localhost:8080/v1", APIKey: "k", Models: []string{"glm"}, ProxyURL: httpRaw},
+	}
+	f.configMu.Unlock()
+
+	resp := f.GetConfig()
+	for _, tc := range []struct {
+		family string
+		served string
+		raw    string
+	}{
+		{"anthropic", resp.LLM.Anthropic["anthropic"].ProxyURL, httpRaw},
+		{"chatgpt", resp.LLM.ChatGPT["gpt"].ProxyURL, httpRaw},
+		{"kimi", resp.LLM.Kimi["kimi"].ProxyURL, socksRaw},
+		{"openai_compatible", resp.LLM.OpenAICompatible["lmstudio"].ProxyURL, httpRaw},
+		{"anthropic_compatible", resp.LLM.AnthropicCompatible["selfhost"].ProxyURL, httpRaw},
+	} {
+		if want := proxy.MaskURL(tc.raw); tc.served != want {
+			t.Errorf("%s proxy_url served = %q, want the masked form %q", tc.family, tc.served, want)
+		}
+		if tc.served == tc.raw {
+			t.Errorf("%s proxy_url served the raw credential-bearing URL", tc.family)
+		}
+		// The credential itself must never appear (MaskURL replaces the
+		// password before url.String serializes it, so the mask lands
+		// percent-encoded: %2A%2A%2A).
+		if strings.Contains(tc.served, "secret") {
+			t.Errorf("%s proxy_url served leaked the credential: %q", tc.family, tc.served)
+		}
+	}
+}
+
+// TestUpdateLLMConfig_MaskedProviderProxyURLPreserved verifies the masked
+// round-trip on a typed instance: the UI drafts from GetConfig (which serves
+// the *** mask) and sends the displayed URL back when only another field is
+// edited — the save must keep the real, password-bearing URL, in memory and
+// on disk. A crooked URL is still rejected fail-closed with a full rollback.
+func TestUpdateLLMConfig_MaskedProviderProxyURLPreserved(t *testing.T) {
+	f, _, cfgPath := newTestAPI(t)
+	const realURL = "http://user:secret@proxy.example.com:8080"
+	f.configMu.Lock()
+	anthroInst := f.config.LLM.Anthropic["anthropic"]
+	anthroInst.ProxyURL = realURL
+	f.config.LLM.Anthropic["anthropic"] = anthroInst
+	f.configMu.Unlock()
+
+	masked := f.GetConfig().LLM.Anthropic["anthropic"].ProxyURL
+	if masked == realURL {
+		t.Fatal("GetConfig served the raw credential-bearing proxy_url")
+	}
+
+	req := func(proxyURL *string) LLMFullConfigRequest {
+		return LLMFullConfigRequest{
+			DefaultModel: "anthropic/claude-3-opus",
+			Anthropic: map[string]ProviderConfigRequest{
+				"anthropic": {APIKey: maskedAPIKey, Models: &[]string{"claude-3-opus"}, ProxyURL: proxyURL},
+			},
+		}
+	}
+	if err := f.UpdateLLMConfig(req(&masked)); err != nil {
+		t.Fatalf("UpdateLLMConfig with the masked round-trip: %v", err)
+	}
+	f.configMu.RLock()
+	if got := f.config.LLM.Anthropic["anthropic"].ProxyURL; got != realURL {
+		f.configMu.RUnlock()
+		t.Fatalf("proxy_url overwritten with the masked form: got %q want %q", got, realURL)
+	}
+	f.configMu.RUnlock()
+
+	reloaded, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if got := reloaded.LLM.Anthropic["anthropic"].ProxyURL; got != realURL {
+		t.Errorf("persisted proxy_url = %q, want %q", got, realURL)
+	}
+
+	// A crooked URL never commits — the boundary gate rejects the whole
+	// save and the persisted value survives untouched.
+	crooked := "ftp://proxy.lan:3128"
+	if err := f.UpdateLLMConfig(req(&crooked)); err == nil {
+		t.Fatal("UpdateLLMConfig accepted a proxy_url with a non-http/https/socks5 scheme")
+	}
+	f.configMu.RLock()
+	defer f.configMu.RUnlock()
+	if got := f.config.LLM.Anthropic["anthropic"].ProxyURL; got != realURL {
+		t.Errorf("proxy_url after a rejected save = %q, want %q (rollback)", got, realURL)
+	}
+}
+
+// TestUpdateLLMConfig_EmptiedProviderProxyURLClears pins the clearing path on
+// a compatible instance: an explicit "" is NOT the masked round-trip form
+// (MaskURL("") is ""), so it must clear the override — the provider returns
+// to the global proxy posture — instead of being swallowed as "preserve the
+// password-bearing value".
+func TestUpdateLLMConfig_EmptiedProviderProxyURLClears(t *testing.T) {
+	f, _, cfgPath := newTestAPI(t)
+	seedProxyProvider(t, f, "http://user:secret@proxy.example.com:8080")
+
+	cleared := ""
+	err := f.UpdateLLMConfig(LLMFullConfigRequest{
+		DefaultModel: "lmstudio/qwen3-6",
+		OpenAICompatible: map[string]ProviderConfigRequest{
+			"lmstudio": {BaseURL: "http://localhost:1234/v1", Models: &[]string{"qwen3-6"}, ProxyURL: &cleared},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateLLMConfig: %v", err)
+	}
+	f.configMu.RLock()
+	if got := f.config.LLM.OpenAICompatible["lmstudio"].ProxyURL; got != "" {
+		f.configMu.RUnlock()
+		t.Fatalf("emptied proxy_url was not cleared: got %q, want \"\"", got)
+	}
+	f.configMu.RUnlock()
+
+	reloaded, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if got := reloaded.LLM.OpenAICompatible["lmstudio"].ProxyURL; got != "" {
+		t.Errorf("persisted proxy_url = %q, want cleared", got)
+	}
+}
+
+// TestResolveProxyURL pins the resolver contract: the pointer sentinel
+// (nil = keep), the masked round-trip keep, and the explicit clear — the
+// per-provider counterpart of TestResolveTLSFingerprint.
+func TestResolveProxyURL(t *testing.T) {
+	const persisted = "http://user:secret@proxy.lan:3128"
+	masked := proxy.MaskURL(persisted)
+	if masked == persisted {
+		t.Fatalf("MaskURL must alter a credential-bearing URL: %q", persisted)
+	}
+	tests := []struct {
+		name      string
+		requested *string
+		persisted string
+		exists    bool
+		want      string
+	}{
+		{"nil keeps persisted", nil, persisted, true, persisted},
+		{"nil on a new provider yields empty", nil, "", false, ""},
+		{"nil ignores a stale persisted value for a new provider", nil, persisted, false, ""},
+		{"the masked round-trip keeps the persisted URL", strPtr(masked), persisted, true, persisted},
+		{"a credential-free round-trip is an identity", strPtr("http://proxy.lan:3128"), "http://proxy.lan:3128", true, "http://proxy.lan:3128"},
+		{"explicit empty clears", strPtr(""), persisted, true, ""},
+		{"explicit empty on a new provider stays empty", strPtr(""), "", false, ""},
+		{"explicit value wins", strPtr("socks5://proxy.lan:1080"), persisted, true, "socks5://proxy.lan:1080"},
+		{"a hand-edited masked form applies verbatim", strPtr("http://user:***@other.lan:3128"), persisted, true, "http://user:***@other.lan:3128"},
+		{"a masked form under a fresh name flows verbatim", strPtr(masked), "", false, masked},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolveProxyURL(tc.requested, tc.persisted, tc.exists); got != tc.want {
+				t.Errorf("resolveProxyURL = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -5930,38 +6115,71 @@ func TestGetProviderTLSCertificate_ExpandsEnvVars(t *testing.T) {
 	}
 }
 
-// Proxy wins: the probe dials directly, so a pin fetched while the proxy
-// dials for this host would be inert the moment it is saved. Reject with an
-// actionable message instead, and do not touch the network. The bypass list
-// is set to something that does NOT match the endpoint so the re-arm rule
-// (ADR-054) does not kick in here — see
-// TestGetProviderTLSCertificate_BypassedHostAllowed.
-func TestGetProviderTLSCertificate_RejectedWhileProxyActive(t *testing.T) {
-	var dialed atomic.Int32
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		dialed.Add(1)
-	}))
-	defer srv.Close()
+// ADR-179 removes the old direct-only gate: the probe now follows the
+// EFFECTIVE dial path, so a global proxy carries the handshake through a
+// CONNECT tunnel and returns exactly the SPKI a saved pin will be verified
+// against on that same path. The bypass list is set to something that does
+// NOT match the endpoint so the re-arm rule (ADR-054) does not kick in —
+// see TestGetProviderTLSCertificate_BypassedHostAllowed for the bypassed
+// case.
+func TestGetProviderTLSCertificate_TunnelsThroughGlobalProxy(t *testing.T) {
+	srv := newCertificateProbeServer(t)
+	want := llmtls.SPKIFingerprint(srv.Certificate())
+	proxySrv := newConnectProxy(t)
 
 	f, _ := newPinnedTestAPI(t)
 	f.config.Proxy.Enabled = true
-	f.config.Proxy.URL = "http://proxy.lan:3128"
+	f.config.Proxy.URL = proxySrv.URL
 	f.config.Proxy.BypassList = []string{"internal.corp"} // does not match srv's host
 	f.config.LLM.OpenAICompatible["probe"] = config.OpenAICompatibleConfig{
 		BaseURL: srv.URL + "/v1", APIKey: "k", Models: []string{"m"},
 	}
 
-	_, err := f.GetProviderTLSCertificate(GetProviderTLSCertificateRequest{Provider: "probe"})
+	resp, err := f.GetProviderTLSCertificate(GetProviderTLSCertificateRequest{Provider: "probe"})
+	if err != nil {
+		t.Fatalf("GetProviderTLSCertificate through the global proxy: %v", err)
+	}
+	if resp.Fingerprint != want {
+		t.Errorf("fingerprint = %q, want %q", resp.Fingerprint, want)
+	}
+}
+
+// The provider's draft proxy_url wins STRICTLY over the global posture
+// (ADR-179): the global proxy here is a dead port, so success proves the
+// tunnel went through the DRAFT proxy, and a dead DRAFT proxy must fail
+// (no silent fallback to the global one).
+func TestGetProviderTLSCertificate_DraftProxyURLWins(t *testing.T) {
+	srv := newCertificateProbeServer(t)
+	want := llmtls.SPKIFingerprint(srv.Certificate())
+	proxySrv := newConnectProxy(t)
+
+	f, _ := newPinnedTestAPI(t)
+	f.config.Proxy.Enabled = true
+	f.config.Proxy.URL = "http://127.0.0.1:1" // dead: the draft must supersede it
+	f.config.LLM.OpenAICompatible["probe"] = config.OpenAICompatibleConfig{
+		BaseURL: srv.URL + "/v1", APIKey: "k", Models: []string{"m"},
+	}
+
+	resp, err := f.GetProviderTLSCertificate(GetProviderTLSCertificateRequest{
+		Provider: "probe",
+		ProxyURL: proxySrv.URL,
+	})
+	if err != nil {
+		t.Fatalf("GetProviderTLSCertificate through the draft proxy: %v", err)
+	}
+	if resp.Fingerprint != want {
+		t.Errorf("fingerprint = %q, want %q", resp.Fingerprint, want)
+	}
+
+	// The mirrored negative: a dead draft proxy_url fails — the probe never
+	// falls back to the (working) global posture, because the provider's
+	// own proxy is the strict route.
+	_, err = f.GetProviderTLSCertificate(GetProviderTLSCertificateRequest{
+		Provider: "probe",
+		ProxyURL: "http://127.0.0.1:1",
+	})
 	if err == nil {
-		t.Fatal("expected a rejection while the proxy dials for this host")
-	}
-	for _, needle := range []string{"HTTP Proxy", "proxied connections"} {
-		if !strings.Contains(err.Error(), needle) {
-			t.Errorf("error %q should mention %q so the user knows where to look", err.Error(), needle)
-		}
-	}
-	if dialed.Load() != 0 {
-		t.Error("the rejection must happen before any network dial")
+		t.Fatal("a dead draft proxy_url must fail the probe (strict route, no global fallback)")
 	}
 }
 

@@ -8,7 +8,6 @@ import { ChevronDown, Loader2 } from 'lucide-react'
 import { isCompatibleSection, type ProviderConfig } from '@/lib/llm-providers'
 import { getProviderTLSCertificate, MASKED_API_KEY } from '@/api/config'
 import { logger } from '@/lib/logger'
-import { useProxyDraftStore, pinGatedByProxy } from '@/stores/proxyDraftStore'
 import { EditableCombobox } from '@/components/ui/EditableCombobox'
 import type { SubscriptionPresentation } from './providers/ProviderAccordion'
 import { SettingHint } from './SettingHint'
@@ -64,25 +63,12 @@ export function ProviderConfigForm({
   // The pin itself is the switch (ADR-054) — an empty field means standard
   // verification — so there is deliberately no checkbox mirroring it. The
   // local state here is purely visual: whether the Advanced settings section
-  // (auto-retry interval + TLS pin) is expanded, plus the in-flight/error
-  // state of the Get button. Collapsed by default to keep the form short.
+  // (auto-retry interval + proxy override + TLS pin) is expanded, plus the
+  // in-flight/error state of the Get button. Collapsed by default to keep
+  // the form short.
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [fpLoading, setFpLoading] = useState(false)
   const [fpError, setFpError] = useState<string | null>(null)
-
-  // Per-provider gate from the shared draft store: the section is disabled
-  // only while the proxy DIALS for this provider's host — effective proxy
-  // AND the host not on the bypass list. A bypassed host keeps its pin and
-  // its Get button (the probe dials directly, and the pin applies). Selectors
-  // return stable values; the gate itself is derived in useMemo because it
-  // needs the draft bypass list (a fresh array must not be allocated inside
-  // a Zustand selector).
-  const proxyActive = useProxyDraftStore((s) => s.active === true)
-  const bypassList = useProxyDraftStore((s) => s.bypassList)
-  const proxyDials = useMemo(
-    () => pinGatedByProxy(proxyActive, bypassList, config?.base_url),
-    [proxyActive, bypassList, config?.base_url],
-  )
 
   // Presets clamped to the SERVER-published bound (ADR-065): EditableCombobox
   // clamps only typed input, so a preset above max would otherwise be pushed
@@ -141,9 +127,42 @@ export function ProviderConfigForm({
     }
   }
 
+  // Per-provider proxy override (ADR-179): an explicit-commit field like the
+  // API key. The untouched field stays null in the draft record — the save
+  // then carries the null keep sentinel and the probe omits the override —
+  // while the display shows the persisted value in its MASKED form
+  // (persisted_proxy_url_masked): credentials never reach the frontend, so
+  // the mask is what "configured" looks like here, exactly like the global
+  // proxy field. A committed value is the verbatim typed string ('' = an
+  // explicit clear back to the global posture); the mask can never enter
+  // the record because an unchanged blur/Enter is a no-op.
+  const [proxyUrlDraft, setProxyUrlDraft] = useState<string | null>(null)
+  const committedProxyView = config?.proxy_url ?? config?.persisted_proxy_url_masked ?? ''
+  const displayedProxyUrl = proxyUrlDraft ?? committedProxyView
+
+  const commitProxyDraft = () => {
+    if (proxyUrlDraft === null) return
+    const draft = proxyUrlDraft
+    setProxyUrlDraft(null)
+    if (draft === committedProxyView) return
+    onConfigChange({ proxy_url: draft })
+  }
+
+  const handleProxyKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      commitProxyDraft()
+    }
+  }
+
   // Unconditional with respect to the configured pin: no fingerprint is
   // sent, and the result overwrites whatever the field holds. Pressing Get
-  // always answers "what is this endpoint serving right now?".
+  // always answers "what is this endpoint serving right now?". The draft
+  // proxy override rides along (ADR-179), so the answer is what a working
+  // request would see: a committed value dials strictly through it, the
+  // untouched field (null) stays absent and the backend falls back to the
+  // persisted override, itself falling back to the global proxy posture
+  // (bypass-aware).
   const handleGetFingerprint = async () => {
     setFpLoading(true)
     setFpError(null)
@@ -151,6 +170,11 @@ export function ProviderConfigForm({
       const resp = await getProviderTLSCertificate({
         provider: activeProvider,
         base_url: config.base_url || undefined,
+        // The untouched field (null) stays ABSENT — the backend falls back to
+        // the persisted override, itself falling back to the global posture
+        // (bypass-aware). A committed value (including an explicit '') is
+        // forwarded verbatim.
+        ...(config.proxy_url != null ? { proxy_url: config.proxy_url } : {}),
       })
       onConfigChange({ tls_fingerprint: resp.fingerprint })
     } catch (err) {
@@ -242,7 +266,8 @@ export function ProviderConfigForm({
       )}
 
       {/* Advanced settings — collapsed by default so the common path stays
-          short. Houses the session-layer auto-retry interval and, for
+          short. Houses the session-layer auto-retry interval, the
+          per-provider proxy override (ADR-179, every family) and, for
           compatible providers, the TLS verification override (ADR-054).
           Base URL and API Key stay outside, on the always-visible path. */}
       <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen} className="rounded-lg border border-border bg-card/50">
@@ -272,13 +297,40 @@ export function ProviderConfigForm({
               </span>
             </div>
 
+            {/* Per-provider HTTP proxy override (ADR-179) — every provider
+                family, typed ones included. Strictly-through routing: a
+                non-empty URL carries ALL of this provider's traffic and
+                overrides the global proxy posture entirely (including its
+                bypass list); empty follows the global HTTP proxy (Settings →
+                General → HTTP Proxy, bypass-aware). A plain, non-collapsible
+                block like the pin: the field is the switch. */}
+            <div className="flex flex-col gap-2">
+              <span className="text-sm font-semibold">Proxy</span>
+              <div className="flex items-center gap-2">
+                <Input
+                  placeholder="http://user:password@proxy.example.com:8080"
+                  value={displayedProxyUrl}
+                  onChange={(e) => setProxyUrlDraft(e.target.value)}
+                  onBlur={commitProxyDraft}
+                  onKeyDown={handleProxyKeyDown}
+                  className="h-9 text-sm flex-1"
+                />
+              </div>
+              <span className="text-xs text-muted-foreground">
+                Empty = follow the global HTTP proxy
+                <SettingHint text="A non-empty URL routes all of this provider's traffic strictly through it and overrides the global proxy entirely — the global HTTP proxy setting and its bypass list no longer apply to this provider. Empty follows the global proxy (Settings → General → HTTP Proxy) with its bypass list. A configured URL is stored masked: its credentials never leave the app." />
+              </span>
+            </div>
+
             {/* TLS verification override — compatible providers only
                 (ADR-054). A plain, non-collapsible block: the pin itself is
                 the switch, so an empty field already means "standard
                 verification" and a nested collapse would only hide the Get
-                button behind an extra click. Disabled while the proxy dials
-                for this provider's host (active AND not bypassed); a
-                bypassed host dials directly, so its pin applies. */}
+                button behind an extra click. The pin applies to proxied
+                connections too: the Get probe dials this provider's
+                effective path (draft proxy override, else the persisted one,
+                else the global posture), so the fingerprint it reports is
+                what a working request verifies against. */}
             {showTLSSection && (
               <div className="flex flex-col gap-2">
                 <span className="text-sm font-semibold">Pin TLS certificate</span>
@@ -287,36 +339,26 @@ export function ProviderConfigForm({
                     placeholder="base64(SHA-256(SPKI DER)) pin"
                     value={config?.tls_fingerprint ?? ''}
                     onChange={(e) => onConfigChange({ tls_fingerprint: e.target.value })}
-                    disabled={proxyDials}
                     className="h-9 text-sm flex-1 font-mono"
                   />
                   <Button
                     size="sm"
                     variant="outline"
                     onClick={handleGetFingerprint}
-                    disabled={fpLoading || !config?.base_url || proxyDials}
+                    disabled={fpLoading || !config?.base_url}
                     title={
-                      proxyDials
-                        ? 'Unavailable while the proxy dials for this host'
-                        : config?.base_url
-                          ? 'Connect and read the fingerprint the server currently presents'
-                          : 'Set a base URL first'
+                      config?.base_url
+                        ? 'Connect and read the fingerprint the server currently presents'
+                        : 'Set a base URL first'
                     }
                   >
                     {fpLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Get'}
                   </Button>
                 </div>
-                {proxyDials ? (
-                  <span className="text-xs text-muted-foreground">
-                    Unavailable while the proxy dials for this host
-                    <SettingHint text="The fingerprint pin does not apply to proxied connections, so the field and Get button are disabled while the HTTP proxy is enabled and this host is not on its bypass list. Disable the proxy (Settings → General → HTTP Proxy) or add this host to the proxy bypass list, to use certificate pinning. A saved pin is kept and takes effect again once the proxy stops dialing for this host." />
-                  </span>
-                ) : (
-                  <span className="text-xs text-muted-foreground">
-                    Controls which TLS certificate this provider accepts
-                    <SettingHint text="Empty means standard certificate verification. A pinned fingerprint (base64(SHA-256(SPKI DER))) accepts only the certificate with that public key and survives certificate renewal that reuses the key pair. Get reads whatever the server presents right now." />
-                  </span>
-                )}
+                <span className="text-xs text-muted-foreground">
+                  Controls which TLS certificate this provider accepts
+                  <SettingHint text="Empty means standard certificate verification. A pinned fingerprint (base64(SHA-256(SPKI DER))) accepts only the certificate with that public key and survives certificate renewal that reuses the key pair. Get reads whatever the server presents right now, dialing through this provider's effective proxy path." />
+                </span>
                 {fpError && <span className="text-xs text-destructive">{fpError}</span>}
               </div>
             )}

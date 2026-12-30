@@ -121,6 +121,28 @@ describe('useModelFetch TLS pin handling', () => {
     expect(req).toHaveProperty('tls_fingerprint', '')
   })
 
+  // ADR-179: the draft proxy override rides the same verbatim discipline.
+  // Untouched (null/undefined) stays absent — the listing dials the persisted
+  // override, or the global posture; a committed value applies as-is,
+  // including an explicit clear.
+  it('omits the proxy override when the field is untouched and sends it verbatim once committed', async () => {
+    await render(makeConfig())
+    await act(async () => { await result.handleApply() })
+
+    let req = spies.listProviderModels.mock.calls[0]![0]
+    expect(req).not.toHaveProperty('proxy_url')
+
+    await render(makeConfig({ proxy_url: 'socks5://proxy.lan:1080' }))
+    await act(async () => { await result.handleApply() })
+    req = spies.listProviderModels.mock.calls[1]![0]
+    expect(req).toHaveProperty('proxy_url', 'socks5://proxy.lan:1080')
+
+    await render(makeConfig({ proxy_url: '' }))
+    await act(async () => { await result.handleApply() })
+    req = spies.listProviderModels.mock.calls[2]![0]
+    expect(req).toHaveProperty('proxy_url', '')
+  })
+
   it('keeps a fetched model list when only the pin changes', async () => {
     await render(makeConfig({ tls_fingerprint: '' }))
     await act(async () => { await result.handleApply() })

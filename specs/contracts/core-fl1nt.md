@@ -116,6 +116,19 @@ Proxy configuration descended from `core/proxy` into fl1nt (the [ADR-141](../dec
 | `ClearEnvVars`   | github.com/v0lka/fl1nt/proxy | core/builder (on proxy disable)                  | Remove proxy environment variables            |
 | `MaskURL`        | github.com/v0lka/fl1nt/proxy | backend/frontend_api_config                      | Mask proxy URL password for UI display        |
 
+### Consumed from `github.com/v0lka/fl1nt/llmtls`
+
+Per-provider TLS pinning descended from `core/llmtls` in the same descend set: the package holds the SPKI mechanics, the host decides policy and composition. c0wrk composes `Client` over the client the effective dial path already carries ([ADR-179](../decisions/179-per-provider-proxy.md)) — the DialPolicy-gated `RouterEntryClient` resolver has no c0wrk caller left, and `DirectDialClient` serves only the bypassed/direct leg of the global posture.
+
+| Interface / Type | Package    | Consumed By                                      | Purpose                              |
+| ---------------- | ---------- | ------------------------------------------------ | ------------------------------------ |
+| `Client`         | github.com/v0lka/fl1nt/llmtls | core/builder (`providerEntryFromConfig`, `dialClientForTarget`) | Compose the pin onto the effective path's client; returns the handed client verbatim when no fingerprint is set |
+| `DirectDialClient` | github.com/v0lka/fl1nt/llmtls | core/builder (`dialClientForTarget`) | The bypassed/direct leg: cloned transport with proxy routing stripped |
+| `DialPolicy` / `ZeroDialPolicy` | github.com/v0lka/fl1nt/llmtls | core/builder (`dialPolicy`) | Routing verdict for the global posture (tunnel vs bypassed-direct) — a routing input, not a pin gate |
+| `SPKIFingerprint` | github.com/v0lka/fl1nt/llmtls | backend/frontend_api_tlsprobe | Leaf-certificate SPKI hash for probe responses |
+| `FetchFingerprint` | github.com/v0lka/fl1nt/llmtls | backend/frontend_api_config (direct leg of `GetProviderTLSCertificate`) | Unverified handshake fetch of the presented fingerprint |
+| `TargetHost`     | github.com/v0lka/fl1nt/llmtls | core/builder (`hostOf`), backend/frontend_api_config | Hostname extraction for bypass matching |
+
 ### Consumed from `github.com/v0lka/fl1nt/memory` (primitives — direct imports)
 
 | Interface / Type | Package                         | Consumed By                      | Purpose                        |

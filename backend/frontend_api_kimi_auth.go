@@ -36,6 +36,14 @@ func (f *FrontendAPI) kimiAuthDescriptor(instance string) providerAuthDescriptor
 			}
 			return kimiAuthModeOrAPIKey(f.config.LLM.Kimi[instance].Auth.Mode)
 		},
+		proxyURL: func() string {
+			f.configMu.RLock()
+			defer f.configMu.RUnlock()
+			if f.config == nil {
+				return ""
+			}
+			return f.config.LLM.Kimi[instance].ProxyURL
+		},
 		emit: func(event providerAuthEvent) {
 			f.emitKimiAuthState(KimiAuthEventData{
 				Instance: instance,
@@ -183,7 +191,7 @@ func (f *FrontendAPI) rebindKimiAuthRegion(instance, region string) error {
 		newManager = func() (chatGPTAuthManager, error) {
 			return providerauth.NewTokenManager(providerauth.ManagerConfig{
 				Profile: desc.profile(), Store: providerauth.NewKeyringSecretStore(),
-				HTTPClient: f.providerAuthOutboundHTTPClient(30 * time.Second), Logger: f.log(), AgentDir: f.agentDir,
+				HTTPClient: f.providerAuthInstanceOutboundHTTPClient(30*time.Second, desc.instanceProxyURL()), Logger: f.log(), AgentDir: f.agentDir,
 			})
 		}
 	}
@@ -204,7 +212,7 @@ func (f *FrontendAPI) rebindKimiAuthRegion(instance, region string) error {
 	state.cancel = nil
 	state.runDone = nil
 	state.cancelRequested = false
-	f.pushProviderManagerProxyClientLocked(state)
+	f.pushProviderManagerProxyClientLocked(state, desc)
 	state.mu.Unlock()
 	f.syncProviderBuilderSeam()
 	desc.emit(providerAuthEvent{state: providerAuthEventCancelled})

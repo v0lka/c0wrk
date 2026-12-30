@@ -59,7 +59,7 @@ func TestListProviderModels_OpenAIDetectorMetadata(t *testing.T) {
 	]}`
 	srv := newDetectorListingServer(t, "", v1Body, http.StatusOK)
 
-	b := newListingBuilder(nil)
+	b := newListingBuilder(nil, nil)
 	cfg := listingConfig("local", srv.URL+"/v1", "", "openai")
 	listing, err := b.ListProviderModels(context.Background(), "local", cfg)
 	if err != nil {
@@ -115,7 +115,7 @@ func TestListProviderModels_NativeLegNoOverwrite(t *testing.T) {
 	]}`
 	srv := newDetectorListingServer(t, nativeBody, v1Body, http.StatusOK)
 
-	b := newListingBuilder(nil)
+	b := newListingBuilder(nil, nil)
 	cfg := listingConfig("local", srv.URL+"/v1", "", "openai")
 	listing, err := b.fetchProviderModels(context.Background(), "local", cfg)
 	if err != nil {
@@ -144,7 +144,7 @@ func TestListProviderModels_NativeLegNoOverwrite(t *testing.T) {
 func TestListProviderModels_StrictFallbackSurfacesError(t *testing.T) {
 	srv := newDetectorListingServer(t, "", "", http.StatusUnauthorized)
 
-	b := newListingBuilder(nil)
+	b := newListingBuilder(nil, nil)
 	cfg := listingConfig("local", srv.URL+"/v1", "", "openai")
 	listing, err := b.fetchProviderModels(context.Background(), "local", cfg)
 	if err == nil {
@@ -185,7 +185,7 @@ func TestListProviderModels_FallbackLegVerbatimURL(t *testing.T) {
 		mu.Lock()
 		clear(paths)
 		mu.Unlock()
-		b := newListingBuilder(nil)
+		b := newListingBuilder(nil, nil)
 		cfg := listingConfig("local", tc.base, "", "openai")
 		listing, err := b.fetchProviderModels(context.Background(), "local", cfg)
 		if err != nil {
@@ -215,7 +215,7 @@ func TestListProviderModels_NativeServedWhenFallbackLegFails(t *testing.T) {
 	srv := newDetectorListingServer(t, nativeBody, "", http.StatusInternalServerError)
 
 	capture := &recordCapture{}
-	b := newListingBuilder(nil)
+	b := newListingBuilder(nil, nil)
 	b.logger = slog.New(capture)
 	cfg := listingConfig("local", srv.URL+"/v1", "", "openai")
 	listing, err := b.fetchProviderModels(context.Background(), "local", cfg)
@@ -274,7 +274,7 @@ func TestListProviderModels_AnthropicCompatibleNilMetadata(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	b := newListingBuilder(nil)
+	b := newListingBuilder(nil, nil)
 	cfg := listingConfig("proxy", srv.URL, "", "anthropic")
 	listing, err := b.fetchProviderModels(context.Background(), "proxy", cfg)
 	if err != nil {

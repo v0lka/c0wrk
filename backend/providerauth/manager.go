@@ -395,6 +395,16 @@ func (m *TokenManager) SetHTTPClient(client *http.Client) {
 	m.mu.Unlock()
 }
 
+// HTTPClient returns the client the token endpoint (and every sign-in flow)
+// currently dials through. Read-side counterpart of SetHTTPClient: the
+// host's per-instance proxy wiring (ADR-179) constructs the manager with
+// the instance's own transport and asserts it rode the right one.
+func (m *TokenManager) HTTPClient() *http.Client {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.client
+}
+
 // maxTokenRefreshRounds bounds the refresh round-trips one Token/Refresh
 // call may start. One is the normal contract; the headroom covers
 // superseded-epoch re-entries, and the bound stops a renewal that keeps

@@ -110,6 +110,12 @@ type OrchestratorBuilder struct {
 	baseSkillDirs            []string     // resolved skill dirs shared across sessions (highest priority first)
 	baseAgentDirs            []string     // resolved Subagent Profile dirs shared across sessions (highest priority first)
 	proxyClient              *http.Client // proxy-configured HTTP client (nil = direct connection)
+	// providerProxyClients caches one proxy client per provider that sets a
+	// proxy_url (ADR-179), each built with the global TLSCertDir, NO bypass
+	// list and no env export. Rebuilt read-only-whole-map by buildRouter
+	// from its cfg; readers snapshot the map pointer under b.mu.RLock (the
+	// pattern of proxyClient). Guarded by b.mu.
+	providerProxyClients map[string]providerProxyEntry
 	// sddCatalog returns the framework catalog — built-ins MERGED with the
 	// operator's global + checkout-local DSL definitions — whose
 	// detect.skills.dirs join the session's skill discovery set. Nil (never
@@ -1355,7 +1361,8 @@ func (b *OrchestratorBuilder) fetchProviderModels(ctx context.Context, provider 
 		}
 		// Fixed provider: no pin key exists (api.openai.com has a public certificate) —
 		// this only threads the dial policy.
-		models, err := listOpenAIModels(ctx, "", apiKey, llmtls.DirectDialClient(proxyClient, dialPolicy(proxyClient, bypass, "api.openai.com"), "", log))
+		ownClient := b.providerProxyClientFor("chatgpt", pc.ProxyURL, cfg, log)
+		models, err := listOpenAIModels(ctx, "", apiKey, dialClientForTarget(proxyClient, ownClient, bypass, "api.openai.com", "", log))
 		if err != nil {
 			return ProviderModelsListing{}, err
 		}
@@ -1373,14 +1380,18 @@ func (b *OrchestratorBuilder) fetchProviderModels(ctx context.Context, provider 
 			if baseURL == "" {
 				return ProviderModelsListing{}, fmt.Errorf("openAI-compatible base URL not configured for provider %q", provider)
 			}
-			// Per-provider TLS override under the proxy-wins rule — the listing reaches
-			// self-signed endpoints exactly like the chat path
-			// (specs/decisions/054-per-provider-tls-pinning.md). The fallback leg is
-			// strict: a wrong URL or revoked key on the Fetch Models surface must be
-			// actionable, unlike the best-effort lazy probe. The user-attended surface
-			// also carries the wider settingsListingTimeout per leg — the session-path
-			// 3s probe budget must not decide a settings click's fate.
-			client := llmtls.DirectDialClient(proxyClient, dialPolicy(proxyClient, bypass, baseURL), pc.TLSFingerprint, log)
+			// Per-provider TLS pin enforced on the EFFECTIVE dial path — the
+			// provider's own proxy wins strictly (no bypass list, ADR-179),
+			// else the global posture with the pin applied to the tunneled
+			// handshake too (partial supersession of ADR-054 §2). The
+			// listing reaches self-signed endpoints exactly like the chat
+			// path. The fallback leg is strict: a wrong URL or revoked key
+			// on the Fetch Models surface must be actionable, unlike the
+			// best-effort lazy probe. The user-attended surface also carries
+			// the wider settingsListingTimeout per leg — the session-path 3s
+			// probe budget must not decide a settings click's fate.
+			ownClient := b.providerProxyClientFor(provider, pc.ProxyURL, cfg, log)
+			client := dialClientForTarget(proxyClient, ownClient, bypass, baseURL, pc.TLSFingerprint, log)
 			var entries []rawModelEntry
 			var listing ProviderModelsListing
 			var err error
@@ -1415,7 +1426,8 @@ func (b *OrchestratorBuilder) fetchProviderModels(ctx context.Context, provider 
 				return ProviderModelsListing{Models: llm.BuiltInModelNames("anthropic-api")}, nil
 			}
 			apiKey := cfg.ExpandEnvVars(pc.APIKey)
-			names, err := listAnthropicModels(ctx, baseURL, apiKey, llmtls.DirectDialClient(proxyClient, dialPolicy(proxyClient, bypass, baseURL), pc.TLSFingerprint, log))
+			ownClient := b.providerProxyClientFor(provider, pc.ProxyURL, cfg, log)
+			names, err := listAnthropicModels(ctx, baseURL, apiKey, dialClientForTarget(proxyClient, ownClient, bypass, baseURL, pc.TLSFingerprint, log))
 			if err != nil {
 				log.Warn("anthropic-compatible model listing failed; falling back to built-in list",
 					"provider", provider, "base_url", baseURL, "error", err)
@@ -1962,12 +1974,14 @@ func (b *OrchestratorBuilder) buildRouter(ctx context.Context, cfg *BuilderConfi
 	// budget RoundTripper on top of the TLS pin.
 	budget := budgetWiringFromConfig(cfg, budgetTable)
 	providers := make([]llm.ProviderEntry, 0, len(cfg.LLM.ProviderConfigs))
-	// Non-nil exactly when the proxy is effective (proxy.BuildClient rule); the bypass
-	// matcher re-arms the pin for bypassed hosts (ADR-054). One per build, read-only after.
-	bypass := proxy.NewBypassMatcher(cfg.Proxy.BypassList)
+	// Per-provider proxy cache (ADR-179): rebuilt from this cfg so the cache
+	// always mirrors the posture the entries below are built with; lookup
+	// per provider resolves the own-proxy client (nil = global posture).
+	b.rebuildProviderProxyClients(cfg)
 	goSessionID := openCodeGoSessionFromContext(ctx)
 	makeEntry := func(name string, pc BuilderProviderConfig) llm.ProviderEntry {
-		entry := providerEntryFromConfig(name, pc, llmClient, proxyClient, bypass, budget, subscription, cfg.ExpandEnvVars, b.log(), b)
+		ownClient := b.providerProxyClientFor(name, pc.ProxyURL, cfg, b.log())
+		entry := providerEntryFromConfig(name, pc, llmClient, ownClient, cfg.Timeouts.LLMRequestTimeout, budget, subscription, cfg.ExpandEnvVars, b.log(), b)
 		configureOpenCodeGoEntry(&entry, llmClient, pc.SubscriptionAuth, goSessionID)
 		return entry
 	}
@@ -2140,14 +2154,17 @@ func (b *OrchestratorBuilder) buildLocalModelProbe(cfg *BuilderConfig, registry 
 		if model == "" || registry == nil {
 			return
 		}
-		baseURL, apiKey, tlsFingerprint, ok := lookupOpenAIProviderBaseURL(cfg, model, expand)
+		providerName, baseURL, apiKey, tlsFingerprint, ok := lookupOpenAIProviderBaseURL(cfg, model, expand)
 		if !ok || isOpenCodeGoBaseURL(baseURL) {
 			return
 		}
-		// Per-provider TLS override under the proxy-wins rule
-		// (specs/decisions/054-per-provider-tls-pinning.md); resolved here on
-		// the caller's goroutine so the detached probe receives a ready client.
-		probeClient := llmtls.DirectDialClient(proxyClient, dialPolicy(proxyClient, bypass, baseURL), tlsFingerprint, log)
+		// Per-provider TLS pin enforced on the effective dial path (ADR-179):
+		// the provider's own proxy wins strictly, else the global posture
+		// with the pin applied to the tunneled handshake too. Resolved here
+		// on the caller's goroutine (one brief RLock) so the detached probe
+		// receives a ready client.
+		ownClient := b.providerProxyClientFor(providerName, cfg.LLM.ProviderConfigs[providerName].ProxyURL, cfg, log)
+		probeClient := dialClientForTarget(proxyClient, ownClient, bypass, baseURL, tlsFingerprint, log)
 		goRun(func() {
 			metadata, err := probeSelfHostedMetadata(context.Background(), baseURL, apiKey, model, probeClient, log)
 			if err != nil {
@@ -2189,15 +2206,16 @@ func (b *OrchestratorBuilder) buildLocalModelProbe(cfg *BuilderConfig, registry 
 }
 
 // lookupOpenAIProviderBaseURL finds the OpenAI-compatible provider serving `model`;
-// false only when none serves it; claims the per-provider TLS pin
-// (specs/decisions/054-per-provider-tls-pinning.md). Host locality is deliberately NOT
+// false only when none serves it; names the provider and claims its per-provider
+// TLS pin and proxy_url (ADR-179 — the caller resolves the effective dial
+// client). Host locality is deliberately NOT
 // filtered — a public self-hosted server is probed like a local one.
 //
 // Subscription-auth (oauth) entries are EXCLUDED: probing them would stamp the retained
 // static API key onto the vendor's keyless probe paths, leaking a key the operator
 // believed unused. See specs/domains/llm-providers.md (Context Window Resolution).
-func lookupOpenAIProviderBaseURL(cfg *BuilderConfig, model string, expand func(string) string) (baseURL, apiKey, tlsFingerprint string, ok bool) {
-	for _, pc := range cfg.LLM.ProviderConfigs {
+func lookupOpenAIProviderBaseURL(cfg *BuilderConfig, model string, expand func(string) string) (providerName, baseURL, apiKey, tlsFingerprint string, ok bool) {
+	for name, pc := range cfg.LLM.ProviderConfigs {
 		if pc.ProviderType != "openai" {
 			continue
 		}
@@ -2218,9 +2236,9 @@ func lookupOpenAIProviderBaseURL(cfg *BuilderConfig, model string, expand func(s
 		if raw == "" {
 			continue
 		}
-		return raw, expand(pc.APIKey), pc.TLSFingerprint, true
+		return name, raw, expand(pc.APIKey), pc.TLSFingerprint, true
 	}
-	return "", "", "", false
+	return "", "", "", "", false
 }
 
 // buildLLMHTTPClient creates an *http.Client dedicated to LLM inference; it
@@ -2236,6 +2254,105 @@ func buildLLMHTTPClient(proxyClient *http.Client, timeoutSec int) *http.Client {
 		client.Transport = proxyClient.Transport
 	}
 	return client
+}
+
+// providerProxyEntry pairs a per-provider proxy client (ADR-179) with the
+// expanded proxy URL it was built from, so draft-driven dial paths can tell
+// a stale cached posture from the cfg's current one.
+type providerProxyEntry struct {
+	url    string
+	client *http.Client
+}
+
+// providerProxyConfig compiles one per-provider proxy.Config (ADR-179): the
+// provider's expanded URL, the global TLSCertDir CA set, and NOTHING else —
+// no bypass list (a provider proxy_url is a strict route: every dial of this
+// provider goes through it) and no env export. Disabled-shaped inputs never
+// reach here (callers skip empty URLs first).
+func providerProxyConfig(expandedURL string, cfg *BuilderConfig) proxy.Config {
+	return proxy.Config{
+		Enabled:    true,
+		URL:        expandedURL,
+		TLSCertDir: cfg.Proxy.TLSCertDir,
+	}
+}
+
+// rebuildProviderProxyClients rebuilds the per-provider proxy-client cache
+// from cfg — the pattern of b.proxyClient (built in Build/RebuildProxy,
+// replaced read-only-whole-map under b.mu). A provider whose URL fails to
+// build keeps the global proxy posture (Warn, fail-soft): validation already
+// fail-closes malformed proxy_url values at the config boundary, so this
+// only guards runtime drift such as an expansion turning the URL empty.
+func (b *OrchestratorBuilder) rebuildProviderProxyClients(cfg *BuilderConfig) {
+	timeout := time.Duration(cfg.Timeouts.WebFetchProxyTimeout) * time.Second
+	clients := make(map[string]providerProxyEntry)
+	for name, pc := range cfg.LLM.ProviderConfigs {
+		expanded := cfg.ExpandEnvVars(pc.ProxyURL)
+		if expanded == "" {
+			continue
+		}
+		client, err := proxy.BuildClient(providerProxyConfig(expanded, cfg), timeout, b.logger)
+		if err != nil {
+			b.log().Warn("failed to build per-provider proxy client; the provider keeps the global proxy posture",
+				"provider", name, "error", err)
+			continue
+		}
+		if client == nil {
+			continue
+		}
+		clients[name] = providerProxyEntry{url: expanded, client: client}
+	}
+	b.mu.Lock()
+	b.providerProxyClients = clients
+	b.mu.Unlock()
+}
+
+// providerProxyClientFor resolves the per-provider proxy client for one
+// dial path: the cached client while it was built from the same expanded URL
+// the cfg still carries (the live router posture), else a one-off client
+// from the cfg value — an unsaved draft or an edited proxy_url dials what
+// the form says, not the last persisted spelling. Empty URL or a build
+// failure yields nil (the caller keeps its global posture).
+func (b *OrchestratorBuilder) providerProxyClientFor(name, rawURL string, cfg *BuilderConfig, logger *slog.Logger) *http.Client {
+	expanded := cfg.ExpandEnvVars(rawURL)
+	if expanded == "" {
+		return nil
+	}
+	b.mu.RLock()
+	entry, ok := b.providerProxyClients[name]
+	b.mu.RUnlock()
+	if ok && entry.url == expanded {
+		return entry.client
+	}
+	client, err := proxy.BuildClient(providerProxyConfig(expanded, cfg),
+		time.Duration(cfg.Timeouts.WebFetchProxyTimeout)*time.Second, logger)
+	if err != nil || client == nil {
+		if logger != nil {
+			logger.Warn("failed to build one-off per-provider proxy client; keeping the global proxy posture",
+				"provider", name, "error", err)
+		}
+		return nil
+	}
+	return client
+}
+
+// dialClientForTarget resolves one non-router dial client for a provider
+// endpoint — the Fetch Models legs and the lazy context-window probe: the
+// provider's own proxy wins strictly (no bypass list, ADR-179), else the
+// global proxy posture applies. The pin is enforced on the EFFECTIVE dial
+// path: through either proxy it matches the SPKI the CONNECT-tunnel
+// handshake presents (ADR-179 partial supersession of ADR-054 §2), on a
+// direct or bypassed dial it matches the endpoint as before.
+func dialClientForTarget(globalClient, ownClient *http.Client, bypass proxy.BypassMatcher, targetURL, pin string, logger *slog.Logger) *http.Client {
+	if ownClient != nil {
+		return llmtls.Client(ownClient, pin, logger)
+	}
+	policy := dialPolicy(globalClient, bypass, targetURL)
+	if policy.HostThroughProxy() {
+		// llmtls.Client returns the proxy client verbatim when no pin is set.
+		return llmtls.Client(globalClient, pin, logger)
+	}
+	return llmtls.DirectDialClient(globalClient, policy, pin, logger)
 }
 
 // llmBudgetWiring carries the adaptive per-model LLM request budget
@@ -2390,17 +2507,25 @@ func (w llmBudgetWiring) attachBudgetClient(
 }
 
 // providerEntryFromConfig builds one llm.ProviderEntry from a provider's BuilderConfig
-// slice. Client resolution order is fixed: TLS pin (a nil is load-bearing — the SDK then
-// falls back to RouterConfig.HTTPClient with the proxy transport and the long LLM
-// timeout, specs/decisions/054-per-provider-tls-pinning.md), then the adaptive budget.
+// slice. Client resolution (ADR-179): a provider with its own proxy_url gets a
+// guaranteed non-nil floor client carrying the global TLSCertDir CA set, the own
+// proxy routing (strict — no bypass list) and the long LLM request timeout; the
+// router-level fallback would silently dial the GLOBAL proxy, so it is never
+// relied on here. Without an own proxy the load-bearing nil stays when no pin is
+// set (the SDK falls back to RouterConfig.HTTPClient — the global proxy transport
+// and the LLM timeout). The TLS pin is enforced on the EFFECTIVE dial path:
+// through either proxy the pinned transport keeps the proxy routing, so the pin
+// matches the SPKI the CONNECT-tunnel handshake presents — a partial supersession
+// of ADR-054 §2, where a proxied connection left the pin inert. The budget
+// transport attaches on top of the pin (order pin → budget preserved).
 // Subscription auth resolves through the subscription seam
 // (specs/domains/llm-providers.md).
 func providerEntryFromConfig(
 	name string,
 	pc BuilderProviderConfig,
 	sharedClient *http.Client,
-	proxyClient *http.Client,
-	bypass proxy.BypassMatcher,
+	ownProxyClient *http.Client,
+	llmTimeoutSec int,
 	budget llmBudgetWiring,
 	subscription BuilderSubscriptionAuthConfig,
 	expand func(string) string,
@@ -2408,8 +2533,22 @@ func providerEntryFromConfig(
 	builder *OrchestratorBuilder,
 ) llm.ProviderEntry {
 	resolvedBase := expand(pc.BaseURL)
-	policy := dialPolicy(proxyClient, bypass, resolvedBase)
-	client := llmtls.RouterEntryClient(policy, sharedClient, pc.TLSFingerprint, logger)
+	var client *http.Client
+	if ownProxyClient != nil {
+		// Own-proxy floor: the own proxy transport (proxy.BuildClient shape)
+		// under the LLM request timeout — never the short webFetch proxy
+		// timeout; a set pin rides the tunneled handshake. llmtls.Client
+		// returns the floor itself when no effective pin is set.
+		client = llmtls.Client(buildLLMHTTPClient(ownProxyClient, llmTimeoutSec), pc.TLSFingerprint, logger)
+	} else {
+		client = llmtls.Client(sharedClient, pc.TLSFingerprint, logger)
+		if client == sharedClient {
+			// No effective pin: keep the load-bearing nil — the router-level
+			// fallback is the very same shared client (proxy transport, LLM
+			// timeout), and a nil entry stays legible as "router fallback".
+			client = nil
+		}
+	}
 	// Wire from the same explicit protocol overrides the registry sees; class
 	// from the operator override and the resolved loopback shape of base_url.
 	client = budget.attachBudgetClient(client, sharedClient, name, resolvedBase,
