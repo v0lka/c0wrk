@@ -190,6 +190,80 @@ func TestVerifierPassGuardToolExec_DelegateCapNotResetByInterleaving(t *testing.
 	}
 }
 
+// scriptDelegateExec scripts the inner executor's delegate results: the
+// first refuseFirst delegate calls come back as the delegate tool's own
+// pre-launch invalid_call refusals, every later call succeeds — so a test
+// can mix refused and launched delegates and pin which of them the cap
+// counts.
+type scriptDelegateExec struct {
+	recordingInnerExec
+	refuseFirst int
+	delegates   int
+}
+
+func (s *scriptDelegateExec) Execute(_ context.Context, name string, _ json.RawMessage) (sdktools.ToolResult, error) {
+	s.mu.Lock()
+	s.names = append(s.names, name)
+	isDelegate := name == ToolDelegate
+	if isDelegate {
+		s.delegates++
+	}
+	n := s.delegates
+	s.mu.Unlock()
+	if isDelegate && n <= s.refuseFirst {
+		return sdktools.InvalidCallResult("validation error: tasks array must not be empty"), nil
+	}
+	return sdktools.ToolResult{Content: "inner executed " + name}, nil
+}
+
+// TestVerifierPassGuardToolExec_InvalidDelegateCallsDoNotConsumeCap pins the
+// cap's launch semantics: a delegate the tool refuses as invalid_call
+// (malformed tasks, a task/agent/model validation failure, the write-grant
+// refusal — all reported BEFORE any launch) launched nothing, so it is
+// refunded and the budget stays whole. Three refused calls under a cap of 3
+// leave room for three real launches; only the launch past those trips the
+// cap — a malformed call must not burn the budget the cap reserves for the
+// corrected relaunch.
+func TestVerifierPassGuardToolExec_InvalidDelegateCallsDoNotConsumeCap(t *testing.T) {
+	inner := &scriptDelegateExec{refuseFirst: 3}
+	g := &verifierPassGuardToolExec{inner: inner, delegateCap: 3}
+	ctx := coretools.WithVerificationSink(context.Background(), &memVerificationSink{})
+
+	// Three malformed delegate calls: the tool refuses each as invalid_call
+	// before any launch, and the guard passes the refusal through unchanged.
+	for i := 0; i < 3; i++ {
+		res, err := g.Execute(ctx, ToolDelegate, json.RawMessage(`{}`))
+		if err != nil {
+			t.Fatalf("malformed delegate %d returned error %v, want an in-band refusal", i, err)
+		}
+		if !res.IsError || res.ErrorKind != sdktools.ToolErrorInvalidCall {
+			t.Fatalf("malformed delegate %d = %+v, want an invalid_call error result", i, res)
+		}
+	}
+
+	// Nothing was launched, so the budget is intact: three valid delegates
+	// still pass under the cap of 3.
+	for i := 0; i < 3; i++ {
+		res, err := g.Execute(ctx, ToolDelegate, json.RawMessage(`{}`))
+		if err != nil || res.IsError {
+			t.Fatalf("valid delegate %d after the refunded refusals = %+v, %v; want a pass (the budget is whole)", i, res, err)
+		}
+	}
+
+	// The three launches consumed the cap: the next delegate never reaches
+	// the tool and is refused with the declare-now nudge.
+	res, err := g.Execute(ctx, ToolDelegate, json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("delegate past the cap returned error %v, want an in-band refusal", err)
+	}
+	if !res.IsError || !strings.Contains(res.Content, "allowed fresh run") {
+		t.Fatalf("delegate past the cap = %+v, want the per-pass cap refusal", res)
+	}
+	if got := len(inner.called()); got != 6 {
+		t.Errorf("inner executor calls = %d, want 6 (three refused as invalid_call, three launched; the capped call never reached it)", got)
+	}
+}
+
 // TestVerifierPassGuardToolExec_PostVerdictOutranksCap pins the precedence
 // between the two rules: once a verdict is recorded, a delegate is refused
 // with the call-finish nudge (the pass is over), not the cap's declare-now

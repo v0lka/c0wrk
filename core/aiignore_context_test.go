@@ -53,28 +53,31 @@ func TestSubagentCtxKeepsIgnoreChecker(t *testing.T) {
 
 // TestVerifierToolExecChainKeepsIgnoreChecker pins the goal-verifier boundary.
 // runGoalVerifierPass composes its own context ON TOP of the task context
-// (WithVerificationSink) and arms its tool executor through exactly the chain
-// armVerifierToolExec builds (delegationCatalogToolExec inside
-// verificationReadonlyToolExec); the checker must survive both, so the
-// independent verifier cannot read an .aiignore-excluded path either.
+// (WithVerificationSink) and arms its tool executor through armVerifierToolExec
+// — the pass guard (verifierPassGuardToolExec) outside the shell guard
+// (verificationReadonlyToolExec) outside the catalog decorator
+// (delegationCatalogToolExec); the checker must survive the whole chain, so
+// the independent verifier cannot read an .aiignore-excluded path either.
 func TestVerifierToolExecChainKeepsIgnoreChecker(t *testing.T) {
 	checker := fakeIgnoreChecker{}
 	inner := &stubCatalogToolExec{}
 
-	// The exact decorator chain armVerifierToolExec installs, outermost last.
-	chain := &verificationReadonlyToolExec{inner: &delegationCatalogToolExec{
-		inner: inner,
-		catalog: tools.CatalogFromDescriptors([]sdktools.ToolDescriptor{
-			{Name: "read_file", Group: sdktools.GroupLocalRead},
-		}),
-	}}
+	// Armed through the production arming point, so the chain under test is
+	// exactly what armVerifierToolExec installs — a hand-built fixture would
+	// silently drift (keep passing against a chain that no longer exists)
+	// the next time a decorator is added to the arming.
+	var o Orchestrator
+	deps := conductorDeps{toolExec: inner}
+	o.armVerifierToolExec(&deps, []sdktools.ToolDescriptor{
+		{Name: "read_file", Group: sdktools.GroupLocalRead},
+	})
 
 	// The verifier's own context derivation: the fresh sink is layered on the
 	// task context, never replacing it.
 	verifierCtx := sdktools.WithIgnoreChecker(context.Background(), checker)
 	verifierCtx = tools.WithVerificationSink(verifierCtx, &memVerificationSink{})
 
-	if _, err := chain.Execute(verifierCtx, "read_file", json.RawMessage(`{"path":"x"}`)); err != nil {
+	if _, err := deps.toolExec.Execute(verifierCtx, "read_file", json.RawMessage(`{"path":"x"}`)); err != nil {
 		t.Fatalf("verifier chain Execute: %v", err)
 	}
 	if inner.lastCtx == nil {

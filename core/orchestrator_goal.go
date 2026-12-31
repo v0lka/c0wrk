@@ -621,13 +621,16 @@ const goalVerificationMaxErrorRetries = 2
 // evidence; a repeat of the same process adds no proof, and the observed
 // failure shape was a verifier that kept launching "one more independent
 // run" after an already-recorded reject — sixteen delegations of the same
-// tree in one pass, none of them changing the verdict. The cap leaves room
-// for a run that failed to execute (errored, paused, returned nothing) to be
-// relaunched, and refuses the rest with a declare-now nudge: the verdict
-// stays the verifier's own words (never synthesized from a delegate's), so
-// the cap is a gate on launching, not on judging. Per pass, in memory: a
-// resumed pass starts with a fresh cap (its relaunched delegations bypass the
-// tool executor and never count).
+// tree in one pass, none of them changing the verdict. The cap counts
+// LAUNCHES, not attempts: a call the delegate tool refuses as invalid_call
+// (empty tasks, a task/agent/model validation failure, the write-grant
+// refusal) launched nothing and is refunded, so the budget stays available
+// for the corrected call. It leaves room for a run that failed to execute
+// (errored, paused, returned nothing) to be relaunched, and refuses the rest
+// with a declare-now nudge: the verdict stays the verifier's own words
+// (never synthesized from a delegate's), so the cap is a gate on launching,
+// not on judging. Per pass, in memory: a resumed pass starts with a fresh
+// cap (its relaunched delegations bypass the tool executor and never count).
 const verifierDelegateCapPerPass = 3
 
 // verifierPostVerdictNudge is the pass guard's refusal of any tool call other
@@ -2671,8 +2674,13 @@ func (o *Orchestrator) armVerifierToolExec(deps *conductorDeps, verifierTools []
 //     detector requires CONSECUTIVE same-tool calls, so a read_step_output or
 //     update_checklist between delegates hid the loop from it) and refused
 //     past delegateCap with the declare-now nudge (verifierDelegateCapNudge).
-//     The verdict is never synthesized from a delegate's output: the cap
-//     gates launching, the verifier still judges.
+//     The cap counts launches, not attempts: a call the delegate tool itself
+//     refuses as invalid_call (empty tasks, a task/agent/model validation
+//     failure, the verifier write-grant refusal — all reported BEFORE any
+//     launch) launched nothing and is refunded, so a malformed call leaves
+//     the budget for the corrected relaunch. The verdict is never
+//     synthesized from a delegate's output: the cap gates launching, the
+//     verifier still judges.
 //
 // Both rules key on the VerificationSink in the CALL context: a call whose
 // context carries none — a delegated child's (the launcher clears the sink so
@@ -2704,7 +2712,8 @@ func (g *verifierPassGuardToolExec) Execute(ctx context.Context, name string, in
 		}
 		return sdktools.ErrorResult("verification pass guard: %s refused — %s", name, verifierPostVerdictNudge), nil
 	}
-	if name == ToolDelegate {
+	isDelegate := name == ToolDelegate
+	if isDelegate {
 		g.mu.Lock()
 		g.delegates++
 		n := g.delegates
@@ -2716,7 +2725,20 @@ func (g *verifierPassGuardToolExec) Execute(ctx context.Context, name string, in
 			return sdktools.ErrorResult(verifierDelegateCapNudge, g.delegateCap), nil
 		}
 	}
-	return g.inner.Execute(ctx, name, input)
+	res, err := g.inner.Execute(ctx, name, input)
+	// Refund a delegate the tool refused as invalid_call: the delegate tool's
+	// argument-contract refusals (empty tasks, a task/agent/model validation
+	// failure, the write-grant refusal) all fire BEFORE any launch, so the
+	// attempt consumed nothing — the cap counts launches, and the budget must
+	// stay whole for the corrected call. A launch that then fails in its
+	// payload still counts (a run was consumed), and only delegates are
+	// refunded: every other name never incremented the counter.
+	if isDelegate && res.ErrorKind == sdktools.ToolErrorInvalidCall {
+		g.mu.Lock()
+		g.delegates--
+		g.mu.Unlock()
+	}
+	return res, err
 }
 
 func (g *verifierPassGuardToolExec) GetToolSource(name string) string {

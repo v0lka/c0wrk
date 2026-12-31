@@ -103,9 +103,9 @@ RunConductor(ctx, message, bb, availableTools, deps, plansDir)  // core/conducto
 │     or while the host's precondition is unmet (the goal verifier's
 │     no-verdict gate, ADR-161 — "declare a verdict before finishing"; the
 │     verifier pass's tool-exec pass guard covers the converse — once a
-│     verdict is recorded every call but finish is refused with the
-│     call-finish nudge, and the pass's delegations are capped per pass,
-│     ADR-179); the
+│     verdict is recorded every call but finish (and the read_step_output
+│     poll) is refused with the call-finish nudge, and the pass's delegate
+│     launches are capped per pass, ADR-179); the
 │     executor injects a nudge and retries — finish is accepted only once
 │     each pending delegation completes or is cancelled via cancel_delegation
 │     AND the host predicate passes (no implicit join: the model waits
