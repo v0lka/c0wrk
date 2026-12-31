@@ -1459,3 +1459,53 @@ func TestBuildSystemPrompt_RequestedMCPServers(t *testing.T) {
 		t.Fatal("no mention must produce no Requested MCP Servers section")
 	}
 }
+
+// TestBuildVerifierSystemPrompt_OmitsWorkerDirectives pins the judge-role
+// composition: for the OpenAI-family overlays (worker execution directives
+// only — "NEVER end your turn without concrete progress", "exhaustive
+// research before any code modification") the verifier's system prompt carries
+// none of them while keeping its own directive and the shared Epistemic
+// Discipline — in a pass whose whole shape is delegate → declare → finish the
+// worker directives read as an instruction never to finish. The plain
+// specialized prompt (goal derivation) still carries the overlay, so the
+// worker's contract is untouched.
+func TestBuildVerifierSystemPrompt_OmitsWorkerDirectives(t *testing.T) {
+	for _, family := range []string{"openai_flagship", "openai_codex"} {
+		meta := llm.ModelMetadata{Family: family}
+		verifier := buildVerifierSystemPrompt(context.Background(), "verify", meta, "THE VERIFIER DIRECTIVE", "")
+		for _, want := range []string{"THE VERIFIER DIRECTIVE", "Epistemic Discipline"} {
+			if !strings.Contains(verifier, want) {
+				t.Errorf("verifier prompt (%s) lost %q:\n%s", family, want, verifier)
+			}
+		}
+		for _, unwanted := range []string{"end your turn", "exhaustive research", "thorough research", "research checklist", "frontend design guidance"} {
+			if strings.Contains(strings.ToLower(verifier), unwanted) {
+				t.Errorf("verifier prompt (%s) carries the worker directive %q", family, unwanted)
+			}
+		}
+		worker := buildSpecializedSystemPromptWithLite(context.Background(), "derive", meta, "THE DERIVATION DIRECTIVE", "")
+		if !strings.Contains(strings.ToLower(worker), "end your turn") {
+			t.Errorf("the plain specialized prompt (%s) no longer carries the family overlay this test is built around", family)
+		}
+	}
+}
+
+// TestBuildVerifierSystemPrompt_KeepsJudgeNeutralOverlays pins the other
+// half: a judge-neutral family's overlay (reasoning/format discipline plus
+// "when finished, call the finish tool") still reaches the verifier verbatim,
+// so a small-model judge keeps its tool-call format guidance.
+func TestBuildVerifierSystemPrompt_KeepsJudgeNeutralOverlays(t *testing.T) {
+	for _, family := range []string{"qwen", "kimi", "glm", "mistral", "anthropic"} {
+		verifier := buildVerifierSystemPrompt(context.Background(), "verify", llm.ModelMetadata{Family: family}, "THE VERIFIER DIRECTIVE", "")
+		overlay := prompts.FamilyPrompt("orchestrator", family)
+		if overlay == "" {
+			t.Fatalf("FamilyPrompt(%q) is empty — the fixture family has no overlay to pin", family)
+		}
+		if !strings.Contains(verifier, overlay) {
+			t.Errorf("verifier prompt (%s) lost its judge-neutral family overlay", family)
+		}
+		if !strings.Contains(verifier, "THE VERIFIER DIRECTIVE") {
+			t.Errorf("verifier prompt (%s) lost its core directive", family)
+		}
+	}
+}

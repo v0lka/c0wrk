@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -613,6 +614,36 @@ const goalTurnMaxErrorRetries = 2
 // new generator turn, never a budget re-charge. A pass error is never a
 // verdict, so the retries never journal a rejection.
 const goalVerificationMaxErrorRetries = 2
+
+// verifierDelegateCapPerPass bounds how many `delegate` launches ONE
+// verification pass may make (specs/domains/goal-mode.md, verifier pass
+// guard). The re_derivation method is a single fresh run whose outcome is the
+// evidence; a repeat of the same process adds no proof, and the observed
+// failure shape was a verifier that kept launching "one more independent
+// run" after an already-recorded reject — sixteen delegations of the same
+// tree in one pass, none of them changing the verdict. The cap counts
+// LAUNCHES, not attempts: a call the delegate tool refuses as invalid_call
+// (empty tasks, a task/agent/model validation failure, the write-grant
+// refusal) launched nothing and is refunded, so the budget stays available
+// for the corrected call. It leaves room for a run that failed to execute
+// (errored, paused, returned nothing) to be relaunched, and refuses the rest
+// with a declare-now nudge: the verdict stays the verifier's own words
+// (never synthesized from a delegate's), so the cap is a gate on launching,
+// not on judging. Per pass, in memory: a resumed pass starts with a fresh
+// cap (its relaunched delegations bypass the tool executor and never count).
+const verifierDelegateCapPerPass = 3
+
+// verifierPostVerdictNudge is the pass guard's refusal of any tool call other
+// than finish (and the read_step_output poll) once the pass holds a recorded
+// verdict: the verdict ends the pass, and the executor's finish path accepts
+// the finish the nudge asks for (a pending async delegation still bounces it
+// with the join recipe — the poll exception exists for exactly that case).
+const verifierPostVerdictNudge = "a verdict is already recorded in this pass, so the pass is over: call `finish` now. Do not launch another run, re-declare, or gather more evidence — a reject is a complete verdict, and disagreement between fresh runs is itself a reject."
+
+// verifierDelegateCapNudge is the pass guard's refusal of a `delegate` call
+// past the per-pass cap: the pass declares from the evidence it already has.
+// Number-free in the directives, numbered here so the model sees the budget.
+const verifierDelegateCapNudge = "verification pass guard: delegate refused — this verification pass has already launched its %d allowed fresh run(s). Declare the verdict from the evidence already gathered via `declare_verification` (confirmed=false when the condition is not established), then call `finish` — never launch another run to resolve a disagreement between runs: the disagreement is itself a reject."
 
 // ErrVerificationNoVerdict is the typed failure of a verification pass that
 // ended WITHOUT a recorded verdict — the step budget ran out, the model
@@ -2394,8 +2425,15 @@ func (o *Orchestrator) runGoalVerifierPass(
 	// Lite counterpart: swapped in only when the model-profile Lite profile is
 	// active; otherwise the verbose directive above is used verbatim.
 	liteDirective := prompts.GoalVerificationLiteDirectiveByMode(verificationMode, passMode, directiveInput)
+	// The verifier is a JUDGE, not a working agent: its system prompt is the
+	// specialized composition minus the family overlay's worker execution
+	// directives (buildVerifierSystemPrompt — "never end your turn without
+	// concrete progress", "exhaustive research before modification" are the
+	// executor's contract, and in a pass whose only exit is declare → finish
+	// they read as an instruction never to finish). See
+	// specs/domains/goal-mode.md (Independent Verification).
 	deps.systemPromptOverride = func(ctx context.Context, msg string, modelMeta llm.ModelMetadata) string {
-		return buildSpecializedSystemPromptWithLite(ctx, msg, modelMeta, directive, liteDirective)
+		return buildVerifierSystemPrompt(ctx, msg, modelMeta, directive, liteDirective)
 	}
 
 	// Inject a fresh sink so this pass's outcome is captured in isolation, and
@@ -2409,6 +2447,14 @@ func (o *Orchestrator) runGoalVerifierPass(
 	// no-verdict failure instead of a verdict nobody issued. The guard is a
 	// gate, not a join and not a verdict: it never waits for a delegation on
 	// the model's behalf (ADR-136) and never declares anything itself.
+	//
+	// The other direction — a verdict recorded but the run continuing — is
+	// the pass guard's (verifierPassGuardToolExec, armed with the tool exec
+	// above): once this sink holds a verdict every call but finish and the
+	// read_step_output poll is refused with the call-finish nudge, and the
+	// pass's own delegations are capped per pass. The finish guard closes the
+	// pass against ending without a judgment; the pass guard closes it against
+	// continuing after one.
 	sink := &memVerificationSink{}
 	deps.finishGuard = func(context.Context) error {
 		if sink.Last() == nil {
@@ -2575,29 +2621,146 @@ func verifierBlockErrorText(err error) string {
 //     mandate: execute is granted precisely so the verifier can re-run the
 //     verify clause's checks (go test, npm test, tsc…), but a shell can
 //     express every mutation the tool-level narrowing refuses. The guard is
-//     the OUTERMOST executor decorator (first to see each call): it runs the
-//     same deterministic flowsh analysis the registry attaches for every
-//     bash_exec/posh_exec call and refuses commands with filesystem write
-//     intent — recognized test/build runners pass (the analysis's own driver
-//     recognition) — with an actionable read-only error. It is ADDITIVE to
-//     the registry's gates: a command the guard passes still flows through
-//     every group policy, judge and confirmation below; it never weakens a
-//     security gate, only tightens the verifier's dispatch surface.
+//     an ADDITIONAL executor decorator: it runs the same deterministic flowsh
+//     analysis the registry attaches for every bash_exec/posh_exec call and
+//     refuses commands with filesystem write intent — recognized test/build
+//     runners pass (the analysis's own driver recognition) — with an
+//     actionable read-only error. It is ADDITIVE to the registry's gates: a
+//     command the guard passes still flows through every group policy, judge
+//     and confirmation below; it never weakens a security gate, only tightens
+//     the verifier's dispatch surface.
+//   - the pass guard, the OUTERMOST decorator (first to see each call): once
+//     the pass holds a recorded verdict it refuses every call but finish (and
+//     the read_step_output poll) with the call-finish nudge, and it caps the
+//     pass's own `delegate` launches at verifierDelegateCapPerPass with a
+//     declare-now nudge — the two structural halves of "the verdict ends the
+//     pass" (see verifierPassGuardToolExec). It keys on the VerificationSink
+//     in the CALL context, so a call without one (a delegated child's, the
+//     resume wave's) passes through untouched.
 func (o *Orchestrator) armVerifierToolExec(deps *conductorDeps, verifierTools []sdktools.ToolDescriptor) {
 	deps.toolExec = &delegationCatalogToolExec{
 		inner:   deps.toolExec,
 		catalog: tools.CatalogFromDescriptors(verifierTools),
 	}
 	deps.toolExec = &verificationReadonlyToolExec{inner: deps.toolExec}
+	deps.toolExec = &verifierPassGuardToolExec{inner: deps.toolExec, delegateCap: verifierDelegateCapPerPass, logger: o.logger}
+}
+
+// verifierPassGuardToolExec is the goal verifier's pass guard — the outermost
+// decorator on the verifier pass's tool executor, it enforces the two
+// structural halves of "the verdict ends the pass" (specs/domains/goal-mode.md,
+// verifier pass guard):
+//
+//   - **Post-verdict guard.** Once the pass's VerificationSink holds a
+//     recorded verdict, every tool call other than `read_step_output` is
+//     refused with the call-finish nudge (verifierPostVerdictNudge). `finish`
+//     itself never reaches a tool executor — the Executor handles it inline
+//     and consults the finish guard — so the one call the nudge asks for is
+//     exactly the one the guard cannot refuse. The read_step_output exception
+//     is the pending-async join guard's own sanctioned poll (conductor.md):
+//     a verdict declared over an in-flight async delegation must still be
+//     able to let it settle so finish can be accepted, instead of being
+//     stuck between a join-refused finish and a guard-refused poll. A reject
+//     is a complete verdict: the guard stops the observed failure shape — a
+//     verifier that records a reject and then launches "one more independent
+//     run" to overturn it — at the first continued call, before any delegate
+//     is launched or evidence re-gathered. The model keeps its chance to end
+//     the pass consciously (it is nudged to finish, not terminated), and the
+//     pass's existing exits bound a model that ignores the nudge: the verdict
+//     already recorded stands (a confirmed verdict wins outright, a declared
+//     non-confirmed verdict stands) when the step budget ends the run.
+//   - **Delegate cap.** The pass's own `delegate` launches are counted per
+//     pass (never reset by interleaved calls — the executor's same-tool
+//     detector requires CONSECUTIVE same-tool calls, so a read_step_output or
+//     update_checklist between delegates hid the loop from it) and refused
+//     past delegateCap with the declare-now nudge (verifierDelegateCapNudge).
+//     The cap counts launches, not attempts: a call the delegate tool itself
+//     refuses as invalid_call (empty tasks, a task/agent/model validation
+//     failure, the verifier write-grant refusal — all reported BEFORE any
+//     launch) launched nothing and is refunded, so a malformed call leaves
+//     the budget for the corrected relaunch. The verdict is never
+//     synthesized from a delegate's output: the cap gates launching, the
+//     verifier still judges.
+//
+// Both rules key on the VerificationSink in the CALL context: a call whose
+// context carries none — a delegated child's (the launcher clears the sink so
+// a child can never issue a verdict), the resume wave's relaunches — passes
+// through untouched, so the decorator can never narrow a child's toolset or
+// count a child's re-delegation against the pass. An ADDITIONAL restriction
+// on the verifier's dispatch surface (like the shell guard below it), never a
+// bypass or weakening of the security gates. Mirrors the other decorators'
+// passthrough shape (GetToolSource/IsToolUntrusted/CacheStrategy forward to
+// the inner executor).
+type verifierPassGuardToolExec struct {
+	inner       agent.ToolExecutor
+	delegateCap int
+	logger      *slog.Logger
+
+	mu        sync.Mutex
+	delegates int // delegate launches this pass has let through
+}
+
+func (g *verifierPassGuardToolExec) Execute(ctx context.Context, name string, input json.RawMessage) (sdktools.ToolResult, error) {
+	// The pass's own calls carry its sink; a child's or the resume wave's do not.
+	sink := tools.VerificationSinkFrom(ctx)
+	if sink == nil {
+		return g.inner.Execute(ctx, name, input)
+	}
+	if sink.Last() != nil && name != ToolReadStepOutput {
+		if g.logger != nil {
+			g.logger.Info("goal verification: call refused after the recorded verdict", "tool", name)
+		}
+		return sdktools.ErrorResult("verification pass guard: %s refused — %s", name, verifierPostVerdictNudge), nil
+	}
+	isDelegate := name == ToolDelegate
+	if isDelegate {
+		g.mu.Lock()
+		g.delegates++
+		n := g.delegates
+		g.mu.Unlock()
+		if n > g.delegateCap {
+			if g.logger != nil {
+				g.logger.Info("goal verification: delegate refused — per-pass cap reached", "cap", g.delegateCap, "attempt", n)
+			}
+			return sdktools.ErrorResult(verifierDelegateCapNudge, g.delegateCap), nil
+		}
+	}
+	res, err := g.inner.Execute(ctx, name, input)
+	// Refund a delegate the tool refused as invalid_call: the delegate tool's
+	// argument-contract refusals (empty tasks, a task/agent/model validation
+	// failure, the write-grant refusal) all fire BEFORE any launch, so the
+	// attempt consumed nothing — the cap counts launches, and the budget must
+	// stay whole for the corrected call. A launch that then fails in its
+	// payload still counts (a run was consumed), and only delegates are
+	// refunded: every other name never incremented the counter.
+	if isDelegate && res.ErrorKind == sdktools.ToolErrorInvalidCall {
+		g.mu.Lock()
+		g.delegates--
+		g.mu.Unlock()
+	}
+	return res, err
+}
+
+func (g *verifierPassGuardToolExec) GetToolSource(name string) string {
+	return g.inner.GetToolSource(name)
+}
+
+func (g *verifierPassGuardToolExec) IsToolUntrusted(name string) bool {
+	return g.inner.IsToolUntrusted(name)
+}
+
+func (g *verifierPassGuardToolExec) CacheStrategy(ctx context.Context, name string, input json.RawMessage) sdktools.CacheMode {
+	return g.inner.CacheStrategy(ctx, name, input)
 }
 
 // verificationReadonlyToolExec is the goal verifier's shell write guard: the
-// outermost decorator on the verifier pass's tool executor, it intercepts
-// bash_exec/posh_exec calls and refuses commands whose deterministic shell
-// analysis shows filesystem write intent (see verifierShellWriteIntent) with
-// an actionable read-only error. Every other tool name — and every command
-// without write intent — passes through untouched, still subject to every
-// registry gate below (group policies, judges, confirmations): the guard is
+// decorator just inside the pass guard on the verifier pass's tool executor,
+// it intercepts bash_exec/posh_exec calls and refuses commands whose
+// deterministic shell analysis shows filesystem write intent (see
+// verifierShellWriteIntent) with an actionable read-only error. Every other
+// tool name — and every command without write intent — passes through
+// untouched, still subject to every registry gate below (group policies,
+// judges, confirmations): the guard is
 // an ADDITIONAL restriction on the verifier's dispatch surface, never a
 // bypass or weakening of the security gates. Mirrors the delegationCatalog
 // decorator's passthrough shape (GetToolSource/IsToolUntrusted/CacheStrategy
@@ -2735,5 +2898,6 @@ func (o *Orchestrator) resolveGoalVerifier() func(ctx context.Context, gs *goal.
 var (
 	_ agent.ToolExecutor     = (*countingToolExec)(nil)
 	_ agent.ToolExecutor     = (*verificationReadonlyToolExec)(nil)
+	_ agent.ToolExecutor     = (*verifierPassGuardToolExec)(nil)
 	_ tools.VerificationSink = (*memVerificationSink)(nil)
 )

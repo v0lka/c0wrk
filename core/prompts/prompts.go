@@ -300,3 +300,37 @@ func orchestratorFamilyPrompt(family string) string {
 		return OrchestratorDefault
 	}
 }
+
+// judgeWorkerOnlyFamilies are the orchestrator families whose overlay consists
+// of WORKER execution directives and nothing a judge needs — the two
+// OpenAI-family overlays: "NEVER end your turn without having made concrete
+// progress toward the goal … try an alternative approach", "conduct exhaustive
+// research BEFORE any code modification" plus a research checklist, an
+// autonomous-agent style and frontend design guidance. For a run that
+// adjudicates (the goal verifier) the whole overlay is omitted; every other
+// family's overlay is reasoning/format discipline plus "when finished, call
+// the finish tool" and is kept (JudgeFamilyPrompt).
+var judgeWorkerOnlyFamilies = map[string]struct{}{
+	"openai_flagship": {},
+	"openai_codex":    {},
+}
+
+// JudgeFamilyPrompt returns the family overlay for a run that ADJUDICATES
+// rather than works — the goal verifier (specs/domains/goal-mode.md,
+// Independent Verification; selected by buildVerifierSystemPrompt). The
+// orchestrator overlay is the WORKER's family style guide; the families in
+// judgeWorkerOnlyFamilies carry worker execution directives that contradict a
+// judge's contract — a pass whose whole shape is delegate →
+// declare_verification → finish must not be told never to end its turn
+// without "concrete progress" — so for a judge they yield an empty overlay
+// (the directive's own tool instructions and the Lite few-shot carry the
+// format discipline). Every other family's overlay is judge-neutral and is
+// returned unchanged, so a small-model judge keeps its tool-call format
+// guidance. Same fallback as FamilyPrompt: an unknown family yields the
+// default overlay.
+func JudgeFamilyPrompt(family string) string {
+	if _, workerOnly := judgeWorkerOnlyFamilies[family]; workerOnly {
+		return ""
+	}
+	return orchestratorFamilyPrompt(family)
+}

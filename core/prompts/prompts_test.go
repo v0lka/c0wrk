@@ -96,14 +96,14 @@ func TestEmbeddedPrompts_ContainExpectedKeywords(t *testing.T) {
 		{"GoalMode", GoalMode, []string{"remediation", "own verifier", "every verification mode", "as soon as the findings are addressed", "exit code", "surgical"}},
 		{"E2SSystem", E2SSystem, []string{"e2s_step", "state_patch", "finish", "scratchpad"}},
 		{"E2SSystemLite", E2SSystemLite, []string{"e2s_step", "state_patch", "finish", "scratchpad"}},
-		{"GoalVerification", GoalVerification, []string{"verify clause", "work product"}},
-		{"GoalVerificationLite", GoalVerificationLite, []string{"verify clause"}},
-		{"GoalVerificationDelta", GoalVerificationDelta, []string{"delta", "unresolved"}},
-		{"GoalVerificationDeltaLite", GoalVerificationDeltaLite, []string{"delta", "unresolved"}},
-		{"GoalReDerivation", GoalReDerivation, []string{"re-derivation", "delegate"}},
-		{"GoalReDerivationLite", GoalReDerivationLite, []string{"re-derivation", "delegate"}},
-		{"GoalReDerivationDelta", GoalReDerivationDelta, []string{"delta", "delegate"}},
-		{"GoalReDerivationDeltaLite", GoalReDerivationDeltaLite, []string{"delta", "delegate"}},
+		{"GoalVerification", GoalVerification, []string{"verify clause", "work product", "finish"}},
+		{"GoalVerificationLite", GoalVerificationLite, []string{"verify clause", "finish"}},
+		{"GoalVerificationDelta", GoalVerificationDelta, []string{"delta", "unresolved", "finish"}},
+		{"GoalVerificationDeltaLite", GoalVerificationDeltaLite, []string{"delta", "unresolved", "finish"}},
+		{"GoalReDerivation", GoalReDerivation, []string{"re-derivation", "delegate", "finish"}},
+		{"GoalReDerivationLite", GoalReDerivationLite, []string{"re-derivation", "delegate", "finish"}},
+		{"GoalReDerivationDelta", GoalReDerivationDelta, []string{"delta", "delegate", "finish"}},
+		{"GoalReDerivationDeltaLite", GoalReDerivationDeltaLite, []string{"delta", "delegate", "finish"}},
 	}
 
 	for _, tt := range tests {
@@ -468,5 +468,87 @@ func TestGoalVerificationSubstitute_LeavesUnknownTextIntact(t *testing.T) {
 	out := GoalVerificationSubstitute(in, sub)
 	if out != "preamble C middle V tail E journal J findings F scope S done" {
 		t.Errorf("unexpected substitution result: %s", out)
+	}
+}
+
+// TestGoalVerificationDirectives_EndThePass pins the end-of-pass contract in
+// every (mode × pass × Lite) directive: the pass's only exit is
+// declare_verification → finish, so each directive tells the verifier to call
+// finish right after declaring and states that a reject is a complete verdict
+// (never a prompt to try again). The re_derivation directives additionally
+// pin the single-launch rule — a further delegate only for a run that failed
+// to execute, and a disagreement between runs is itself a reject — because
+// the production failure shape was a verifier launching "one more independent
+// run" after an already-recorded reject.
+func TestGoalVerificationDirectives_EndThePass(t *testing.T) {
+	all := map[string]string{
+		"GoalVerification":          GoalVerification,
+		"GoalVerificationLite":      GoalVerificationLite,
+		"GoalVerificationDelta":     GoalVerificationDelta,
+		"GoalVerificationDeltaLite": GoalVerificationDeltaLite,
+		"GoalReDerivation":          GoalReDerivation,
+		"GoalReDerivationLite":      GoalReDerivationLite,
+		"GoalReDerivationDelta":     GoalReDerivationDelta,
+		"GoalReDerivationDeltaLite": GoalReDerivationDeltaLite,
+	}
+	for name, directive := range all {
+		if !strings.Contains(directive, "call `finish` immediately") {
+			t.Errorf("%s does not contain the end-of-pass contract %q", name, "call `finish` immediately")
+		}
+		// The verbose directives say "complete verdict", the Lite ones "reject
+		// is final" — the same contract (a reject is never a prompt to try
+		// again) at two lengths.
+		if !strings.Contains(directive, "complete verdict") && !strings.Contains(directive, "reject is final") {
+			t.Errorf("%s does not state that a reject is a complete/final verdict", name)
+		}
+	}
+	reDerivation := map[string]string{
+		"GoalReDerivation":          GoalReDerivation,
+		"GoalReDerivationLite":      GoalReDerivationLite,
+		"GoalReDerivationDelta":     GoalReDerivationDelta,
+		"GoalReDerivationDeltaLite": GoalReDerivationDeltaLite,
+	}
+	for name, directive := range reDerivation {
+		lower := strings.ToLower(directive)
+		for _, want := range []string{"once", "disagreement", "refused"} {
+			if !strings.Contains(lower, want) {
+				t.Errorf("%s does not contain the single-launch rule %q (ONCE / disagreement is a reject / further delegations refused)", name, want)
+			}
+		}
+	}
+}
+
+// TestJudgeFamilyPrompt_OmitsWorkerDirectives pins the judge variant of the
+// family overlay: the worker-only families (the OpenAI-family overlays —
+// "never end your turn without concrete progress", "exhaustive research")
+// yield an empty overlay; every other family keeps its regular overlay (the
+// format discipline and the "call finish" nudge a small-model judge needs);
+// an unknown family falls back like FamilyPrompt. The content check runs over
+// EVERY family so a worker directive added to a retained overlay fails here.
+func TestJudgeFamilyPrompt_OmitsWorkerDirectives(t *testing.T) {
+	families := []string{"", "anthropic", "openai_flagship", "openai_standard", "google", "deepseek", "mistral", "kimi", "qwen", "glm", "openai_codex"}
+	workerDirectives := []string{"end your turn", "exhaustive research", "thorough research", "research checklist"}
+	for _, family := range families {
+		judge := JudgeFamilyPrompt(family)
+		lower := strings.ToLower(judge)
+		for _, directive := range workerDirectives {
+			if strings.Contains(lower, directive) {
+				t.Errorf("JudgeFamilyPrompt(%q) carries the worker directive %q:\n%s", family, directive, judge)
+			}
+		}
+		workerOnly := family == "openai_flagship" || family == "openai_codex"
+		if workerOnly && judge != "" {
+			t.Errorf("JudgeFamilyPrompt(%q) = %q, want an empty overlay (worker directives only)", family, judge)
+		}
+		if !workerOnly && judge != FamilyPrompt("orchestrator", family) {
+			t.Errorf("JudgeFamilyPrompt(%q) differs from the regular overlay, want it unchanged for a judge-neutral family", family)
+		}
+	}
+	// The two worker-only overlays are exactly the ones the regular path
+	// still carries (the orchestrator's contract is untouched).
+	for _, family := range []string{"openai_flagship", "openai_codex"} {
+		if regular := FamilyPrompt("orchestrator", family); !strings.Contains(strings.ToLower(regular), "end your turn") {
+			t.Errorf("FamilyPrompt(%q) no longer carries the worker directive this test is built around: %q", family, regular)
+		}
 	}
 }

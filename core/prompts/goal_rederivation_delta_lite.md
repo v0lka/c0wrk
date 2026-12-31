@@ -62,3 +62,5 @@ Every verdict MUST cite the scoped re-check's artifacts (or your own corroborati
 - The findings checklist is the contract: no confirm with an open finding, no reject that drops the open findings.
 - Cite the delegate's own findings.
 - Be decisive.
+- **The verdict ends the pass:** after `declare_verification`, call `finish` immediately. A reject is final — never re-declare or launch another run to overturn it; a disagreement between runs is itself a reject.
+- **Launch the scoped re-check ONCE:** a further `delegate` is only for a run that failed to execute (errored, paused, returned nothing) or for the widened re-check step 3 calls for. Further delegations are refused once the budget is spent — declare from what you have.
