@@ -11,12 +11,12 @@ import (
 	sdktools "github.com/v0lka/fl1nt/tools"
 )
 
-const toolDeclareVerificationDescription = `Purpose: record the verifier's verdict on the goal condition — the verification pass's structured outcome.
-Use when: executing the verification pass; declare exactly once, after running the verify clause's checks — the pass cannot finish without a verdict.
-Inputs: confirmed (true: the condition holds; false: it could not be verified); blocked (true ONLY when the goal is unachievable as formulated — contradictory criteria, an external dependency, or a user-only action; mutually exclusive with confirmed); reason (REQUIRED for every verdict: what was verified, why it failed, or what makes it unachievable); evidence (array of {type, ref, summary} artifacts — REQUIRED when confirmed=true); findings (array of {id, ref, summary, expected?} — the reject's unmet expectations, keyed by id).
-Outputs: the verdict is stored for the goal loop to read.
-Example: confirmed false, findings F1 "search 500s on empty query", evidence the failing command.
-Anti-example: not for mid-task checks (run them directly); never confirm without evidence; never declare blocked because the executor ran out of time — that is confirmed=false; declaring is not a substitute for running them.`
+const toolDeclareVerificationDescription = `Purpose: record the verifier's verdict on the goal condition — the pass's structured outcome and its last substantive call.
+Use when: executing the verification pass; declare exactly ONCE after the checks — the pass cannot finish without a verdict, and the verdict ENDS the pass: call finish right after it returns. A reject is a complete verdict, never a prompt to try again; disagreement between runs is itself a reject.
+Inputs: confirmed (true: the condition holds; false: REJECTED); blocked (true ONLY when the goal is unachievable as formulated; exclusive with confirmed); reason (REQUIRED for every verdict: what was verified, why it failed, or what makes it unachievable); evidence ({type, ref, summary}[] — REQUIRED when confirmed); findings ({id, ref, summary, expected?}[] — the reject's unmet expectations).
+Outputs: stored for the goal loop; the echo asks for finish.
+Example: confirmed false, findings F1 "search 500s on empty query".
+Anti-example: not for mid-task checks; never confirm without evidence; never declare blocked for running out of time — that is confirmed=false; never declare twice or work past a verdict — the pass guard refuses all but finish.`
 
 // VerificationOutcome mirrors goal.Verdict in shape but is a distinct type:
 // the verifier's external verdict must never be confused with the agent's
@@ -67,7 +67,7 @@ func NewDeclareVerificationTool() *DeclareVerificationTool {
 	"properties": {
 		"confirmed": {
 			"type": "boolean",
-			"description": "Your verification verdict. true means the success condition holds (REQUIRES concrete evidence); false means it could not be verified."
+			"description": "Your verification verdict. true means the success condition holds (REQUIRES concrete evidence); false means REJECTED — the condition could not be verified. Either value is a complete verdict that ends the pass: call finish right after declaring."
 		},
 		"blocked": {
 			"type": "boolean",
@@ -206,16 +206,24 @@ func (t *DeclareVerificationTool) Execute(ctx context.Context, input json.RawMes
 	sink.Declare(outcome)
 
 	// Transcript echo only — the structured outcome travels via the sink.
+	// Every verdict kind ENDS the pass, and the echo says so, naming the one
+	// call left (finish). A reject is worded as the complete verdict it is —
+	// REJECTED — never as an unresolved state: "could not be verified" on its
+	// own reads as "not yet — try again", which is exactly the continuation
+	// the pass guard (verifierPassGuardToolExec) exists to stop. The verdict
+	// text is separated by a newline so a reason that ends in its own
+	// punctuation never doubles it.
+	const passOver = "The pass is complete — call `finish` now; do not launch another run, re-declare, or gather more evidence."
 	var summary string
 	switch {
 	case params.Confirmed:
-		summary = fmt.Sprintf("Verification recorded: CONFIRMED with %d evidence item(s). %s", len(params.Evidence), strings.TrimSpace(params.Reason))
+		summary = fmt.Sprintf("Verification recorded: CONFIRMED with %d evidence item(s). %s\n%s", len(params.Evidence), strings.TrimSpace(params.Reason), passOver)
 	case params.Blocked:
-		summary = "Verification recorded: BLOCKED — the goal is unachievable as formulated. " + strings.TrimSpace(params.Reason)
+		summary = "Verification recorded: BLOCKED — the goal is unachievable as formulated. " + strings.TrimSpace(params.Reason) + "\n" + passOver
 	default:
-		summary = "Verification recorded: NOT CONFIRMED. The condition could not be verified."
+		summary = "Verification recorded: REJECTED (confirmed=false). The condition could not be verified — a complete verdict, not a request to try again.\n" + passOver
 		if len(params.Findings) > 0 {
-			summary = fmt.Sprintf("Verification recorded: NOT CONFIRMED — %d finding(s). The condition could not be verified.", len(params.Findings))
+			summary = fmt.Sprintf("Verification recorded: REJECTED (confirmed=false) — %d finding(s). The condition could not be verified — a complete verdict, not a request to try again.\n%s", len(params.Findings), passOver)
 		}
 	}
 	return sdktools.ToolResult{Content: summary}, nil

@@ -60,3 +60,4 @@ Every verdict MUST cite your own gathered artifacts. A bare verdict is invalid; 
 - Read-only / test only — no edits, no mutating commands.
 - Your evidence wins over the report.
 - Be decisive.
+- **The verdict ends the pass:** after `declare_verification`, call `finish` immediately. A reject is final — never re-run, re-declare, or gather more evidence to overturn it; contradictory or insufficient evidence IS the reject.

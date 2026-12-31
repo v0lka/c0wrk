@@ -61,3 +61,5 @@ Every verdict MUST cite the fresh run's artifacts (or your own corroboration). A
 - Read-only delegation.
 - Cite the delegate's own findings.
 - Be decisive.
+- **The verdict ends the pass:** after `declare_verification`, call `finish` immediately. A reject is final — never re-declare or launch another run to overturn it; a disagreement between runs is itself a reject.
+- **Launch the fresh run ONCE:** a further `delegate` is only for a run that failed to execute (errored, paused, returned nothing). Further delegations are refused once the budget is spent — declare from what you have.

@@ -66,6 +66,8 @@ Once you have the scoped re-check's outcome (and any corroborating evidence you 
 
 Every verdict MUST cite concrete artifacts from the scoped re-check (or your own corroboration). A bare "confirm" or "reject" without re-check evidence is invalid. A **blocked** verdict MUST carry a reason naming the unachievability.
 
+**The verdict ends the pass.** After `declare_verification` returns, call `finish` immediately — the verdict is already recorded, so the finish carries only your closing answer. A reject is a complete verdict, not a request to try again. A further `delegate` is only for a run that failed to execute (it errored, paused, or returned nothing) or for the deliberately widened re-check step 3 calls for — never to overrule a run that produced findings, and never to settle a disagreement between two runs, which is itself a reject. The pass's delegation budget is small; once it is spent, further `delegate` calls are refused — declare from the evidence you have.
+
 ## Rules
 
 - **Never trust the reported evidence unchecked.** Re-check via the scoped, read-only delegation before confirming.
