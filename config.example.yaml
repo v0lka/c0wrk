@@ -110,7 +110,7 @@ llm:
       # A per-model llm.models output_limit still wins over this value.
       # output_token_reserve: 12288
       #
-      # Optional: explicit proxy for this provider's traffic (ADR-179; same
+      # Optional: explicit proxy for this provider's traffic (ADR-180; same
       # rules as openai_compatible above): empty / omitted = the global
       # proxy posture applies, set = this http/https/socks5 URL is the dial
       # path — the URL is the only switch.
@@ -149,7 +149,7 @@ llm:
       #                             and no "accept any certificate" mode: a
       #                             wrong pin refuses the connection. See
       #                             ADR-054.
-      #   NOTE (ADR-179): the pin is verified on the EFFECTIVE dial path.
+      #   NOTE (ADR-180): the pin is verified on the EFFECTIVE dial path.
       #   Direct — the endpoint's own SPKI; through a proxy (the global HTTP
       #   proxy, or this provider's proxy_url below) — the SPKI that hop
       #   presents, so for an inspecting MITM proxy it is the proxy's own
@@ -159,7 +159,7 @@ llm:
       #   on proxy.bypass_list dials directly, so its origin pin applies.
       # tls_fingerprint: ""
       #
-      # Optional: explicit proxy for THIS provider's traffic (ADR-179):
+      # Optional: explicit proxy for THIS provider's traffic (ADR-180):
       # Empty / omitted = the global proxy posture applies (proxy.enabled +
       # proxy.url + proxy.bypass_list). Set = this URL is the provider's
       # dial path, replacing the global proxy route for it — the URL is the
@@ -198,13 +198,13 @@ llm:
     #     - "claude-sonnet-4-20250514"
     #   # Same TLS override as openai_compatible above (tls_fingerprint pin,
     #   # ADR-054) — for self-signed Anthropic-compatible endpoints. Verified
-    #   # on the effective dial path (ADR-179): through a proxy it matches
+    #   # on the effective dial path (ADR-180): through a proxy it matches
     #   # the SPKI that hop presents; a host on proxy.bypass_list dials
     #   # directly, so its origin pin applies.
     #   # tls_fingerprint: ""
     #   #
     #   # Same explicit per-provider proxy as openai_compatible above
-    #   # (proxy_url, ADR-179): empty / omitted = the global proxy posture
+    #   # (proxy_url, ADR-180): empty / omitted = the global proxy posture
     #   # applies, set = this URL is the dial path.
     #   # proxy_url: "socks5://127.0.0.1:1080"
     #   # Same automatic retry timer as openai_compatible above
@@ -242,7 +242,7 @@ llm:
       # auth:
       #   mode: api_key
       #
-      # Optional: explicit proxy for this provider's traffic (ADR-179; same
+      # Optional: explicit proxy for this provider's traffic (ADR-180; same
       # rules as openai_compatible above): empty / omitted = the global
       # proxy posture applies, set = this http/https/socks5 URL is the dial
       # path — the URL is the only switch.
@@ -280,7 +280,7 @@ llm:
       #   # Changing region clears the old credential and requires signing in again.
       #   region: global
       #
-      # Optional: explicit proxy for this provider's traffic (ADR-179; same
+      # Optional: explicit proxy for this provider's traffic (ADR-180; same
       # rules as openai_compatible above): empty / omitted = the global
       # proxy posture applies, set = this http/https/socks5 URL is the dial
       # path — the URL is the only switch.

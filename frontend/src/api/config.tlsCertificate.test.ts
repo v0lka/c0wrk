@@ -53,7 +53,7 @@ describe('getProviderTLSCertificate', () => {
     expect(seen[0]).not.toHaveProperty('fingerprint')
   })
 
-  // ADR-179: the draft proxy override is forwarded verbatim so the probe
+  // ADR-180: the draft proxy override is forwarded verbatim so the probe
   // dials the same path a working request would.
   it('forwards the draft proxy override', async () => {
     const seen: unknown[] = []

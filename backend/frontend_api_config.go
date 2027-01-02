@@ -669,7 +669,7 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 		}
 	}
 
-	// Per-provider proxy_url shape (ADR-179): the shared single gate over
+	// Per-provider proxy_url shape (ADR-180): the shared single gate over
 	// the canonical enumeration — Save does not run validate, so this
 	// boundary must re-check exactly like timeout_class above; shadowed
 	// compatible records stay invisible here the same way.
@@ -971,7 +971,7 @@ func (f *FrontendAPI) syncProviderAuthRegistries() {
 		st.mu.Lock()
 		st.authMode = mode
 		// A save that changed the instance's proxy_url must re-point the
-		// live manager's token-endpoint client (ADR-179): the client is
+		// live manager's token-endpoint client (ADR-180): the client is
 		// built at push time, so only changed-URL instances pay a rebuild,
 		// and a save that touches no proxy knob re-pushes nothing — every
 		// unchanged manager's client stays exactly as it was.
@@ -1288,7 +1288,7 @@ func (f *FrontendAPI) UpdateProxySettings(settings ProxySettingsRequest) error {
 	}
 
 	// Every auth instance's token-endpoint client rides its effective
-	// proxy posture (ADR-179: an instance proxy_url its own URL, everyone
+	// proxy posture (ADR-180: an instance proxy_url its own URL, everyone
 	// else the global posture), even when the rebuild above failed. Nil
 	// managers are skipped.
 	for _, state := range f.chatgptAuths.all() {
@@ -2495,7 +2495,7 @@ func (f *FrontendAPI) ListProviderModels(req ListProviderModelsRequest) (Provide
 // key, verification deliberately skipped (the fingerprint IS the payload) —
 // unconditional with respect to any configured pin. The draft base_url and
 // draft proxy_url win over the persisted ones (${VAR} expanded like every
-// dial path). The probe follows the EFFECTIVE dial path (ADR-179): a
+// dial path). The probe follows the EFFECTIVE dial path (ADR-180): a
 // provider proxy_url — draft first, then persisted — carries a CONNECT
 // tunnel strictly (no bypass list); otherwise the global proxy carries the
 // tunnel unless the host is bypassed, in which case — and whenever no proxy
@@ -2507,7 +2507,7 @@ func (f *FrontendAPI) ListProviderModels(req ListProviderModelsRequest) (Provide
 // and expand here like on the dial path. Snapshotted
 // under configMu.RLock, released before the handshake. See
 // specs/decisions/054-per-provider-tls-pinning.md and
-// specs/decisions/179-per-provider-proxy.md.
+// specs/decisions/180-per-provider-proxy.md.
 func (f *FrontendAPI) GetProviderTLSCertificate(req GetProviderTLSCertificateRequest) (TLSCertificateResponse, error) {
 	if req.Provider == "" {
 		return TLSCertificateResponse{}, errors.New("provider is required")
@@ -2554,7 +2554,7 @@ func (f *FrontendAPI) GetProviderTLSCertificate(req GetProviderTLSCertificateReq
 	// "${LLM_BASE_URL}" would otherwise fail url.Parse inside the probe.
 	raw = config.ExpandEnvVars(raw)
 
-	// Effective proxy (ADR-179): the provider's own proxy_url — the draft
+	// Effective proxy (ADR-180): the provider's own proxy_url — the draft
 	// wins over the persisted one — routes the probe strictly (no bypass
 	// list); without one the global posture applies, bypass-aware. The
 	// draft rides the same pointer sentinel the listing request uses: nil
@@ -2569,7 +2569,7 @@ func (f *FrontendAPI) GetProviderTLSCertificate(req GetProviderTLSCertificateReq
 	// per-provider value — draft or persisted — passes the same
 	// ValidateProviderProxyURL gate the save boundary enforces: a scheme-less
 	// spelling fails the probe with the save's exact error instead of
-	// blessing a URL no save could accept (ADR-179 decision 4). ${VAR}
+	// blessing a URL no save could accept (ADR-180 decision 4). ${VAR}
 	// references pass the gate and expand below, like on the dial path. No
 	// TrimSpace: the save gate judges the raw spelling, so the probe must
 	// too — a whitespace-padded draft is rejected here exactly as the save
@@ -2618,7 +2618,7 @@ func resolveTLSFingerprint(requested *string, persisted string, providerExists b
 }
 
 // resolveProxyURL applies the pointer sentinel for the per-provider proxy
-// override (ADR-179): nil keeps the persisted URL (a debounced partial save
+// override (ADR-180): nil keeps the persisted URL (a debounced partial save
 // must not silently clear it). A non-nil value equal to the MASK GetConfig
 // served for this entry keeps the persisted URL too — the frontend
 // round-trips the displayed form when only another field is edited, and
@@ -2773,7 +2773,7 @@ func applyListProviderModelsOverrides(cfg *core.BuilderConfig, req ListProviderM
 	// non-nil value applies verbatim, so an explicit draft "" wins.
 	tlsFingerprint := resolveTLSFingerprint(req.TLSFingerprint, existing.TLSFingerprint, exists)
 
-	// Draft proxy override (ADR-179): the same sentinel shape — nil keeps
+	// Draft proxy override (ADR-180): the same sentinel shape — nil keeps
 	// the saved value (possibly empty = the global posture), non-nil applies
 	// verbatim so the listing dials the path the form shows.
 	proxyURL := resolveProxyURL(req.ProxyURL, existing.ProxyURL, exists)

@@ -493,7 +493,7 @@ describe('LLMSettings multi-instance typed providers', () => {
       expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(1)
       const req = mocks.updateLLMConfig.mock.calls[0]![0] as Record<string, Record<string, Record<string, unknown>>>
       expect(Object.keys(req.chatgpt ?? {}).sort()).toEqual(['chatgpt', 'work'])
-      // The entry carries the ADR-179 proxy keep sentinel: the add flow
+      // The entry carries the ADR-180 proxy keep sentinel: the add flow
       // starts the provider with an untouched (null) proxy field.
       expect(req.chatgpt?.work).toEqual({ api_key: '', models: [], proxy_url: null })
       // Typed entries carry no base_url / TLS pin.
@@ -799,7 +799,7 @@ describe('LLMSettings add-provider form (one button + Type dropdown)', () => {
         models: [],
         base_url: 'http://localhost:11434/v1',
         tls_fingerprint: '',
-        // ADR-179: the add flow starts with the untouched (null) keep sentinel.
+        // ADR-180: the add flow starts with the untouched (null) keep sentinel.
         proxy_url: null,
       })
     })
@@ -808,7 +808,7 @@ describe('LLMSettings add-provider form (one button + Type dropdown)', () => {
   })
 })
 
-// --- Per-provider TLS pin (ADR-054) and proxy override (ADR-179) ---
+// --- Per-provider TLS pin (ADR-054) and proxy override (ADR-180) ---
 
 describe('LLMSettings TLS pin and proxy override', () => {
   const pin = 'k3J9vQ1Z0mF7hD2xS8pL4wR6tY5uI3oP1aE9cX0bN7g='
@@ -889,7 +889,7 @@ describe('LLMSettings TLS pin and proxy override', () => {
     expect(getButton()?.disabled).toBe(false)
   })
 
-  // ADR-179 removed the frontend pin gate: the pin applies to proxied
+  // ADR-180 removed the frontend pin gate: the pin applies to proxied
   // connections and the Get probe dials the provider's effective path, so a
   // proxy toggled elsewhere changes nothing in the LLM tab — and no config
   // re-read happens either way (nothing here consumes the draft store).
@@ -954,7 +954,7 @@ describe('LLMSettings TLS pin and proxy override', () => {
     const inputs = container.querySelectorAll('input[placeholder*="SPKI DER"]')
     expect(inputs).toHaveLength(0)
     expect(container.textContent).not.toContain('Pin TLS certificate')
-    // ADR-179: the proxy override is present for the fixed family too.
+    // ADR-180: the proxy override is present for the fixed family too.
     expect(container.querySelector('input[placeholder^="http://user:password@proxy"]')).not.toBeNull()
     expect(container.textContent).toContain('Empty = follow the global HTTP proxy')
   })

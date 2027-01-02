@@ -112,7 +112,7 @@ type OrchestratorBuilder struct {
 	baseAgentDirs            []string     // resolved Subagent Profile dirs shared across sessions (highest priority first)
 	proxyClient              *http.Client // proxy-configured HTTP client (nil = direct connection)
 	// providerProxyClients caches one proxy client per provider that sets a
-	// proxy_url (ADR-179), each built with the global TLSCertDir, NO bypass
+	// proxy_url (ADR-180), each built with the global TLSCertDir, NO bypass
 	// list and no env export. Rebuilt read-only-whole-map by buildRouter
 	// from its cfg; readers snapshot the map pointer under b.mu.RLock (the
 	// pattern of proxyClient). Guarded by b.mu.
@@ -1338,7 +1338,7 @@ func (b *OrchestratorBuilder) ListProviderModels(ctx context.Context, provider s
 const chatGPTProviderName = "chatgpt"
 
 // misconfiguredProxyTransport builds the dial-path dead end for a provider
-// proxy_url whose client failed to build (ADR-179: a mis-typed URL takes its
+// proxy_url whose client failed to build (ADR-180: a mis-typed URL takes its
 // provider down at the next dial — fail visible, not silent). The transport
 // keeps the *http.Transport shape llmtls pin-wrapping clones, but its Proxy
 // function refuses every request with the build reason: no dial ever
@@ -1410,7 +1410,7 @@ func (b *OrchestratorBuilder) fetchProviderModels(ctx context.Context, provider 
 				return ProviderModelsListing{}, fmt.Errorf("openAI-compatible base URL not configured for provider %q", provider)
 			}
 			// Per-provider TLS pin enforced on the EFFECTIVE dial path — the
-			// provider's own proxy wins strictly (no bypass list, ADR-179),
+			// provider's own proxy wins strictly (no bypass list, ADR-180),
 			// else the global posture with the pin applied to the tunneled
 			// handshake too (partial supersession of ADR-054 §2). The
 			// listing reaches self-signed endpoints exactly like the chat
@@ -2003,7 +2003,7 @@ func (b *OrchestratorBuilder) buildRouter(ctx context.Context, cfg *BuilderConfi
 	// budget RoundTripper on top of the TLS pin.
 	budget := budgetWiringFromConfig(cfg, budgetTable)
 	providers := make([]llm.ProviderEntry, 0, len(cfg.LLM.ProviderConfigs))
-	// Per-provider proxy cache (ADR-179): rebuilt from this cfg so the cache
+	// Per-provider proxy cache (ADR-180): rebuilt from this cfg so the cache
 	// always mirrors the posture the entries below are built with; lookup
 	// per provider resolves the own-proxy client (nil = global posture).
 	b.rebuildProviderProxyClients(cfg)
@@ -2187,7 +2187,7 @@ func (b *OrchestratorBuilder) buildLocalModelProbe(cfg *BuilderConfig, registry 
 		if !ok || isOpenCodeGoBaseURL(baseURL) {
 			return
 		}
-		// Per-provider TLS pin enforced on the effective dial path (ADR-179):
+		// Per-provider TLS pin enforced on the effective dial path (ADR-180):
 		// the provider's own proxy wins strictly, else the global posture
 		// with the pin applied to the tunneled handshake too. Resolved here
 		// on the caller's goroutine (one brief RLock) so the detached probe
@@ -2237,7 +2237,7 @@ func (b *OrchestratorBuilder) buildLocalModelProbe(cfg *BuilderConfig, registry 
 // lookupOpenAIProviderBaseURL finds the OpenAI-compatible provider serving `model`;
 // false only when none serves it; names the provider, hands back its config
 // (raw values — the caller expands what it needs, including proxy_url,
-// ADR-179 — the caller resolves the effective dial client) and the expanded
+// ADR-180 — the caller resolves the effective dial client) and the expanded
 // base_url. Host locality is deliberately NOT
 // filtered — a public self-hosted server is probed like a local one.
 //
@@ -2286,7 +2286,7 @@ func buildLLMHTTPClient(proxyClient *http.Client, timeoutSec int) *http.Client {
 	return client
 }
 
-// providerProxyEntry pairs a per-provider proxy client (ADR-179) with the
+// providerProxyEntry pairs a per-provider proxy client (ADR-180) with the
 // expanded proxy URL it was built from, so draft-driven dial paths can tell
 // a stale cached posture from the cfg's current one.
 type providerProxyEntry struct {
@@ -2294,7 +2294,7 @@ type providerProxyEntry struct {
 	client *http.Client
 }
 
-// providerProxyConfig compiles one per-provider proxy.Config (ADR-179): the
+// providerProxyConfig compiles one per-provider proxy.Config (ADR-180): the
 // provider's expanded URL, the global TLSCertDir CA set, and NOTHING else —
 // no bypass list (a provider proxy_url is a strict route: every dial of this
 // provider goes through it) and no env export. Disabled-shaped inputs never
@@ -2310,7 +2310,7 @@ func providerProxyConfig(expandedURL string, cfg *BuilderConfig) proxy.Config {
 // rebuildProviderProxyClients rebuilds the per-provider proxy-client cache
 // from cfg — the pattern of b.proxyClient (built in Build/RebuildProxy,
 // replaced read-only-whole-map under b.mu). A provider whose URL fails to
-// build gets a REFUSING client (ADR-179, fail-closed): its dials fail with
+// build gets a REFUSING client (ADR-180, fail-closed): its dials fail with
 // the build reason at the next dial instead of silently riding the global
 // posture — "a mis-typed proxy_url takes its provider down at the next
 // dial". Validation already fail-closes malformed proxy_url values at the
@@ -2350,7 +2350,7 @@ func (b *OrchestratorBuilder) rebuildProviderProxyClients(cfg *BuilderConfig) {
 // from the cfg value — an unsaved draft or an edited proxy_url dials what
 // the form says, not the last persisted spelling. Empty URL yields nil (the
 // caller keeps its global posture); a build failure yields a REFUSING
-// client (ADR-179 fail-closed) — the provider's dials fail with the build
+// client (ADR-180 fail-closed) — the provider's dials fail with the build
 // reason instead of silently riding the global posture.
 func (b *OrchestratorBuilder) providerProxyClientFor(name, rawURL string, cfg *BuilderConfig, logger *slog.Logger) *http.Client {
 	expanded := cfg.ExpandEnvVars(rawURL)
@@ -2380,10 +2380,10 @@ func (b *OrchestratorBuilder) providerProxyClientFor(name, rawURL string, cfg *B
 
 // dialClientForTarget resolves one non-router dial client for a provider
 // endpoint — the Fetch Models legs and the lazy context-window probe: the
-// provider's own proxy wins strictly (no bypass list, ADR-179), else the
+// provider's own proxy wins strictly (no bypass list, ADR-180), else the
 // global proxy posture applies. The pin is enforced on the EFFECTIVE dial
 // path: through either proxy it matches the SPKI the CONNECT-tunnel
-// handshake presents (ADR-179 partial supersession of ADR-054 §2), on a
+// handshake presents (ADR-180 partial supersession of ADR-054 §2), on a
 // direct or bypassed dial it matches the endpoint as before.
 func dialClientForTarget(globalClient, ownClient *http.Client, bypass proxy.BypassMatcher, targetURL, pin string, logger *slog.Logger) *http.Client {
 	if ownClient != nil {
@@ -2549,7 +2549,7 @@ func (w llmBudgetWiring) attachBudgetClient(
 }
 
 // providerEntryFromConfig builds one llm.ProviderEntry from a provider's BuilderConfig
-// slice. Client resolution (ADR-179): a provider with its own proxy_url gets a
+// slice. Client resolution (ADR-180): a provider with its own proxy_url gets a
 // guaranteed non-nil floor client carrying the global TLSCertDir CA set, the own
 // proxy routing (strict — no bypass list) and the long LLM request timeout; the
 // router-level fallback would silently dial the GLOBAL proxy, so it is never

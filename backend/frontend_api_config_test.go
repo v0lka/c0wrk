@@ -2588,7 +2588,7 @@ func TestUpdateProxySettings_EmptiedURLClearsTheProxy(t *testing.T) {
 	}
 }
 
-// --- Per-provider proxy_url: masked serve + round-trip (ADR-179) ---
+// --- Per-provider proxy_url: masked serve + round-trip (ADR-180) ---
 
 // TestGetConfig_MasksProviderProxyURL verifies that the per-provider proxy
 // override is served through proxy.MaskURL in every one of the five provider
@@ -6115,7 +6115,7 @@ func TestGetProviderTLSCertificate_ExpandsEnvVars(t *testing.T) {
 	}
 }
 
-// ADR-179 removes the old direct-only gate: the probe now follows the
+// ADR-180 removes the old direct-only gate: the probe now follows the
 // EFFECTIVE dial path, so a global proxy carries the handshake through a
 // CONNECT tunnel and returns exactly the SPKI a saved pin will be verified
 // against on that same path. The bypass list is set to something that does
@@ -6145,7 +6145,7 @@ func TestGetProviderTLSCertificate_TunnelsThroughGlobalProxy(t *testing.T) {
 }
 
 // The provider's draft proxy_url wins STRICTLY over the global posture
-// (ADR-179): the global proxy here is a dead port, so success proves the
+// (ADR-180): the global proxy here is a dead port, so success proves the
 // tunnel went through the DRAFT proxy, and a dead DRAFT proxy must fail
 // (no silent fallback to the global one).
 func TestGetProviderTLSCertificate_DraftProxyURLWins(t *testing.T) {
@@ -6186,7 +6186,7 @@ func TestGetProviderTLSCertificate_DraftProxyURLWins(t *testing.T) {
 
 // The probe must never bless a URL the save boundary would reject: the raw
 // draft proxy_url passes the same ValidateProviderProxyURL gate
-// UpdateLLMConfig enforces (ADR-179 decision 4) — a scheme-less spelling the
+// UpdateLLMConfig enforces (ADR-180 decision 4) — a scheme-less spelling the
 // runtime would silently normalize fails here with the save's exact error,
 // so a fetched fingerprint always pins a persistable path.
 func TestGetProviderTLSCertificate_DraftProxyURLPassesSaveGate(t *testing.T) {
@@ -6234,7 +6234,7 @@ func TestGetProviderTLSCertificate_DraftProxyURLPassesSaveGate(t *testing.T) {
 	}
 }
 
-// The probe request's proxy_url rides the pointer sentinel (ADR-179), the
+// The probe request's proxy_url rides the pointer sentinel (ADR-180), the
 // same contract the ListProviderModels drafts use: nil = the field was
 // untouched, the persisted override stays in effect; an explicit "" = the
 // operator CLEARED the field, so the probe must dial the global posture and

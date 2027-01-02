@@ -734,7 +734,7 @@ export interface ConfigProviderFull {
   /** Per-provider TLS pin (ADR-054). Display round-trip from config.
    *  Empty/absent = standard CA verification (no override). */
   tls_fingerprint?: string
-  /** Per-provider HTTP proxy override (ADR-179). Served MASKED
+  /** Per-provider HTTP proxy override (ADR-180). Served MASKED
    *  (proxy.MaskURL): credentials never leave the backend, the same
    *  discipline as the global proxy URL. Display-only on the frontend —
    *  a save that did not touch the field keeps the persisted value via the
@@ -956,7 +956,7 @@ export interface ProviderConfigRequest {
    *  (debounce-safe); a present value is applied verbatim, so '' clears the
    *  pin and disables the override. */
   tls_fingerprint?: string
-  /** Per-provider HTTP proxy override (ADR-179). An explicit null (the
+  /** Per-provider HTTP proxy override (ADR-180). An explicit null (the
    *  untouched field) keeps the persisted value via the Go *string nil
    *  sentinel; '' clears the override (back to the global proxy posture);
    *  any other value applies verbatim and routes ALL of the provider's
@@ -1036,7 +1036,7 @@ export interface ListProviderModelsRequest {
    *  before the provider is persisted. Omitted = keep the persisted value;
    *  '' = standard verification. */
   tls_fingerprint?: string
-  /** Draft proxy override (ADR-179) so Fetch Models dials the path the
+  /** Draft proxy override (ADR-180) so Fetch Models dials the path the
    *  form shows before persistence. Omitted = the persisted value
    *  (possibly empty = the global posture); '' = an explicit draft clear. */
   proxy_url?: string
@@ -1076,7 +1076,7 @@ export interface GetProviderTLSCertificateRequest {
   provider: string
   /** Draft base URL from the settings form; empty → persisted base_url. */
   base_url?: string
-  /** Draft per-provider proxy override (ADR-179) as a pointer sentinel:
+  /** Draft per-provider proxy override (ADR-180) as a pointer sentinel:
    *  absent (null/undefined) → the persisted provider proxy_url, itself
    *  falling back to the global proxy posture (bypass-aware); an explicit
    *  '' → the override is CLEARED for the probe (it dials the global

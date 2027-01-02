@@ -178,7 +178,7 @@ func writeProxyCA(t *testing.T, dir string) tls.Certificate {
 
 // The probe through an http CONNECT proxy must see the same SPKI a direct
 // handshake sees — the fingerprint it returns is exactly what a saved pin
-// will be verified against on this path (ADR-179).
+// will be verified against on this path (ADR-180).
 func TestProbeTLSCertificateThroughProxy_HTTPConnect(t *testing.T) {
 	srv := httptest.NewTLSServer(http.NotFoundHandler())
 	t.Cleanup(srv.Close)

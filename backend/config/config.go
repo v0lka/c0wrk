@@ -601,9 +601,9 @@ type AnthropicConfig struct {
 	// the countdown. See ADR-127.
 	AutoRetrySeconds int `yaml:"auto_retry_seconds,omitempty"`
 	// ProxyURL routes this provider's traffic through an explicit proxy
-	// (ADR-179): empty = the global proxy posture applies, set = this
+	// (ADR-180): empty = the global proxy posture applies, set = this
 	// http/https/socks5 URL is the dial path — the URL is the only switch.
-	// See specs/decisions/179-per-provider-proxy.md.
+	// See specs/decisions/180-per-provider-proxy.md.
 	ProxyURL string `yaml:"proxy_url,omitempty"`
 }
 
@@ -614,10 +614,10 @@ type OpenAICompatibleConfig struct {
 	Models  []string `yaml:"models"` // enabled models for this provider
 	// TLSFingerprint pins the endpoint SPKI (base64(SHA-256(SPKI DER))):
 	// set = pin-only (self-signed/internal PKI), empty = system CAs — no
-	// accept-any state. Enforced on the effective dial path (ADR-179): on a
+	// accept-any state. Enforced on the effective dial path (ADR-180): on a
 	// direct dial it matches the endpoint, through a proxy it matches the
 	// SPKI that hop presents — for an inspecting MITM, its own. See
-	// ADR-054, ADR-179.
+	// ADR-054, ADR-180.
 	TLSFingerprint string `yaml:"tls_fingerprint,omitempty"`
 	// OutputTokenReserve overrides the per-provider output-token budget; 0
 	// inherits executor.output_token_reserve.
@@ -632,9 +632,9 @@ type OpenAICompatibleConfig struct {
 	// local). validate() rejects anything but the enum.
 	TimeoutClass string `yaml:"timeout_class,omitempty"`
 	// ProxyURL routes this provider's traffic through an explicit proxy
-	// (ADR-179): empty = the global proxy posture applies, set = this
+	// (ADR-180): empty = the global proxy posture applies, set = this
 	// http/https/socks5 URL is the dial path — the URL is the only switch.
-	// See specs/decisions/179-per-provider-proxy.md.
+	// See specs/decisions/180-per-provider-proxy.md.
 	ProxyURL string `yaml:"proxy_url,omitempty"`
 }
 
@@ -688,7 +688,7 @@ func ValidateProviderTimeoutClass(name, class string) error {
 	return nil
 }
 
-// ValidateProviderProxyURL is the single proxy_url gate (ADR-179) shared by
+// ValidateProviderProxyURL is the single proxy_url gate (ADR-180) shared by
 // validate() and the UpdateLLMConfig trust boundary — Save persists without
 // validate, so both frontiers must pass through here. Empty is valid (no
 // per-provider override); a literal value must parse as an absolute URL with
@@ -697,8 +697,8 @@ func ValidateProviderTimeoutClass(name, class string) error {
 // concern — the builder expands proxy values when it builds the provider's
 // client, exactly like the global proxy.url, which carries no shape gate at
 // all — and a reference the environment resolves into an unbuildable URL
-// fails closed on the dial path (the refuse client, ADR-179 decision 6),
-// not at load. See specs/decisions/179-per-provider-proxy.md.
+// fails closed on the dial path (the refuse client, ADR-180 decision 6),
+// not at load. See specs/decisions/180-per-provider-proxy.md.
 func ValidateProviderProxyURL(name, raw string) error {
 	if raw == "" {
 		return nil
@@ -729,9 +729,9 @@ type AnthropicCompatibleConfig struct {
 	Models  []string `yaml:"models"` // enabled models for this provider
 	// TLSFingerprint pins the endpoint SPKI (base64(SHA-256(SPKI DER))):
 	// set = pin-only, empty = system CAs — no accept-any state. Enforced on
-	// the effective dial path (ADR-179): on a direct dial it matches the
+	// the effective dial path (ADR-180): on a direct dial it matches the
 	// endpoint, through a proxy it matches the SPKI that hop presents —
-	// for an inspecting MITM, its own. See ADR-054, ADR-179.
+	// for an inspecting MITM, its own. See ADR-054, ADR-180.
 	TLSFingerprint string `yaml:"tls_fingerprint,omitempty"`
 	// OutputTokenReserve overrides the per-provider output-token budget; 0
 	// inherits executor.output_token_reserve.
@@ -746,9 +746,9 @@ type AnthropicCompatibleConfig struct {
 	// local). validate() rejects anything but the enum.
 	TimeoutClass string `yaml:"timeout_class,omitempty"`
 	// ProxyURL routes this provider's traffic through an explicit proxy
-	// (ADR-179): empty = the global proxy posture applies, set = this
+	// (ADR-180): empty = the global proxy posture applies, set = this
 	// http/https/socks5 URL is the dial path — the URL is the only switch.
-	// See specs/decisions/179-per-provider-proxy.md.
+	// See specs/decisions/180-per-provider-proxy.md.
 	ProxyURL string `yaml:"proxy_url,omitempty"`
 }
 
@@ -783,9 +783,9 @@ type ChatGPTConfig struct {
 	// the countdown. See ADR-127.
 	AutoRetrySeconds int `yaml:"auto_retry_seconds,omitempty"`
 	// ProxyURL routes this provider's traffic through an explicit proxy
-	// (ADR-179): empty = the global proxy posture applies, set = this
+	// (ADR-180): empty = the global proxy posture applies, set = this
 	// http/https/socks5 URL is the dial path — the URL is the only switch.
-	// See specs/decisions/179-per-provider-proxy.md.
+	// See specs/decisions/180-per-provider-proxy.md.
 	ProxyURL string `yaml:"proxy_url,omitempty"`
 }
 
@@ -820,9 +820,9 @@ type KimiConfig struct {
 	AutoRetrySeconds   int `yaml:"auto_retry_seconds,omitempty"`
 	OutputTokenReserve int `yaml:"output_token_reserve"`
 	// ProxyURL routes this provider's traffic through an explicit proxy
-	// (ADR-179): empty = the global proxy posture applies, set = this
+	// (ADR-180): empty = the global proxy posture applies, set = this
 	// http/https/socks5 URL is the dial path — the URL is the only switch.
-	// See specs/decisions/179-per-provider-proxy.md.
+	// See specs/decisions/180-per-provider-proxy.md.
 	ProxyURL string `yaml:"proxy_url,omitempty"`
 }
 
@@ -2055,7 +2055,7 @@ type ProviderWithModels struct {
 	// TimeoutClass is the adaptive budget's class override (ADR-071 D3;
 	// empty = infer; fixed providers always report "").
 	TimeoutClass string
-	// ProxyURL is the per-provider proxy override (ADR-179): empty = the
+	// ProxyURL is the per-provider proxy override (ADR-180): empty = the
 	// global proxy posture applies.
 	ProxyURL string
 }
@@ -2639,7 +2639,7 @@ func validate(cfg *Config) error {
 		if err := ValidateProviderTimeoutClass(p.name, p.timeoutClass); err != nil {
 			return err
 		}
-		// Per-provider proxy_url shape (ADR-179) — the shared single gate.
+		// Per-provider proxy_url shape (ADR-180) — the shared single gate.
 		if err := ValidateProviderProxyURL(p.name, p.proxyURL); err != nil {
 			return err
 		}

@@ -1,6 +1,6 @@
 package backend
 
-// TLS fingerprint probing behind an effective proxy (ADR-179): the settings
+// TLS fingerprint probing behind an effective proxy (ADR-180): the settings
 // "Get" button follows the same dial path a saved pin will be verified on.
 // The proxied leg tunnels through the operator's proxy — an HTTP CONNECT for
 // http/https proxies (the target TLS handshake happens inside the tunnel),

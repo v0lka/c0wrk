@@ -15,7 +15,7 @@ import (
 	"github.com/v0lka/c0wrk/backend/providerauth"
 )
 
-// The per-instance auth-proxy contract (ADR-179): a typed instance's
+// The per-instance auth-proxy contract (ADR-180): a typed instance's
 // proxy_url is the ONLY dial path of its auth and subscription traffic —
 // token endpoints, sign-in flows and the signed-in model catalogs. The
 // global proxy posture (enabled, URL, bypass list) is ignored for such an
@@ -136,7 +136,7 @@ func TestProviderAuthInstanceClient_EmptyURLKeepsTheGlobalPosture(t *testing.T) 
 	}
 
 	// A tls_cert_dir that cannot load fails the transport build; the client
-	// FAILS CLOSED (ADR-179: the instance URL is the only dial path — a
+	// FAILS CLOSED (ADR-180: the instance URL is the only dial path — a
 	// silent direct fallback would defeat the strict routing). Every request
 	// through it refuses with the build reason, and the warning is
 	// intercepted at its source (the resolver's only expected diagnostic).

@@ -250,18 +250,18 @@ type BuilderProviderConfig struct {
 	Models       []string // enabled models for this one provider
 	// TLSFingerprint is the base64(SHA-256(SPKI DER)) pin: the pin IS the
 	// switch (empty = system verification; there is no accept-any mode).
-	// Enforced on the effective dial path (ADR-179): direct dials match the
+	// Enforced on the effective dial path (ADR-180): direct dials match the
 	// endpoint, proxied dials (global or this provider's own proxy) match
 	// the SPKI the CONNECT-tunnel handshake presents. See
-	// specs/domains/llm-providers.md and specs/decisions/179-per-provider-proxy.md.
+	// specs/domains/llm-providers.md and specs/decisions/180-per-provider-proxy.md.
 	TLSFingerprint string
-	// ProxyURL is the provider's own proxy override (ADR-179), carried RAW:
+	// ProxyURL is the provider's own proxy override (ADR-180), carried RAW:
 	// ${VAR} expansion happens at consumption (the builder's per-provider
 	// client build). Empty = the global proxy posture applies unchanged;
 	// non-empty = every dial of this provider goes through this proxy —
 	// strict priority over the global one, no bypass list. Shape is gated
 	// by backend config.ValidateProviderProxyURL at the load/save
-	// boundaries; see specs/decisions/179-per-provider-proxy.md.
+	// boundaries; see specs/decisions/180-per-provider-proxy.md.
 	ProxyURL string
 	// OutputTokenReserve overrides the output-token budget for every model of
 	// this provider (0 = inherit the global reserve); a per-model

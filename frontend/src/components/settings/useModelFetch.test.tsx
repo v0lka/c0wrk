@@ -121,7 +121,7 @@ describe('useModelFetch TLS pin handling', () => {
     expect(req).toHaveProperty('tls_fingerprint', '')
   })
 
-  // ADR-179: the draft proxy override rides the same verbatim discipline.
+  // ADR-180: the draft proxy override rides the same verbatim discipline.
   // Untouched (null/undefined) stays absent — the listing dials the persisted
   // override, or the global posture; a committed value applies as-is,
   // including an explicit clear.

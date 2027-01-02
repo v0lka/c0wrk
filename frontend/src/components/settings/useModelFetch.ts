@@ -85,7 +85,7 @@ export function useModelFetch(activeProvider: string, providerConfigs: Record<st
                 // addressed instance.
                 type: compatibleTransport(config.section),
                 tls_fingerprint: config.tls_fingerprint,
-                // The draft proxy override (ADR-179) rides the same verbatim
+                // The draft proxy override (ADR-180) rides the same verbatim
                 // discipline: an untouched field (null) stays ABSENT — the
                 // listing dials the persisted override (or the global
                 // posture); a committed value applies as-is, including an

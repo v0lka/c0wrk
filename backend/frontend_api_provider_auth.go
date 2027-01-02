@@ -46,7 +46,7 @@ type providerAuthState struct {
 	// token-endpoint client was built from ("" = the global posture).
 	// Guarded by mu; written by pushProviderManagerProxyClientLocked, read
 	// by syncProviderAuthRegistries to re-push only when a save changed the
-	// URL. Typed instances carry no TLS pin — only routing (ADR-179).
+	// URL. Typed instances carry no TLS pin — only routing (ADR-180).
 	pushedProxyURL string
 
 	manager   providerAuthManager
@@ -206,7 +206,7 @@ type providerAuthDescriptor struct {
 	displayName string
 	profile     func() providerauth.Profile
 	authMode    func() string
-	// proxyURL reads the instance's live config proxy_url (ADR-179): empty
+	// proxyURL reads the instance's live config proxy_url (ADR-180): empty
 	// = the global proxy posture applies to this instance's auth traffic,
 	// set = the URL is the instance's ONLY dial path. Nil reads as ""
 	// (descriptors a test double assembled by hand).
@@ -844,7 +844,7 @@ func (f *FrontendAPI) providerAuthGlobalTLSCertDir() string {
 }
 
 // providerAuthInstanceOutboundHTTPClient builds the outbound client one
-// typed instance's auth traffic rides (ADR-179). A non-empty
+// typed instance's auth traffic rides (ADR-180). A non-empty
 // instanceProxyURL is the instance's ONLY dial path: the global proxy
 // posture (enabled, URL, bypass list) is ignored for such an instance and
 // the process environment's proxy variables are neither consulted nor
@@ -865,7 +865,7 @@ func (f *FrontendAPI) providerAuthInstanceOutboundHTTPClient(timeout time.Durati
 	}
 	client, err := proxy.BuildClient(cfg, timeout, f.log())
 	if err != nil {
-		// ADR-179, fail-closed: the instance proxy_url is the ONLY dial path
+		// ADR-180, fail-closed: the instance proxy_url is the ONLY dial path
 		// of this client — silently riding a direct (or global) client would
 		// defeat the strict routing the operator configured. The refusal
 		// travels WITH the client: every request fails with the build reason
@@ -886,7 +886,7 @@ func (f *FrontendAPI) providerAuthInstanceOutboundHTTPClient(timeout time.Durati
 }
 
 // pushProviderManagerProxyClientLocked refreshes the token-endpoint client
-// from the instance's live proxy posture (ADR-179: an instance proxy_url
+// from the instance's live proxy posture (ADR-180: an instance proxy_url
 // rides its own URL, everyone else the global posture) and records the URL
 // the installed client was built from, so a config save that changed it can
 // re-push (syncProviderAuthRegistries).

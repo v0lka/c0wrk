@@ -145,7 +145,7 @@ func ToBuilderConfig(cfg *config.Config, modelProfilesCatalog []config.ModelProf
 			TLSFingerprint:     p.TLSFingerprint,
 			OutputTokenReserve: p.OutputTokenReserve,
 			TimeoutClass:       p.TimeoutClass,
-			// Raw per-provider proxy (ADR-179): core expands ${VAR} when it
+			// Raw per-provider proxy (ADR-180): core expands ${VAR} when it
 			// builds the provider's proxy client.
 			ProxyURL: p.ProxyURL,
 		}

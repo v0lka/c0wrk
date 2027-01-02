@@ -154,7 +154,7 @@ describe('ProxySettings → proxyDraftStore', () => {
   // edited masked URL would be stored verbatim, turning the asterisks into
   // the real password. The field shows the mask as-is, so the warning must
   // tell the operator to re-type the whole URL — the same contract the
-  // per-provider proxy field documents (ADR-179).
+  // per-provider proxy field documents (ADR-180).
   it('warns that the masked URL must be re-entered in full', async () => {
     await renderProxySettings({ enabled: true, url: 'http://user:%2A%2A%2A@proxy.lan:3128', bypass_list: ['localhost'], tls_cert_dir: '' })
     expect(container.querySelector('[data-testid="proxy-mask-warning"]')).not.toBeNull()

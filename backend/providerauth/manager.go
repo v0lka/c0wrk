@@ -397,7 +397,7 @@ func (m *TokenManager) SetHTTPClient(client *http.Client) {
 
 // HTTPClient returns the client the token endpoint (and every sign-in flow)
 // currently dials through. Read-side counterpart of SetHTTPClient: the
-// host's per-instance proxy wiring (ADR-179) constructs the manager with
+// host's per-instance proxy wiring (ADR-180) constructs the manager with
 // the instance's own transport and asserts it rode the right one.
 func (m *TokenManager) HTTPClient() *http.Client {
 	m.mu.Lock()

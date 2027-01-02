@@ -1090,11 +1090,11 @@ func TestToBuilderConfig_Tasks(t *testing.T) {
 	}
 }
 
-// The per-provider proxy override (ADR-179) must reach the builder layer
+// The per-provider proxy override (ADR-180) must reach the builder layer
 // RAW — ${VAR} expansion happens at consumption, when the builder compiles
 // the per-provider proxy client. Providers without an override map to ""
 // (the global proxy posture), never to a neighbour's URL; every family that
-// carries proxy_url (ADR-179) is enumerated.
+// carries proxy_url (ADR-180) is enumerated.
 func TestToBuilderConfig_ProviderProxyURL(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.LLM.OpenAICompatible = map[string]config.OpenAICompatibleConfig{

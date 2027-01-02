@@ -1,4 +1,4 @@
-# ADR-179: Per-Provider Proxy URLs and Pin-Through-Proxy
+# ADR-180: Per-Provider Proxy URLs and Pin-Through-Proxy
 
 ## Status
 

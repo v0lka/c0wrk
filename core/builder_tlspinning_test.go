@@ -61,7 +61,7 @@ func newModelListServer(t *testing.T, ids ...string) (srv *httptest.Server, spki
 // ---------------------------------------------------------------------------
 
 // providerEntryFromConfig must attach a pinned client whenever a pin is set
-// (ADR-179: the pin is enforced on the EFFECTIVE dial path — a proxied
+// (ADR-180: the pin is enforced on the EFFECTIVE dial path — a proxied
 // handshake included, partially superseding ADR-054 §2 where the pin was
 // inert behind a proxy), and a provider with its own proxy_url must get a
 // guaranteed non-nil floor client carrying the LLM request timeout — the
@@ -280,7 +280,7 @@ func newConnectProxy(t *testing.T) *httptest.Server {
 	return srv
 }
 
-// ADR-179, fail-closed: a per-provider proxy client that cannot build (here:
+// ADR-180, fail-closed: a per-provider proxy client that cannot build (here:
 // the global tls_cert_dir is unreadable) must hand out a REFUSING client —
 // the provider's dials fail with the build reason at the next dial instead
 // of silently riding the global posture — and the refusal must survive the
@@ -447,7 +447,7 @@ func (r *recordingTransport) RoundTrip(req *http.Request) (*http.Response, error
 	}, nil
 }
 
-// ADR-179 inverts the old proxy-wins matrix: while the GLOBAL proxy dials
+// ADR-180 inverts the old proxy-wins matrix: while the GLOBAL proxy dials
 // (active, host not bypassed) the listing still goes through that proxy, but
 // the pin is enforced on the CONNECT-tunneled handshake — a deliberately
 // wrong pin fails the listing closed (the old rule let it through inert),
@@ -490,7 +490,7 @@ func TestFetchProviderModels_PinThroughGlobalProxyEnforced(t *testing.T) {
 	})
 }
 
-// A provider's own proxy_url wins STRICTLY (ADR-179): its client carries the
+// A provider's own proxy_url wins STRICTLY (ADR-180): its client carries the
 // listing and the global proxy client is never touched — no bypass consulted,
 // no global fallback. The recording transports prove which client dialed
 // (no pin set here: a pin would layer a concrete transport over the
@@ -533,7 +533,7 @@ func TestFetchProviderModels_OwnProxyWinsStrictly(t *testing.T) {
 		cfg := listingConfig("selfhosted", "https://llm.lan:8443/v1", "", "openai")
 		setDraftProxy(cfg, "selfhosted")
 		// The endpoint is on the GLOBAL bypass list — an own proxy_url is a
-		// strict route and must ignore it (ADR-179).
+		// strict route and must ignore it (ADR-180).
 		cfg.Proxy.BypassList = []string{"llm.lan"}
 
 		names, err := b.fetchProviderModels(context.Background(), "selfhosted", cfg)
@@ -573,7 +573,7 @@ func TestFetchProviderModels_OwnProxyWinsStrictly(t *testing.T) {
 // An unsaved draft (or an edited proxy_url missing from the cache) builds a
 // one-off client from the cfg value: the listing dials what the form says,
 // through the provider's own proxy, with the pin enforced on the tunneled
-// handshake (ADR-179). No global proxy exists here — the one-off client is
+// handshake (ADR-180). No global proxy exists here — the one-off client is
 // the only path, and the wrong-pin leg proves the pin really applies on it.
 func TestFetchProviderModels_OwnProxyDraftBuiltAndPinned(t *testing.T) {
 	srv, pin := newModelListServer(t, "qwen3")

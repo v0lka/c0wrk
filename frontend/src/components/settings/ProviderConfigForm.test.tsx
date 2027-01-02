@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 //
 // The per-provider TLS pin section (ADR-054) and the per-provider proxy
-// override (ADR-179). Properties that matter most:
+// override (ADR-180). Properties that matter most:
 //
 //  - The pin IS the switch, so the field is always present for a compatible
 //    provider and there is no separate toggle checkbox.
@@ -312,7 +312,7 @@ describe('ProviderConfigForm Get button', () => {
     expect(req).not.toHaveProperty('proxy_url')
   })
 
-  // The committed draft proxy rides along (ADR-179): the probe dials the same
+  // The committed draft proxy rides along (ADR-180): the probe dials the same
   // path a working request would.
   it('sends the committed draft proxy override with the probe', async () => {
     render({ fingerprint: pin, proxyUrl: 'socks5://proxy.lan:1080' })
@@ -385,7 +385,7 @@ describe('ProviderConfigForm Get button', () => {
 })
 
 describe('ProviderConfigForm proxy override', () => {
-  // ADR-179: the override exists for every provider family — typed ones
+  // ADR-180: the override exists for every provider family — typed ones
   // included — while the pin block stays compatible-only.
   it('renders for every provider family, fixed ones included', () => {
     for (const provider of ['anthropic', 'chatgpt', 'kimi', 'selfhosted']) {

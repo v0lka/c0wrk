@@ -20,7 +20,7 @@ func seedProxyProvider(t *testing.T, f *FrontendAPI, proxyURL string) {
 
 // A save that does not mention proxy_url must keep the persisted value — the
 // wire field is a pointer sentinel (nil = keep), so the section merge carries
-// it like the pin (ADR-054 §6 discipline; ADR-179).
+// it like the pin (ADR-054 §6 discipline; ADR-180).
 func TestUpdateLLMConfig_KeepsPersistedProxyURL(t *testing.T) {
 	f, _, _ := newTestAPI(t)
 	seedProxyProvider(t, f, "socks5://127.0.0.1:1080")
@@ -43,7 +43,7 @@ func TestUpdateLLMConfig_KeepsPersistedProxyURL(t *testing.T) {
 }
 
 // The trust boundary gates an invalid wire proxy_url before anything is
-// committed — the whole save rolls back (ADR-179).
+// committed — the whole save rolls back (ADR-180).
 func TestUpdateLLMConfig_RejectsInvalidProxyURL(t *testing.T) {
 	f, _, _ := newTestAPI(t)
 	seedProxyProvider(t, f, "socks5://127.0.0.1:1080")
@@ -67,7 +67,7 @@ func TestUpdateLLMConfig_RejectsInvalidProxyURL(t *testing.T) {
 }
 
 // A non-nil wire proxy_url applies verbatim; an explicit "" clears it,
-// returning the provider to the global proxy posture (ADR-179).
+// returning the provider to the global proxy posture (ADR-180).
 func TestUpdateLLMConfig_AppliesAndClearsProxyURL(t *testing.T) {
 	f, _, _ := newTestAPI(t)
 	seedProxyProvider(t, f, "")

@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// TestValidateProviderProxyURL pins the single proxy_url gate (ADR-179):
+// TestValidateProviderProxyURL pins the single proxy_url gate (ADR-180):
 // empty is the inherit-global state and always passes; a literal value must
 // be an absolute http/https/socks5 URL carrying a host; a value carrying a
 // ${VAR} reference skips the shape check — its final shape is a consumption
@@ -43,7 +43,7 @@ func TestValidateProviderProxyURL(t *testing.T) {
 }
 
 // A hand-edited proxy_url that fails the shape gate must fail the whole load
-// — validate() is fail-closed, like every other per-provider knob (ADR-179).
+// — validate() is fail-closed, like every other per-provider knob (ADR-180).
 func TestProxyURL_LoadFailsClosed(t *testing.T) {
 	const yaml = `llm:
   default_model: "selfhosted/qwen3"
@@ -97,7 +97,7 @@ func TestProxyURL_EnvReferenceLoadsVerbatim(t *testing.T) {
 // proxy_url must enumerate through the canonical provider list for all five
 // families (and ride ResolveDefaultModelProvider like the pin), round-trip
 // through Save→Load, and stay omitted for providers configured without one —
-// the same omitempty discipline the pin's test pins (ADR-179).
+// the same omitempty discipline the pin's test pins (ADR-180).
 func TestProxyURL_EnumerationAndSaveRoundTrip(t *testing.T) {
 	const socks = "socks5://127.0.0.1:1080"
 

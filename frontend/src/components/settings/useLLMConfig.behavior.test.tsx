@@ -358,7 +358,7 @@ describe('useLLMConfig loading errors', () => {
       models: ['model-a'],
       section: 'openai_compatible',
       tls_fingerprint: '',
-      // ADR-179: the loaded record starts untouched (null), with the masked
+      // ADR-180: the loaded record starts untouched (null), with the masked
       // persisted override as display-only seed when the config serves one.
       proxy_url: null,
       persisted_proxy_url_masked: undefined,

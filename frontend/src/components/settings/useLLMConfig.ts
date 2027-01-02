@@ -84,7 +84,7 @@ function toProviderConfig(p: ConfigProviderFull, section: ProviderSection): Prov
         section,
         tls_fingerprint: p.tls_fingerprint ?? '',
         // Untouched: the save carries the explicit null keep sentinel, never
-        // the masked display value (which rides separately below — ADR-179).
+        // the masked display value (which rides separately below — ADR-180).
         proxy_url: null,
         persisted_proxy_url_masked: p.proxy_url,
         // Passed through VERBATIM (undefined stays undefined): a disabled or

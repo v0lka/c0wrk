@@ -110,7 +110,7 @@ export interface ProviderConfig {
    *  Compatible sections only — typed families talk to vendor endpoints
    *  with public certificates. */
   tls_fingerprint: string
-  /** Per-provider HTTP proxy override (ADR-179). null/undefined = the
+  /** Per-provider HTTP proxy override (ADR-180). null/undefined = the
    *  field is untouched (the save carries an explicit null keep sentinel);
    *  '' = an explicit clear (back to the global proxy posture); any other
    *  value is the committed draft, applied verbatim. */
@@ -134,7 +134,7 @@ export interface ProviderConfig {
 /**
  * True when a proxy URL display value carries masked credentials — the
  * `***` password `proxy.MaskURL` serves (percent-encoded `%2A%2A%2A` in the
- * userinfo, ADR-179) or literal asterisks someone typed. The backend keeps
+ * userinfo, ADR-180) or literal asterisks someone typed. The backend keeps
  * the persisted URL only when the incoming value equals the EXACT mask it
  * was served, so a partially edited masked URL is stored verbatim and the
  * asterisks become the real password — UIs show a re-enter-in-full warning

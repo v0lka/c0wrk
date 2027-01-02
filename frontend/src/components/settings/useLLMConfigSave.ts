@@ -58,7 +58,7 @@ interface ProviderEntryPayload {
   models: string[]
   /** Only set for compatible instances (ADR-054). */
   tls_fingerprint?: string
-  /** Per-provider HTTP proxy override (ADR-179), carried by EVERY family.
+  /** Per-provider HTTP proxy override (ADR-180), carried by EVERY family.
    *  An explicit null (untouched field) serializes as a JSON null and
    *  keeps the persisted value via the backend's *string nil sentinel;
    *  '' clears (back to the global posture); any other value applies
@@ -124,7 +124,7 @@ export function useLLMConfigSave(onSettingsSaved?: () => void, onSaveError?: (me
         const entry: ProviderEntryPayload = {
           api_key: cfg.api_key,
           models: cfg.models,
-          // ADR-179: the proxy override travels with every family. The
+          // ADR-180: the proxy override travels with every family. The
           // untouched field sends an explicit null (the Go *string nil
           // sentinel keeps the persisted value); a committed '' clears it;
           // a committed URL applies verbatim. The masked display seed

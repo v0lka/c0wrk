@@ -236,7 +236,7 @@ export function LLMSettings({
       tls_fingerprint: '',
       // No proxy override yet: null = untouched, so the first save carries
       // the null keep sentinel and the provider follows the global posture
-      // until the user commits a URL (ADR-179).
+      // until the user commits a URL (ADR-180).
       proxy_url: null,
     })
     // Expand the new provider immediately.

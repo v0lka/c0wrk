@@ -127,7 +127,7 @@ export function ProviderConfigForm({
     }
   }
 
-  // Per-provider proxy override (ADR-179): an explicit-commit field like the
+  // Per-provider proxy override (ADR-180): an explicit-commit field like the
   // API key. The untouched field stays null in the draft record — the save
   // then carries the null keep sentinel and the probe omits the override —
   // while the display shows the persisted value in its MASKED form
@@ -158,7 +158,7 @@ export function ProviderConfigForm({
   // Unconditional with respect to the configured pin: no fingerprint is
   // sent, and the result overwrites whatever the field holds. Pressing Get
   // always answers "what is this endpoint serving right now?". The draft
-  // proxy override rides along (ADR-179), so the answer is what a working
+  // proxy override rides along (ADR-180), so the answer is what a working
   // request would see: a committed value dials strictly through it, the
   // untouched field (null) stays absent and the backend falls back to the
   // persisted override, itself falling back to the global proxy posture
@@ -267,7 +267,7 @@ export function ProviderConfigForm({
 
       {/* Advanced settings — collapsed by default so the common path stays
           short. Houses the session-layer auto-retry interval, the
-          per-provider proxy override (ADR-179, every family) and, for
+          per-provider proxy override (ADR-180, every family) and, for
           compatible providers, the TLS verification override (ADR-054).
           Base URL and API Key stay outside, on the always-visible path. */}
       <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen} className="rounded-lg border border-border bg-card/50">
@@ -297,7 +297,7 @@ export function ProviderConfigForm({
               </span>
             </div>
 
-            {/* Per-provider HTTP proxy override (ADR-179) — every provider
+            {/* Per-provider HTTP proxy override (ADR-180) — every provider
                 family, typed ones included. Strictly-through routing: a
                 non-empty URL carries ALL of this provider's traffic and
                 overrides the global proxy posture entirely (including its

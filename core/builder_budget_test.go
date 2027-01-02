@@ -497,7 +497,7 @@ func TestBudgetWireSelection(t *testing.T) {
 	}
 }
 
-// A provider with its own proxy_url (ADR-179) gets a guaranteed non-nil
+// A provider with its own proxy_url (ADR-180) gets a guaranteed non-nil
 // floor client carrying the LLM request timeout — never the short
 // webFetchProxyTimeout the own proxy client was built with — and the budget
 // transport attaches ON TOP of the pin (order pin → budget preserved), with

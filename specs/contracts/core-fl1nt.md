@@ -118,7 +118,7 @@ Proxy configuration descended from `core/proxy` into fl1nt (the [ADR-141](../dec
 
 ### Consumed from `github.com/v0lka/fl1nt/llmtls`
 
-Per-provider TLS pinning descended from `core/llmtls` in the same descend set: the package holds the SPKI mechanics, the host decides policy and composition. c0wrk composes `Client` over the client the effective dial path already carries ([ADR-179](../decisions/179-per-provider-proxy.md)) — the DialPolicy-gated `RouterEntryClient` resolver has no c0wrk caller left, and `DirectDialClient` serves only the bypassed/direct leg of the global posture.
+Per-provider TLS pinning descended from `core/llmtls` in the same descend set: the package holds the SPKI mechanics, the host decides policy and composition. c0wrk composes `Client` over the client the effective dial path already carries ([ADR-180](../decisions/180-per-provider-proxy.md)) — the DialPolicy-gated `RouterEntryClient` resolver has no c0wrk caller left, and `DirectDialClient` serves only the bypassed/direct leg of the global posture.
 
 | Interface / Type | Package    | Consumed By                                      | Purpose                              |
 | ---------------- | ---------- | ------------------------------------------------ | ------------------------------------ |

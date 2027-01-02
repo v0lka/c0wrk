@@ -14,7 +14,7 @@ import { create } from 'zustand'
  * non-empty URL. An enabled-but-empty proxy dials directly, so this stays
  * false there.
  *
- * The per-provider TLS pin no longer consumes this state (ADR-179): the pin
+ * The per-provider TLS pin no longer consumes this state (ADR-180): the pin
  * applies to proxied connections and the Get probe dials the provider's
  * effective path, so the LLM tab gates nothing on the proxy anymore. The
  * store stays up as the synchronous General-tab publication channel — with
