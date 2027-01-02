@@ -53,6 +53,28 @@ describe('getProviderTLSCertificate', () => {
     expect(seen[0]).not.toHaveProperty('fingerprint')
   })
 
+  // ADR-180: the draft proxy override is forwarded verbatim so the probe
+  // dials the same path a working request would.
+  it('forwards the draft proxy override', async () => {
+    const seen: unknown[] = []
+    installAppBinding(async (req) => {
+      seen.push(req)
+      return { fingerprint: pin }
+    })
+
+    await getProviderTLSCertificate({
+      provider: 'selfhosted',
+      base_url: 'https://draft.lan:8443/v1',
+      proxy_url: 'socks5://proxy.lan:1080',
+    })
+
+    expect(seen[0]).toEqual({
+      provider: 'selfhosted',
+      base_url: 'https://draft.lan:8443/v1',
+      proxy_url: 'socks5://proxy.lan:1080',
+    })
+  })
+
   it.each([
     { name: 'null', value: null },
     { name: 'undefined', value: undefined },

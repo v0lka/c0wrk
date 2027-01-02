@@ -84,7 +84,7 @@ func (f *FrontendAPI) fetchSubscriptionCatalog(
 		}
 	}
 
-	client := f.providerAuthOutboundHTTPClient(subscriptionModelsTimeout)
+	client := f.providerAuthInstanceOutboundHTTPClient(subscriptionModelsTimeout, desc.instanceProxyURL())
 	if !followRedirects {
 		bounded := *client
 		bounded.CheckRedirect = func(*http.Request, []*http.Request) error {

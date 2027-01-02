@@ -18,7 +18,6 @@ import (
 	"github.com/v0lka/fl1nt/llm"
 	"github.com/v0lka/fl1nt/llmbudget"
 	"github.com/v0lka/fl1nt/llmtls"
-	"github.com/v0lka/fl1nt/proxy"
 )
 
 // This file pins the wiring of the adaptive per-model LLM request budget
@@ -123,7 +122,7 @@ func TestProviderEntryFromConfig_AdaptiveDisabledLeavesEntriesUntouched(t *testi
 		Models:         []string{"m"},
 		TLSFingerprint: pinFixture,
 	}
-	entry := providerEntryFromConfig("selfhosted", pc, shared, nil, proxy.BypassMatcher{},
+	entry := providerEntryFromConfig("selfhosted", pc, shared, nil, 600,
 		llmBudgetWiring{}, BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
 	if entry.HTTPClient == nil {
 		t.Fatal("HTTPClient = nil, want the pinned client")
@@ -137,7 +136,7 @@ func TestProviderEntryFromConfig_AdaptiveDisabledLeavesEntriesUntouched(t *testi
 
 	// No pin → the load-bearing nil (the SDK falls back to the router client).
 	plain := BuilderProviderConfig{ProviderType: "openai", BaseURL: "https://api.example.com/v1", Models: []string{"m"}}
-	entry = providerEntryFromConfig("chatgpt", plain, shared, nil, proxy.BypassMatcher{},
+	entry = providerEntryFromConfig("chatgpt", plain, shared, nil, 600,
 		llmBudgetWiring{}, BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
 	if entry.HTTPClient != nil {
 		t.Errorf("HTTPClient = %T, want nil (kill-switch off must not materialize a client)", entry.HTTPClient)
@@ -157,7 +156,7 @@ func TestProviderEntryFromConfig_AdaptiveWrapsPinUnderBudget(t *testing.T) {
 		TLSFingerprint: pinFixture,
 	}
 	control := llmtls.RouterEntryClient(llmtls.ZeroDialPolicy, shared, pc.TLSFingerprint, nil)
-	entry := providerEntryFromConfig("selfhosted", pc, shared, nil, proxy.BypassMatcher{},
+	entry := providerEntryFromConfig("selfhosted", pc, shared, nil, 600,
 		adaptiveWiring(llmbudget.NewBudgetTable(), 0), BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
 
 	if entry.HTTPClient == nil {
@@ -190,7 +189,7 @@ func TestProviderEntryFromConfig_AdaptiveNilPathClonesSharedClient(t *testing.T)
 	proxyClient := &http.Client{Transport: proxyTransport}
 	shared := buildLLMHTTPClient(proxyClient, 600)
 	plain := BuilderProviderConfig{ProviderType: "openai", BaseURL: "https://api.example.com/v1", Models: []string{"m"}}
-	entry := providerEntryFromConfig("chatgpt", plain, shared, proxyClient, proxy.BypassMatcher{},
+	entry := providerEntryFromConfig("chatgpt", plain, shared, nil, 600,
 		adaptiveWiring(llmbudget.NewBudgetTable(), 0), BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
 
 	if entry.HTTPClient == nil {
@@ -248,7 +247,7 @@ func TestProviderEntryFromConfig_AdaptiveSkipsArmingWhenCallerOwnsDeadline(t *te
 	shared := &http.Client{Timeout: 600 * time.Second, Transport: spy}
 	entry := providerEntryFromConfig("chatgpt",
 		BuilderProviderConfig{ProviderType: "openai", BaseURL: srv.URL, Models: []string{"m"}},
-		shared, nil, proxy.BypassMatcher{},
+		shared, nil, 600,
 		adaptiveWiring(llmbudget.NewBudgetTable(), 0), BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -285,7 +284,7 @@ func TestProviderEntryFromConfig_AdaptiveGlobalOverrideIsFixed(t *testing.T) {
 	shared := &http.Client{Timeout: 600 * time.Second, Transport: spy}
 	entry := providerEntryFromConfig("chatgpt",
 		BuilderProviderConfig{ProviderType: "openai", BaseURL: srv.URL, Models: []string{"m"}},
-		shared, nil, proxy.BypassMatcher{},
+		shared, nil, 600,
 		adaptiveWiring(llmbudget.NewBudgetTable(), 120*time.Second), BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
 
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/chat/completions",
@@ -323,7 +322,7 @@ func TestProviderEntryFromConfig_AdaptiveSharesTheSessionTable(t *testing.T) {
 	table := llmbudget.NewBudgetTable()
 	entry := providerEntryFromConfig("chatgpt",
 		BuilderProviderConfig{ProviderType: "openai", BaseURL: srv.URL, Models: []string{"m"}},
-		shared, nil, proxy.BypassMatcher{},
+		shared, nil, 600,
 		adaptiveWiring(table, 0), BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
 
 	do := func(body []byte) {
@@ -496,4 +495,65 @@ func TestBudgetWireSelection(t *testing.T) {
 	if got := budgetWire(pc, overrides); got != llmbudget.WireJSONModel {
 		t.Errorf("mixed provider → wire %v, want JSON (google-wire requests degrade to the provider-level key)", got)
 	}
+}
+
+// A provider with its own proxy_url (ADR-180) gets a guaranteed non-nil
+// floor client carrying the LLM request timeout — never the short
+// webFetchProxyTimeout the own proxy client was built with — and the budget
+// transport attaches ON TOP of the pin (order pin → budget preserved), with
+// the own proxy transport beneath.
+func TestProviderEntryFromConfig_OwnProxyFloorAndBudget(t *testing.T) {
+	const llmTimeoutSec = 600
+	ownTransport := &http.Transport{}
+	ownClient := &http.Client{Transport: ownTransport, Timeout: 30 * time.Second}
+	shared := buildLLMHTTPClient(nil, llmTimeoutSec)
+	pc := BuilderProviderConfig{
+		ProviderType: "openai",
+		BaseURL:      "https://llm.lan:8443/v1",
+		Models:       []string{"m"},
+	}
+
+	t.Run("kill-switch off: the non-nil floor carries the LLM timeout", func(t *testing.T) {
+		entry := providerEntryFromConfig("selfhosted", pc, shared, ownClient, llmTimeoutSec,
+			llmBudgetWiring{}, BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
+		if entry.HTTPClient == nil {
+			t.Fatal("HTTPClient = nil, want the guaranteed non-nil floor (the router fallback dials the GLOBAL proxy)")
+		}
+		if entry.HTTPClient.Timeout != llmTimeoutSec*time.Second {
+			t.Errorf("Timeout = %v, want the LLM request timeout %vs (never the webFetch proxy timeout)",
+				entry.HTTPClient.Timeout, llmTimeoutSec)
+		}
+		if entry.HTTPClient.Transport != http.RoundTripper(ownTransport) {
+			t.Errorf("Transport = %T, want the own proxy transport verbatim", entry.HTTPClient.Transport)
+		}
+	})
+
+	t.Run("budget on: armed clone over the own transport", func(t *testing.T) {
+		entry := providerEntryFromConfig("selfhosted", pc, shared, ownClient, llmTimeoutSec,
+			adaptiveWiring(llmbudget.NewBudgetTable(), 0), BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
+		if entry.HTTPClient == nil || entry.HTTPClient.Timeout != 0 {
+			t.Fatalf("Timeout = %v, want 0 (the budget transport arms instead)", entry.HTTPClient.Timeout)
+		}
+		bt, ok := entry.HTTPClient.Transport.(*llmbudget.Transport)
+		if !ok {
+			t.Fatalf("Transport = %T, want *llmbudget.Transport outermost", entry.HTTPClient.Transport)
+		}
+		if bt.Base() != http.RoundTripper(ownTransport) {
+			t.Errorf("transport beneath the budget = %T, want the own proxy transport", bt.Base())
+		}
+	})
+
+	t.Run("budget on with a pin: pinned transport beneath the budget", func(t *testing.T) {
+		pinned := BuilderProviderConfig{ProviderType: "openai", BaseURL: "https://llm.lan:8443/v1", Models: []string{"m"}, TLSFingerprint: pinFixture}
+		entry := providerEntryFromConfig("selfhosted", pinned, shared, ownClient, llmTimeoutSec,
+			adaptiveWiring(llmbudget.NewBudgetTable(), 0), BuilderSubscriptionAuthConfig{}, identityExpand, nil, nil)
+		bt, ok := entry.HTTPClient.Transport.(*llmbudget.Transport)
+		if !ok {
+			t.Fatalf("Transport = %T, want *llmbudget.Transport outermost", entry.HTTPClient.Transport)
+		}
+		ht, ok := bt.Base().(*http.Transport)
+		if !ok || ht.TLSClientConfig == nil || ht.TLSClientConfig.VerifyPeerCertificate == nil {
+			t.Fatalf("transport beneath the budget = %T, want the pinned transport carrying the pin verifier", bt.Base())
+		}
+	})
 }

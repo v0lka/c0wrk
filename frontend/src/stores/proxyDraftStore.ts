@@ -3,29 +3,29 @@ import { create } from 'zustand'
 /**
  * Effective HTTP-proxy state shared between the settings tabs.
  *
- * The per-provider TLS pin is inert while the proxy dials for a provider's
- * host — the proxy is effective AND the host is not on the bypass list
- * (ADR-054) — so the LLM tab has to disable its pin controls the moment the
- * proxy is toggled in the General tab. It cannot learn that by re-reading
- * the backend config for two reasons:
- *
- *  - ProxySettings persists on an 800 ms debounce, so a re-read right after
- *    the toggle returns the STALE persisted value.
- *  - UpdateProxySettings rebuilds the proxy, MCP gateway, router and judge;
- *    a config read racing that rebuild is exactly the contention that freezes
- *    the dialog.
- *
- * So this store holds the DRAFT state — what the user currently sees in the
- * General tab — written synchronously on every edit, before the debounce.
+ * The General tab owns the draft: ProxySettings persists on an 800 ms
+ * debounce, so any consumer re-reading the backend config right after a
+ * toggle would see the STALE persisted value (and UpdateProxySettings
+ * rebuilds the proxy, MCP gateway, router and judge — a config read racing
+ * that rebuild is exactly the contention that freezes the dialog). This
+ * store holds the DRAFT state — what the user currently sees in the General
+ * tab — written synchronously on every edit, before the debounce.
  * "Effective" mirrors proxy.BuildTransport on the Go side: enabled AND a
- * non-empty URL. An enabled-but-empty proxy dials directly, so the pin stays
- * meaningful there and this stays false.
+ * non-empty URL. An enabled-but-empty proxy dials directly, so this stays
+ * false there.
  *
- * The bypass list rides along because the gate is per host: a host on
- * proxy.bypass_list dials directly, so its pin (and the Get probe) applies
- * even while the proxy is on ("bypass re-arms the pin", ADR-054). The list
- * uses the same matching semantics as the Go proxy.BypassMatcher: exact
- * host match, case-insensitive, plus "*.domain.com" wildcard suffixes.
+ * The per-provider TLS pin no longer consumes this state (ADR-180): the pin
+ * applies to proxied connections and the Get probe dials the provider's
+ * effective path, so the LLM tab gates nothing on the proxy anymore. The
+ * store stays up as the synchronous General-tab publication channel — with
+ * its no-op-once-known seed semantics for when the LLM tab mounts first —
+ * for consumers of the live draft posture.
+ *
+ * The bypass list rides along because proxy routing is per host: a host on
+ * proxy.bypass_list dials directly even while the proxy is on ("bypass
+ * re-arms the pin", ADR-054). The list uses the same matching semantics as
+ * the Go proxy.BypassMatcher: exact host match, case-insensitive, plus
+ * "*.domain.com" wildcard suffixes.
  *
  * `active: null` means "not known yet" — nothing has read the proxy config in
  * this dialog session.
@@ -81,47 +81,13 @@ export const useProxyDraftStore = create<ProxyDraftState & ProxyDraftActions>((s
 
 /**
  * Selector for consumers that need a plain boolean: an unknown state is
- * treated as "no proxy", which is the permissive reading — the pin controls
- * stay usable, and the backend still guards the fingerprint RPC.
+ * treated as "no proxy", the permissive reading.
  *
  * Returns a scalar, so it is safe to call directly inside a component
  * (a selector returning a fresh object/array would loop under React 19's
  * useSyncExternalStore reference comparison).
  */
 export const selectProxyActive = (s: ProxyDraftState): boolean => s.active === true
-
-/**
- * Computes the per-provider TLS-pin gate for one base URL (ADR-054): true
- * when the proxy DIALS for that host — the proxy is effective and the host
- * is NOT on the bypass list. `active === null` (unknown) reads as "no
- * proxy": the permissive side, guarded by the backend RPC either way.
- * Call in a component via useMemo over selectProxyActive + the draft list,
- * never inside a Zustand selector (a fresh string[] must not be allocated
- * per render).
- */
-export function pinGatedByProxy(
-  active: boolean | null,
-  bypassList: string[],
-  baseUrl: string | undefined,
-): boolean {
-  if (active !== true) return false
-  const host = hostOf(baseUrl)
-  if (host === '') return true
-  return !isBypassed(host, bypassList)
-}
-
-/** Hostname (no port, no scheme) of a URL, or '' when unparseable/absent. */
-function hostOf(rawUrl: string | undefined): string {
-  if (!rawUrl) return ''
-  try {
-    // A bare "llm.lan:8443" has no scheme and fails URL parsing; that shape
-    // never reaches the gate (the form's Get button already requires a
-    // parseable base URL), so '' → gate closed is the safe default.
-    return new URL(rawUrl).hostname.toLowerCase()
-  } catch {
-    return ''
-  }
-}
 
 /**
  * Same matching semantics as the Go proxy.BypassMatcher: exact host match

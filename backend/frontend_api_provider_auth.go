@@ -42,6 +42,12 @@ type providerAuthState struct {
 	pushMu           sync.Mutex
 	pushSeq          uint64
 	pushInstalledSeq uint64
+	// pushedProxyURL mirrors the instance proxy_url the manager's current
+	// token-endpoint client was built from ("" = the global posture).
+	// Guarded by mu; written by pushProviderManagerProxyClientLocked, read
+	// by syncProviderAuthRegistries to re-push only when a save changed the
+	// URL. Typed instances carry no TLS pin — only routing (ADR-180).
+	pushedProxyURL string
 
 	manager   providerAuthManager
 	initError string
@@ -200,9 +206,23 @@ type providerAuthDescriptor struct {
 	displayName string
 	profile     func() providerauth.Profile
 	authMode    func() string
+	// proxyURL reads the instance's live config proxy_url (ADR-180): empty
+	// = the global proxy posture applies to this instance's auth traffic,
+	// set = the URL is the instance's ONLY dial path. Nil reads as ""
+	// (descriptors a test double assembled by hand).
+	proxyURL func() string
 	// notifySignedOut publishes cancelled so account-scoped UI state is invalidated.
 	notifySignedOut bool
 	emit            func(providerAuthEvent)
+}
+
+// instanceProxyURL resolves the descriptor's per-instance proxy URL,
+// treating a nil closure as the inherit-global posture.
+func (d providerAuthDescriptor) instanceProxyURL() string {
+	if d.proxyURL == nil {
+		return ""
+	}
+	return d.proxyURL()
 }
 
 type providerAuthEvent struct {
@@ -313,7 +333,7 @@ func (f *FrontendAPI) restoreProviderAuthState(state *providerAuthState, desc pr
 			return providerauth.NewTokenManager(providerauth.ManagerConfig{
 				Profile:    desc.profile(),
 				Store:      providerauth.NewKeyringSecretStore(),
-				HTTPClient: f.providerAuthOutboundHTTPClient(30 * time.Second),
+				HTTPClient: f.providerAuthInstanceOutboundHTTPClient(30*time.Second, desc.instanceProxyURL()),
 				Logger:     f.log(),
 				AgentDir:   f.agentDir,
 			})
@@ -369,7 +389,7 @@ func (f *FrontendAPI) restoreProviderAuthState(state *providerAuthState, desc pr
 		restoreWarning = wm.LoadWarning()
 	}
 	state.mu.Lock()
-	f.pushProviderManagerProxyClientLocked(state)
+	f.pushProviderManagerProxyClientLocked(state, desc)
 	if restoreWarning != "" {
 		state.lastError = restoreWarning
 		f.log().Warn(desc.displayName+" subscription auth restored with a problem", "instance", state.instance, "warning", restoreWarning)
@@ -811,9 +831,67 @@ func (f *FrontendAPI) providerAuthOutboundHTTPClient(timeout time.Duration) *htt
 	return client
 }
 
-// pushProviderManagerProxyClientLocked refreshes the token-endpoint client.
+// providerAuthGlobalTLSCertDir resolves the live global proxy posture's
+// tls_cert_dir (env references expanded at use time, like every read of the
+// global proxy config).
+func (f *FrontendAPI) providerAuthGlobalTLSCertDir() string {
+	f.configMu.RLock()
+	defer f.configMu.RUnlock()
+	if f.config == nil {
+		return ""
+	}
+	return config.ExpandEnvVars(f.config.Proxy.TLSCertDir)
+}
+
+// providerAuthInstanceOutboundHTTPClient builds the outbound client one
+// typed instance's auth traffic rides (ADR-180). A non-empty
+// instanceProxyURL is the instance's ONLY dial path: the global proxy
+// posture (enabled, URL, bypass list) is ignored for such an instance and
+// the process environment's proxy variables are neither consulted nor
+// exported — the transport pins its own Proxy function, so routing goes
+// strictly through the instance URL. Only the global tls_cert_dir still
+// applies: trust anchors are machine posture, not routing. An empty
+// instanceProxyURL keeps the historical behavior — the global posture of
+// providerAuthOutboundHTTPClient, identical byte for byte.
+func (f *FrontendAPI) providerAuthInstanceOutboundHTTPClient(timeout time.Duration, instanceProxyURL string) *http.Client {
+	proxyURL := config.ExpandEnvVars(instanceProxyURL)
+	if proxyURL == "" {
+		return f.providerAuthOutboundHTTPClient(timeout)
+	}
+	cfg := proxy.Config{
+		Enabled:    true,
+		URL:        proxyURL,
+		TLSCertDir: f.providerAuthGlobalTLSCertDir(),
+	}
+	client, err := proxy.BuildClient(cfg, timeout, f.log())
+	if err != nil {
+		// ADR-180, fail-closed: the instance proxy_url is the ONLY dial path
+		// of this client — silently riding a direct (or global) client would
+		// defeat the strict routing the operator configured. The refusal
+		// travels WITH the client: every request fails with the build reason
+		// until the posture builds again.
+		f.log().Warn("failed to build the subscription-auth outbound proxy client from the instance proxy_url; auth traffic refuses to dial until it builds",
+			"error", err)
+		return core.MisconfiguredProxyClient(err, timeout)
+	}
+	if client == nil {
+		// Unreachable under BuildClient's contract ((nil, nil) only for a
+		// disabled/empty posture); a drift here must fail closed, not dial
+		// direct — same refusal shape as the build-error branch above.
+		err := errors.New("proxy.BuildClient returned no client for an enabled instance proxy_url")
+		f.log().Warn("instance proxy_url client contract violated; auth traffic refuses to dial until it resolves", "error", err)
+		return core.MisconfiguredProxyClient(err, timeout)
+	}
+	return client
+}
+
+// pushProviderManagerProxyClientLocked refreshes the token-endpoint client
+// from the instance's live proxy posture (ADR-180: an instance proxy_url
+// rides its own URL, everyone else the global posture) and records the URL
+// the installed client was built from, so a config save that changed it can
+// re-push (syncProviderAuthRegistries).
 // Caller holds state.mu; installation runs outside it and preserves sequence.
-func (f *FrontendAPI) pushProviderManagerProxyClientLocked(state *providerAuthState) {
+func (f *FrontendAPI) pushProviderManagerProxyClientLocked(state *providerAuthState, desc providerAuthDescriptor) {
 	m := state.manager
 	if m == nil {
 		return
@@ -822,7 +900,9 @@ func (f *FrontendAPI) pushProviderManagerProxyClientLocked(state *providerAuthSt
 	if !ok {
 		return
 	}
-	client := f.providerAuthOutboundHTTPClient(30 * time.Second)
+	instanceURL := desc.instanceProxyURL()
+	client := f.providerAuthInstanceOutboundHTTPClient(30*time.Second, instanceURL)
+	state.pushedProxyURL = instanceURL
 	state.pushSeq++
 	seq := state.pushSeq
 	state.mu.Unlock()

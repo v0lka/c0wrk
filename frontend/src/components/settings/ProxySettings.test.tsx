@@ -148,6 +148,26 @@ describe('ProxySettings → proxyDraftStore', () => {
     expect(container.textContent).not.toContain('Supports wildcards')
     expect(container.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
   })
+
+  // The backend keeps the persisted URL only when the incoming value equals
+  // the EXACT mask GetConfig served (UpdateProxySettings); a partially
+  // edited masked URL would be stored verbatim, turning the asterisks into
+  // the real password. The field shows the mask as-is, so the warning must
+  // tell the operator to re-type the whole URL — the same contract the
+  // per-provider proxy field documents (ADR-180).
+  it('warns that the masked URL must be re-entered in full', async () => {
+    await renderProxySettings({ enabled: true, url: 'http://user:%2A%2A%2A@proxy.lan:3128', bypass_list: ['localhost'], tls_cert_dir: '' })
+    expect(container.querySelector('[data-testid="proxy-mask-warning"]')).not.toBeNull()
+    expect(container.textContent).toContain('re-type the whole URL')
+
+    typeInto(urlInput(), 'http://user:real-secret@proxy.lan:3128')
+    expect(container.querySelector('[data-testid="proxy-mask-warning"]')).toBeNull()
+  })
+
+  it('does not warn while the URL carries no credential mask', async () => {
+    await renderProxySettings({ enabled: true, url: 'http://proxy.lan:3128', bypass_list: ['localhost'], tls_cert_dir: '' })
+    expect(container.querySelector('[data-testid="proxy-mask-warning"]')).toBeNull()
+  })
 })
 
 describe('ProxySettings settings search', () => {

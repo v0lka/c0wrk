@@ -165,6 +165,7 @@ func (f *FrontendAPI) buildLLMResponse() ConfigLLMResponse {
 			AutoRetrySeconds: inst.AutoRetrySeconds,
 			APIKey:           maskAPIKey(inst.APIKey),
 			Models:           inst.Models,
+			ProxyURL:         proxy.MaskURL(inst.ProxyURL),
 		}
 	}
 	for name, inst := range f.config.LLM.ChatGPT {
@@ -172,6 +173,7 @@ func (f *FrontendAPI) buildLLMResponse() ConfigLLMResponse {
 			AutoRetrySeconds: inst.AutoRetrySeconds,
 			APIKey:           maskAPIKey(inst.APIKey),
 			Models:           inst.Models,
+			ProxyURL:         proxy.MaskURL(inst.ProxyURL),
 			AuthMode:         chatGPTAuthModeOrAPIKey(inst.Auth.Mode),
 		}
 	}
@@ -180,6 +182,7 @@ func (f *FrontendAPI) buildLLMResponse() ConfigLLMResponse {
 			AutoRetrySeconds: inst.AutoRetrySeconds,
 			APIKey:           maskAPIKey(inst.APIKey),
 			Models:           inst.Models,
+			ProxyURL:         proxy.MaskURL(inst.ProxyURL),
 			AuthMode:         kimiAuthModeOrAPIKey(inst.Auth.Mode),
 			AuthRegion:       kimiAuthRegionOrGlobal(inst.Auth.Region),
 		}
@@ -200,6 +203,7 @@ func (f *FrontendAPI) buildLLMResponse() ConfigLLMResponse {
 			BaseURL:          cfg.BaseURL,
 			Models:           cfg.Models,
 			TLSFingerprint:   cfg.TLSFingerprint,
+			ProxyURL:         proxy.MaskURL(cfg.ProxyURL),
 			AutoRetrySeconds: cfg.AutoRetrySeconds,
 			TimeoutClass:     cfg.TimeoutClass,
 		}
@@ -213,6 +217,7 @@ func (f *FrontendAPI) buildLLMResponse() ConfigLLMResponse {
 			BaseURL:          cfg.BaseURL,
 			Models:           cfg.Models,
 			TLSFingerprint:   cfg.TLSFingerprint,
+			ProxyURL:         proxy.MaskURL(cfg.ProxyURL),
 			AutoRetrySeconds: cfg.AutoRetrySeconds,
 			TimeoutClass:     cfg.TimeoutClass,
 		}
@@ -345,6 +350,7 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 			newMap[name] = config.AnthropicConfig{
 				APIKey:             apiKey,
 				Models:             resolveModels(aReq.Models, existing.Models, exists),
+				ProxyURL:           resolveProxyURL(aReq.ProxyURL, existing.ProxyURL, exists),
 				OutputTokenReserve: existing.OutputTokenReserve,
 				AutoRetrySeconds:   resolveAutoRetrySeconds(aReq.AutoRetrySeconds, existing.AutoRetrySeconds, exists),
 			}
@@ -377,6 +383,7 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 				BaseURL:            ocReq.BaseURL,
 				Models:             resolveModels(ocReq.Models, existing.Models, exists),
 				TLSFingerprint:     resolveTLSFingerprint(ocReq.TLSFingerprint, existing.TLSFingerprint, exists),
+				ProxyURL:           resolveProxyURL(ocReq.ProxyURL, existing.ProxyURL, exists),
 				OutputTokenReserve: outputReserve,
 				AutoRetrySeconds:   resolveAutoRetrySeconds(ocReq.AutoRetrySeconds, existing.AutoRetrySeconds, exists),
 				TimeoutClass:       resolveTimeoutClass(ocReq.TimeoutClass, existing.TimeoutClass, exists),
@@ -408,6 +415,7 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 				BaseURL:            acReq.BaseURL,
 				Models:             resolveModels(acReq.Models, existing.Models, exists),
 				TLSFingerprint:     resolveTLSFingerprint(acReq.TLSFingerprint, existing.TLSFingerprint, exists),
+				ProxyURL:           resolveProxyURL(acReq.ProxyURL, existing.ProxyURL, exists),
 				OutputTokenReserve: outputReserve,
 				AutoRetrySeconds:   resolveAutoRetrySeconds(acReq.AutoRetrySeconds, existing.AutoRetrySeconds, exists),
 				TimeoutClass:       resolveTimeoutClass(acReq.TimeoutClass, existing.TimeoutClass, exists),
@@ -428,6 +436,7 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 				APIKey:             apiKey,
 				Models:             resolveModels(cReq.Models, existing.Models, exists),
 				Auth:               existing.Auth,
+				ProxyURL:           resolveProxyURL(cReq.ProxyURL, existing.ProxyURL, exists),
 				OutputTokenReserve: existing.OutputTokenReserve,
 				AutoRetrySeconds:   resolveAutoRetrySeconds(cReq.AutoRetrySeconds, existing.AutoRetrySeconds, exists),
 			}
@@ -451,6 +460,7 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 				APIKey:             apiKey,
 				Models:             resolveModels(kReq.Models, existing.Models, exists),
 				Auth:               existing.Auth,
+				ProxyURL:           resolveProxyURL(kReq.ProxyURL, existing.ProxyURL, exists),
 				OutputTokenReserve: existing.OutputTokenReserve,
 				AutoRetrySeconds:   resolveAutoRetrySeconds(kReq.AutoRetrySeconds, existing.AutoRetrySeconds, exists),
 			}
@@ -656,6 +666,17 @@ func (f *FrontendAPI) UpdateLLMConfig(req LLMFullConfigRequest) error {
 		if err := config.ValidateProviderTimeoutClass(name, ac.TimeoutClass); err != nil {
 			f.configMu.Unlock()
 			return fmt.Errorf("invalid LLM configuration: %w%s", err, remedy(name))
+		}
+	}
+
+	// Per-provider proxy_url shape (ADR-180): the shared single gate over
+	// the canonical enumeration — Save does not run validate, so this
+	// boundary must re-check exactly like timeout_class above; shadowed
+	// compatible records stay invisible here the same way.
+	for _, p := range candidate.GetAllProviderConfigs() {
+		if err := config.ValidateProviderProxyURL(p.Name, p.ProxyURL); err != nil {
+			f.configMu.Unlock()
+			return fmt.Errorf("invalid LLM configuration: %w%s", err, remedy(p.Name))
 		}
 	}
 
@@ -942,24 +963,43 @@ func (f *FrontendAPI) syncProviderAuthRegistries() {
 	dropVanished(&f.kimiAuths, kimiNames, "Kimi")
 	for _, name := range chatgptNames {
 		st := f.chatgptAuths.ensure(name)
+		desc := f.chatGPTAuthDescriptor(name)
 		// Refresh the captured auth mode: the sync runs after every save,
 		// so a mid-restore mode flip leaves the restore's vanish branch the
 		// mode the config actually carried, not the pre-flip one.
-		mode := f.chatGPTAuthDescriptor(name).authMode()
+		mode := desc.authMode()
 		st.mu.Lock()
 		st.authMode = mode
+		// A save that changed the instance's proxy_url must re-point the
+		// live manager's token-endpoint client (ADR-180): the client is
+		// built at push time, so only changed-URL instances pay a rebuild,
+		// and a save that touches no proxy knob re-pushes nothing — every
+		// unchanged manager's client stays exactly as it was.
+		proxyChanged := st.pushedProxyURL != desc.instanceProxyURL()
 		st.mu.Unlock()
-		f.restoreProviderAuthState(st, f.chatGPTAuthDescriptor(name), func() bool {
+		if proxyChanged {
+			st.mu.Lock()
+			f.pushProviderManagerProxyClientLocked(st, desc)
+			st.mu.Unlock()
+		}
+		f.restoreProviderAuthState(st, desc, func() bool {
 			return f.chatgptAuths.owns(name, st)
 		})
 	}
 	for _, name := range kimiNames {
 		st := f.kimiAuths.ensure(name)
-		mode := f.kimiAuthDescriptor(name).authMode()
+		desc := f.kimiAuthDescriptor(name)
+		mode := desc.authMode()
 		st.mu.Lock()
 		st.authMode = mode
+		proxyChanged := st.pushedProxyURL != desc.instanceProxyURL()
 		st.mu.Unlock()
-		f.restoreProviderAuthState(st, f.kimiAuthDescriptor(name), func() bool {
+		if proxyChanged {
+			st.mu.Lock()
+			f.pushProviderManagerProxyClientLocked(st, desc)
+			st.mu.Unlock()
+		}
+		f.restoreProviderAuthState(st, desc, func() bool {
 			return f.kimiAuths.owns(name, st)
 		})
 	}
@@ -1247,16 +1287,18 @@ func (f *FrontendAPI) UpdateProxySettings(settings ProxySettingsRequest) error {
 		}
 	}
 
-	// Every auth instance's token-endpoint client rides the same effective
-	// proxy, even when the rebuild above failed. Nil managers are skipped.
+	// Every auth instance's token-endpoint client rides its effective
+	// proxy posture (ADR-180: an instance proxy_url its own URL, everyone
+	// else the global posture), even when the rebuild above failed. Nil
+	// managers are skipped.
 	for _, state := range f.chatgptAuths.all() {
 		state.mu.Lock()
-		f.pushProviderManagerProxyClientLocked(state)
+		f.pushProviderManagerProxyClientLocked(state, f.chatGPTAuthDescriptor(state.instance))
 		state.mu.Unlock()
 	}
 	for _, state := range f.kimiAuths.all() {
 		state.mu.Lock()
-		f.pushProviderManagerProxyClientLocked(state)
+		f.pushProviderManagerProxyClientLocked(state, f.kimiAuthDescriptor(state.instance))
 		state.mu.Unlock()
 	}
 
@@ -2451,30 +2493,49 @@ func (f *FrontendAPI) ListProviderModels(req ListProviderModelsRequest) (Provide
 // GetProviderTLSCertificate dials the provider's endpoint and returns the
 // SPKI fingerprint it currently presents — handshake only, no HTTP, no API
 // key, verification deliberately skipped (the fingerprint IS the payload) —
-// unconditional with respect to any configured pin. The draft base_url wins
-// over the persisted one (${VAR} expanded like every dial path). The probe
-// dials DIRECTLY, so an effective, non-bypassed proxy is refused up front
-// (the pin would be inert); snapshotted under configMu.RLock, released
-// before the handshake. See specs/decisions/054-per-provider-tls-pinning.md.
+// unconditional with respect to any configured pin. The draft base_url and
+// draft proxy_url win over the persisted ones (${VAR} expanded like every
+// dial path). The probe follows the EFFECTIVE dial path (ADR-180): a
+// provider proxy_url — draft first, then persisted — carries a CONNECT
+// tunnel strictly (no bypass list); otherwise the global proxy carries the
+// tunnel unless the host is bypassed, in which case — and whenever no proxy
+// is effective — the probe dials directly as before, so the fingerprint it
+// returns is exactly what a saved pin will be verified against. The raw
+// per-provider value — draft or persisted — passes the same
+// ValidateProviderProxyURL gate the save boundary enforces, so the probe
+// never blesses a URL a save would reject; ${VAR} references pass the gate
+// and expand here like on the dial path. Snapshotted
+// under configMu.RLock, released before the handshake. See
+// specs/decisions/054-per-provider-tls-pinning.md and
+// specs/decisions/180-per-provider-proxy.md.
 func (f *FrontendAPI) GetProviderTLSCertificate(req GetProviderTLSCertificateRequest) (TLSCertificateResponse, error) {
 	if req.Provider == "" {
 		return TLSCertificateResponse{}, errors.New("provider is required")
 	}
 
 	f.configMu.RLock()
-	// Effective proxy state mirrors proxy.BuildTransport: enabled AND a URL
-	// must both be set; an enabled-but-empty proxy dials directly, so the pin
-	// stays meaningful there.
-	proxyEnabled := f.config != nil && f.config.Proxy.Enabled && f.config.Proxy.URL != ""
 	var bypass proxy.BypassMatcher
-	var persisted string
+	var tlsCertDir, globalProxyURL, persistedBaseURL, persistedProxyURL string
 	if f.config != nil {
 		bypass = proxy.NewBypassMatcher(f.config.Proxy.BypassList)
-		// The canonical provider list carries the raw (env-var) base URL; the
-		// expander resolves it below.
+		// Expanded at use time like every other env-referenced dial-path
+		// input (the persisted value stays raw) — the proxied leg trusts the
+		// pool this dir defines, so "${CERTS}" must resolve before
+		// probeProxyCAPool loads it.
+		tlsCertDir = config.ExpandEnvVars(f.config.Proxy.TLSCertDir)
+		// The global posture mirrors proxy.BuildTransport: enabled AND a URL
+		// must both be set; an enabled-but-empty proxy dials directly.
+		if f.config.Proxy.Enabled {
+			// Expanded like every dial-path input: the probe must parse the
+			// same URL the runtime client dials, credentials included.
+			globalProxyURL = config.ExpandEnvVars(f.config.Proxy.URL)
+		}
+		// The canonical provider list carries the raw (env-var) URLs; the
+		// expander resolves them below.
 		for _, p := range f.config.LLM.GetAllProviderConfigs() {
 			if p.Name == req.Provider {
-				persisted = p.BaseURL
+				persistedBaseURL = p.BaseURL
+				persistedProxyURL = p.ProxyURL
 				break
 			}
 		}
@@ -2484,25 +2545,58 @@ func (f *FrontendAPI) GetProviderTLSCertificate(req GetProviderTLSCertificateReq
 
 	raw := req.BaseURL
 	if raw == "" {
-		raw = persisted
+		raw = persistedBaseURL
 	}
 	if raw == "" {
 		return TLSCertificateResponse{}, fmt.Errorf("provider %q has no base URL configured", req.Provider)
 	}
 	// ${VAR} expansion — every dial path's treatment; a persisted
-	// "${LLM_BASE_URL}" would otherwise fail url.Parse inside FetchFingerprint.
+	// "${LLM_BASE_URL}" would otherwise fail url.Parse inside the probe.
 	raw = config.ExpandEnvVars(raw)
 
-	if proxyEnabled {
-		// The bypass decision must use the same URL the probe will dial —
-		// the draft wins over the persisted base_url, like every dial path.
-		bypassed := bypass.Matches(llmtls.TargetHost(raw))
-		if !bypassed {
-			return TLSCertificateResponse{}, errors.New("TLS fingerprint fetching is unavailable while an HTTP proxy is enabled (Settings → General → HTTP Proxy): the pin does not apply to proxied connections. Disable the proxy, or add this host to the proxy bypass list, to pin this server's certificate")
+	// Effective proxy (ADR-180): the provider's own proxy_url — the draft
+	// wins over the persisted one — routes the probe strictly (no bypass
+	// list); without one the global posture applies, bypass-aware. The
+	// draft rides the same pointer sentinel the listing request uses: nil
+	// = persisted (the default), non-nil verbatim — an explicit "" means
+	// the operator cleared the field, so the probe must not resurrect the
+	// persisted URL.
+	providerProxy := persistedProxyURL
+	if req.ProxyURL != nil {
+		providerProxy = *req.ProxyURL
+	}
+	// The probe proves the dial path a save would persist, so the raw
+	// per-provider value — draft or persisted — passes the same
+	// ValidateProviderProxyURL gate the save boundary enforces: a scheme-less
+	// spelling fails the probe with the save's exact error instead of
+	// blessing a URL no save could accept (ADR-180 decision 4). ${VAR}
+	// references pass the gate and expand below, like on the dial path. No
+	// TrimSpace: the save gate judges the raw spelling, so the probe must
+	// too — a whitespace-padded draft is rejected here exactly as the save
+	// would reject it.
+	if providerProxy != "" {
+		if err := config.ValidateProviderProxyURL(req.Provider, providerProxy); err != nil {
+			return TLSCertificateResponse{}, err
 		}
 	}
+	effectiveProxy := config.ExpandEnvVars(providerProxy)
+	if effectiveProxy == "" && globalProxyURL != "" &&
+		!bypass.Matches(llmtls.TargetHost(raw)) {
+		// The bypass decision must use the same URL the probe will dial —
+		// the draft wins over the persisted base_url, like every dial path.
+		effectiveProxy = globalProxyURL
+	}
 
-	fp, err := llmtls.FetchFingerprint(context.Background(), raw, f.log())
+	var (
+		fp  string
+		err error
+	)
+	if effectiveProxy != "" {
+		fp, err = probeTLSCertificateThroughProxy(context.Background(), raw,
+			proxy.Config{Enabled: true, URL: effectiveProxy, TLSCertDir: tlsCertDir}, f.log())
+	} else {
+		fp, err = llmtls.FetchFingerprint(context.Background(), raw, f.log())
+	}
 	if err != nil {
 		return TLSCertificateResponse{}, fmt.Errorf("fetching certificate fingerprint from %q: %w", raw, err)
 	}
@@ -2515,6 +2609,34 @@ func (f *FrontendAPI) GetProviderTLSCertificate(req GetProviderTLSCertificateReq
 // See specs/contracts/desktop-frontend.md.
 func resolveTLSFingerprint(requested *string, persisted string, providerExists bool) string {
 	if requested != nil {
+		return *requested
+	}
+	if providerExists {
+		return persisted
+	}
+	return ""
+}
+
+// resolveProxyURL applies the pointer sentinel for the per-provider proxy
+// override (ADR-180): nil keeps the persisted URL (a debounced partial save
+// must not silently clear it). A non-nil value equal to the MASK GetConfig
+// served for this entry keeps the persisted URL too — the frontend
+// round-trips the displayed form when only another field is edited, and
+// storing it would corrupt the credentials into "***". The comparison is
+// against the mask of THIS entry's persisted value: MaskURL("") is "", so an
+// explicit "" still clears (returning the provider to the global proxy
+// posture), exactly like UpdateProxySettings. Any other non-nil value
+// applies verbatim; the applied value's shape is gated by
+// config.ValidateProviderProxyURL before commit. A FRESH provider name has
+// nothing to keep, so a masked spelling arriving under one flows through
+// verbatim (the UI must re-collect the password on rename — same contract
+// as the round-tripped display URL the global proxy field documents).
+// See specs/contracts/desktop-frontend.md.
+func resolveProxyURL(requested *string, persisted string, providerExists bool) string {
+	if requested != nil {
+		if providerExists && *requested == proxy.MaskURL(persisted) {
+			return persisted
+		}
 		return *requested
 	}
 	if providerExists {
@@ -2651,6 +2773,11 @@ func applyListProviderModelsOverrides(cfg *core.BuilderConfig, req ListProviderM
 	// non-nil value applies verbatim, so an explicit draft "" wins.
 	tlsFingerprint := resolveTLSFingerprint(req.TLSFingerprint, existing.TLSFingerprint, exists)
 
+	// Draft proxy override (ADR-180): the same sentinel shape — nil keeps
+	// the saved value (possibly empty = the global posture), non-nil applies
+	// verbatim so the listing dials the path the form shows.
+	proxyURL := resolveProxyURL(req.ProxyURL, existing.ProxyURL, exists)
+
 	if !exists && baseURL == "" {
 		// Frontend contract: typed instances leave the request type empty
 		// (the transport is derived from the addressed instance) while
@@ -2673,6 +2800,7 @@ func applyListProviderModelsOverrides(cfg *core.BuilderConfig, req ListProviderM
 		BaseURL:            baseURL,
 		Models:             existing.Models,
 		TLSFingerprint:     tlsFingerprint,
+		ProxyURL:           proxyURL,
 		OutputTokenReserve: existing.OutputTokenReserve,
 	}
 	return nil

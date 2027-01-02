@@ -45,6 +45,14 @@ func (f *FrontendAPI) chatGPTAuthDescriptor(instance string) providerAuthDescrip
 			}
 			return chatGPTAuthModeOrAPIKey(f.config.LLM.ChatGPT[instance].Auth.Mode)
 		},
+		proxyURL: func() string {
+			f.configMu.RLock()
+			defer f.configMu.RUnlock()
+			if f.config == nil {
+				return ""
+			}
+			return f.config.LLM.ChatGPT[instance].ProxyURL
+		},
 		emit: func(event providerAuthEvent) {
 			f.emitChatGPTAuthState(ChatGPTAuthEventData{
 				Instance: instance,

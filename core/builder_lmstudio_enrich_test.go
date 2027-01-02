@@ -407,10 +407,10 @@ func TestLookupOpenAIProviderBaseURL(t *testing.T) {
 		ExpandEnvVars: expand,
 	}
 
-	if base, key, _, ok := lookupOpenAIProviderBaseURL(cfg, "qwen2.5-coder-7b", expand); !ok {
+	if _, pc, base, ok := lookupOpenAIProviderBaseURL(cfg, "qwen2.5-coder-7b", expand); !ok {
 		t.Error("expected match for local openai model")
-	} else if base != "http://127.0.0.1:1234/v1" || key != "lm-key" {
-		t.Errorf("wrong provider resolved: base=%q key=%q", base, key)
+	} else if base != "http://127.0.0.1:1234/v1" || expand(pc.APIKey) != "lm-key" {
+		t.Errorf("wrong provider resolved: base=%q key=%q", base, expand(pc.APIKey))
 	}
 
 	// Variant B: a public-host OpenAI provider now MATCHES (it is probed; the

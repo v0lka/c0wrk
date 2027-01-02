@@ -493,7 +493,9 @@ describe('LLMSettings multi-instance typed providers', () => {
       expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(1)
       const req = mocks.updateLLMConfig.mock.calls[0]![0] as Record<string, Record<string, Record<string, unknown>>>
       expect(Object.keys(req.chatgpt ?? {}).sort()).toEqual(['chatgpt', 'work'])
-      expect(req.chatgpt?.work).toEqual({ api_key: '', models: [] })
+      // The entry carries the ADR-180 proxy keep sentinel: the add flow
+      // starts the provider with an untouched (null) proxy field.
+      expect(req.chatgpt?.work).toEqual({ api_key: '', models: [], proxy_url: null })
       // Typed entries carry no base_url / TLS pin.
       expect(req.chatgpt?.work).not.toHaveProperty('base_url')
       expect(req.chatgpt?.work).not.toHaveProperty('tls_fingerprint')
@@ -797,6 +799,8 @@ describe('LLMSettings add-provider form (one button + Type dropdown)', () => {
         models: [],
         base_url: 'http://localhost:11434/v1',
         tls_fingerprint: '',
+        // ADR-180: the add flow starts with the untouched (null) keep sentinel.
+        proxy_url: null,
       })
     })
     expect(container.textContent).toContain('OpenAI-compatible providers')
@@ -804,9 +808,9 @@ describe('LLMSettings add-provider form (one button + Type dropdown)', () => {
   })
 })
 
-// --- Per-provider TLS pin gate (ADR-054) ---
+// --- Per-provider TLS pin (ADR-054) and proxy override (ADR-180) ---
 
-describe('LLMSettings TLS pin proxy gate', () => {
+describe('LLMSettings TLS pin and proxy override', () => {
   const pin = 'k3J9vQ1Z0mF7hD2xS8pL4wR6tY5uI3oP1aE9cX0bN7g='
 
   beforeEach(() => {
@@ -885,11 +889,11 @@ describe('LLMSettings TLS pin proxy gate', () => {
     expect(getButton()?.disabled).toBe(false)
   })
 
-  // The whole point of the draft store: the General tab toggles the proxy and
-  // an ALREADY-MOUNTED LLM tab must react, with no dialog reload and no extra
-  // config read (a re-read would be stale behind the 800 ms debounce, and
-  // would contend with the proxy rebuild).
-  it('disables the pin section when the proxy is toggled on elsewhere, without re-reading the config', async () => {
+  // ADR-180 removed the frontend pin gate: the pin applies to proxied
+  // connections and the Get probe dials the provider's effective path, so a
+  // proxy toggled elsewhere changes nothing in the LLM tab — and no config
+  // re-read happens either way (nothing here consumes the draft store).
+  it('keeps the pin section usable when the proxy is toggled on elsewhere, without re-reading the config', async () => {
     await renderSettings()
     await expandProvider()
     expect(fingerprintInput()?.disabled).toBe(false)
@@ -900,31 +904,12 @@ describe('LLMSettings TLS pin proxy gate', () => {
     })
     await flush()
 
-    expect(fingerprintInput()?.disabled).toBe(true)
-    expect(getButton()?.disabled).toBe(true)
-    // The gated state's one-line explanation renders, with the full
-    // remediation behind the trailing "?" affordance's tooltip.
-    expect(container.textContent).toContain('Unavailable while the proxy dials for this host')
-    expect(container.querySelector('button[data-testid="setting-hint"]')).not.toBeNull()
+    expect(fingerprintInput()?.disabled).toBe(false)
+    expect(getButton()?.disabled).toBe(false)
     expect(mocks.getConfig.mock.calls.length).toBe(readsBefore)
   })
 
-  it('re-enables the pin section when the proxy is turned back off', async () => {
-    await renderSettings()
-    await expandProvider()
-
-    await act(async () => { useProxyDraftStore.getState().setActive(true) })
-    await flush()
-    expect(fingerprintInput()?.disabled).toBe(true)
-
-    await act(async () => { useProxyDraftStore.getState().setActive(false) })
-    await flush()
-    expect(fingerprintInput()?.disabled).toBe(false)
-    // The persisted pin was preserved throughout and re-arms.
-    expect(fingerprintInput()?.value).toBe(pin)
-  })
-
-  it('starts disabled when the loaded config already has an effective proxy', async () => {
+  it('starts usable even when the loaded config already has an effective proxy', async () => {
     mocks.getConfig.mockResolvedValue({
       loaded: true,
       proxy: { enabled: true, url: 'http://proxy.lan:3128', bypass_list: [], tls_cert_dir: '' },
@@ -941,11 +926,11 @@ describe('LLMSettings TLS pin proxy gate', () => {
     await renderSettings()
     await expandProvider()
 
-    expect(fingerprintInput()?.disabled).toBe(true)
-    expect(getButton()?.disabled).toBe(true)
+    expect(fingerprintInput()?.disabled).toBe(false)
+    expect(getButton()?.disabled).toBe(false)
   })
 
-  it('shows no pin section for the fixed anthropic provider', async () => {
+  it('shows no pin section for the fixed anthropic provider, but does show the proxy override', async () => {
     await renderSettings()
     const header = Array.from(container.querySelectorAll('button')).find((b) =>
       /^Anthropic\d+ models? enabled$/.test((b.textContent ?? '').trim()),
@@ -969,6 +954,9 @@ describe('LLMSettings TLS pin proxy gate', () => {
     const inputs = container.querySelectorAll('input[placeholder*="SPKI DER"]')
     expect(inputs).toHaveLength(0)
     expect(container.textContent).not.toContain('Pin TLS certificate')
+    // ADR-180: the proxy override is present for the fixed family too.
+    expect(container.querySelector('input[placeholder^="http://user:password@proxy"]')).not.toBeNull()
+    expect(container.textContent).toContain('Empty = follow the global HTTP proxy')
   })
 })
 

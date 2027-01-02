@@ -145,6 +145,8 @@ Warnings are appended in stage order, so `config_errors` is deterministic.
 
 Locking is two-tier by contract: `saveMu` serializes whole save sequences (mutation → persist → propagate never interleave between two callers), while `configMu` covers only candidate validation, the in-memory mutation, the atomic write, and snapshotting. Rebuilds and other fallible propagation run outside `configMu` on a fresh snapshot, because a queued writer would otherwise freeze every `GetConfig`/settings read for the rebuild's duration.
 
+Keys both frontiers accept carry their gate twice: a shape-gated key such as `llm.<provider>.proxy_url` ([ADR-180](../decisions/180-per-provider-proxy.md)) or `timeout_class` ([ADR-071](../decisions/071-adaptive-llm-request-budgets.md)) is validated by the load path's `validate()` **and** re-validated on the `UpdateLLMConfig` candidate before the in-memory commit — `config.Save` itself persists without validate, so each save RPC re-runs the section gate that the load pipeline would otherwise be the only enforcement point for.
+
 ## Invariants
 
 - `~/.c0wrk/config.yaml` is the only configuration document the process loads; the process working directory is never a configuration source (a directory-planted file would otherwise contribute MCP commands, security policies, and provider endpoints).

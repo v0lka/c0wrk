@@ -90,7 +90,7 @@ describe('useLLMConfig default replacement', () => {
     expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(1)
     expect(mocks.updateLLMConfig).toHaveBeenCalledWith({
       default_model: 'anthropic/new-model',
-      anthropic: { anthropic: { api_key: '', models: ['new-model'] } },
+      anthropic: { anthropic: { api_key: '', models: ['new-model'], proxy_url: null } },
       chatgpt: {},
       kimi: {},
       openai_compatible: {},
@@ -131,7 +131,7 @@ describe('useLLMConfig default replacement', () => {
       default_model: 'custom/org/model-a',
       // The typed instance carries no tls_fingerprint — only compatible
       // providers store a pin (ADR-054).
-      anthropic: { anthropic: { api_key: '', models: [] } },
+      anthropic: { anthropic: { api_key: '', models: [], proxy_url: null } },
       chatgpt: {},
       kimi: {},
       openai_compatible: {
@@ -140,6 +140,7 @@ describe('useLLMConfig default replacement', () => {
           base_url: 'https://api.example.com/v1',
           models: ['org/model-a'],
           tls_fingerprint: '',
+          proxy_url: null,
         },
       },
       anthropic_compatible: {},
@@ -237,7 +238,7 @@ describe('useLLMConfig multi-instance typed sections', () => {
     const req = mocks.updateLLMConfig.mock.calls[0]![0] as Record<string, Record<string, unknown>>
     expect(Object.keys(req.chatgpt ?? {})).toEqual(['chatgpt'])
     // The surviving instance round-trips verbatim.
-    expect(req.chatgpt?.chatgpt).toEqual({ api_key: '', models: ['gpt-5'], auth_mode: 'api_key' })
+    expect(req.chatgpt?.chatgpt).toEqual({ api_key: '', models: ['gpt-5'], auth_mode: 'api_key', proxy_url: null })
   })
 
   it('hides a compatible entry shadowed by the typed instance of the same name (typed beats compatible)', async () => {
@@ -317,7 +318,7 @@ describe('useLLMConfig compatible provider deletion', () => {
 
     expect(mocks.updateLLMConfig).toHaveBeenCalledWith({
       default_model: 'anthropic/default-model',
-      anthropic: { anthropic: { api_key: '', models: ['default-model'] } },
+      anthropic: { anthropic: { api_key: '', models: ['default-model'], proxy_url: null } },
       chatgpt: {},
       kimi: {},
       openai_compatible: {},
@@ -357,6 +358,10 @@ describe('useLLMConfig loading errors', () => {
       models: ['model-a'],
       section: 'openai_compatible',
       tls_fingerprint: '',
+      // ADR-180: the loaded record starts untouched (null), with the masked
+      // persisted override as display-only seed when the config serves one.
+      proxy_url: null,
+      persisted_proxy_url_masked: undefined,
     })
     expect(result.providerGroups.openai_compatible).toEqual(['custom'])
   })
@@ -405,10 +410,10 @@ describe('useLLMConfig structural mutations persist immediately (no unmount drop
     expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(1)
     expect(mocks.updateLLMConfig).toHaveBeenCalledWith({
       default_model: 'anthropic/default-model',
-      anthropic: { anthropic: { api_key: '', models: ['default-model'] } },
+      anthropic: { anthropic: { api_key: '', models: ['default-model'], proxy_url: null } },
       chatgpt: {},
       kimi: {},
-      openai_compatible: { custom: { api_key: 'k', base_url: 'http://localhost:1234', models: [], tls_fingerprint: '' } },
+      openai_compatible: { custom: { api_key: 'k', base_url: 'http://localhost:1234', models: [], tls_fingerprint: '', proxy_url: null } },
       anthropic_compatible: {},
       service_models: {},
     })
@@ -438,7 +443,7 @@ describe('useLLMConfig structural mutations persist immediately (no unmount drop
     expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(1)
     expect(mocks.updateLLMConfig).toHaveBeenCalledWith({
       default_model: 'anthropic/default-model',
-      anthropic: { anthropic: { api_key: '', models: ['default-model'] } },
+      anthropic: { anthropic: { api_key: '', models: ['default-model'], proxy_url: null } },
       chatgpt: {},
       kimi: {},
       openai_compatible: {},
@@ -476,7 +481,7 @@ describe('useLLMConfig structural mutations persist immediately (no unmount drop
     expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(1)
     expect(mocks.updateLLMConfig).toHaveBeenCalledWith({
       default_model: 'anthropic/default-model',
-      anthropic: { anthropic: { api_key: '', models: ['default-model'] } },
+      anthropic: { anthropic: { api_key: '', models: ['default-model'], proxy_url: null } },
       chatgpt: {},
       kimi: {},
       openai_compatible: {},
@@ -547,7 +552,7 @@ describe('useLLMConfigSave debounced save flush', () => {
     expect(mocks.updateLLMConfig).toHaveBeenCalledTimes(1)
     expect(mocks.updateLLMConfig).toHaveBeenCalledWith({
       default_model: 'anthropic/claude-3-opus',
-      anthropic: { anthropic: { api_key: 'sk-secret', models: ['claude-3-opus'] } },
+      anthropic: { anthropic: { api_key: 'sk-secret', models: ['claude-3-opus'], proxy_url: null } },
       chatgpt: {},
       kimi: {},
       openai_compatible: {},

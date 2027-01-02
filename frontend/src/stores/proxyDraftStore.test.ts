@@ -4,7 +4,6 @@ import {
   selectProxyActive,
   isProxyEffective,
   isBypassed,
-  pinGatedByProxy,
 } from './proxyDraftStore'
 
 beforeEach(() => {
@@ -79,33 +78,6 @@ describe('isBypassed', () => {
   it('never matches on unrelated hosts or blank entries', () => {
     expect(isBypassed('google.com', list)).toBe(false)
     expect(isBypassed('localhost', ['', '   '])).toBe(false)
-  })
-})
-
-describe('pinGatedByProxy', () => {
-  const list = ['llm.lan', '*.internal']
-
-  it('gates while the proxy dials for the host', () => {
-    expect(pinGatedByProxy(true, [], 'https://llm.lan:8443/v1')).toBe(true)
-  })
-
-  it('re-arms the pin for a bypassed host (ADR-054)', () => {
-    expect(pinGatedByProxy(true, list, 'https://llm.lan:8443/v1')).toBe(false)
-    expect(pinGatedByProxy(true, list, 'https://a.internal/v1')).toBe(false)
-  })
-
-  it('is the port- and case-insensitive host comparison', () => {
-    expect(pinGatedByProxy(true, list, 'https://LLM.LAN:1234/v1')).toBe(false)
-  })
-
-  it('does not gate without an effective proxy', () => {
-    expect(pinGatedByProxy(false, list, 'https://vllm.example.com/v1')).toBe(false)
-    expect(pinGatedByProxy(null, list, 'https://vllm.example.com/v1')).toBe(false)
-  })
-
-  it('gates an unparseable/absent host on the safe side', () => {
-    expect(pinGatedByProxy(true, list, 'not-a-url')).toBe(true)
-    expect(pinGatedByProxy(true, list, undefined)).toBe(true)
   })
 })
 

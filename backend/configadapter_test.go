@@ -1089,3 +1089,52 @@ func TestToBuilderConfig_Tasks(t *testing.T) {
 		t.Errorf("MCP.Tasks.Timeout = %v for an unparseable value, want the %v default", got.MCP.Tasks.Timeout, mcpinput.DefaultTaskTimeout)
 	}
 }
+
+// The per-provider proxy override (ADR-180) must reach the builder layer
+// RAW — ${VAR} expansion happens at consumption, when the builder compiles
+// the per-provider proxy client. Providers without an override map to ""
+// (the global proxy posture), never to a neighbour's URL; every family that
+// carries proxy_url (ADR-180) is enumerated.
+func TestToBuilderConfig_ProviderProxyURL(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.LLM.OpenAICompatible = map[string]config.OpenAICompatibleConfig{
+		"selfhosted": {
+			BaseURL:  "https://llm.lan:8443/v1",
+			Models:   []string{"qwen3"},
+			ProxyURL: "${C0WRK_TEST_PROVIDER_PROXY}",
+		},
+		"plain": {
+			BaseURL: "http://127.0.0.1:1234/v1",
+			Models:  []string{"llama"},
+		},
+	}
+	cfg.LLM.AnthropicCompatible = map[string]config.AnthropicCompatibleConfig{
+		"gateway": {
+			BaseURL:  "https://claude.lan:8443",
+			Models:   []string{"claude-sonnet-4-20250514"},
+			ProxyURL: "socks5://gate.lan:1080",
+		},
+	}
+	cfg.LLM.Kimi = map[string]config.KimiConfig{
+		"kimi-main": {ProxyURL: "http://kimi-proxy.lan:3128"},
+	}
+
+	bc := ToBuilderConfig(cfg, config.PredefinedModelProfiles())
+
+	want := map[string]string{
+		"selfhosted": "${C0WRK_TEST_PROVIDER_PROXY}", // raw — expansion is the builder's job
+		"gateway":    "socks5://gate.lan:1080",
+		"kimi-main":  "http://kimi-proxy.lan:3128",
+		"plain":      "",
+	}
+	for name, wantURL := range want {
+		pc, ok := bc.LLM.ProviderConfigs[name]
+		if !ok {
+			t.Errorf("provider %q missing from BuilderConfig", name)
+			continue
+		}
+		if pc.ProxyURL != wantURL {
+			t.Errorf("ProviderConfigs[%q].ProxyURL = %q, want %q", name, pc.ProxyURL, wantURL)
+		}
+	}
+}
