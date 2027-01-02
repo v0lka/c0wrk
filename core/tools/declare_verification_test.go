@@ -89,8 +89,67 @@ func TestDeclareVerification_NotConfirmed(t *testing.T) {
 	if sink.Last().Blocked {
 		t.Errorf("sink outcome = %+v, a plain reject must not carry blocked", sink.Last())
 	}
-	if !strings.Contains(res.Content, "NOT CONFIRMED") {
-		t.Errorf("expected NOT CONFIRMED confirmation, got %q", res.Content)
+	if !strings.Contains(res.Content, "REJECTED (confirmed=false)") {
+		t.Errorf("expected REJECTED (confirmed=false) confirmation, got %q", res.Content)
+	}
+	if strings.Contains(res.Content, "NOT CONFIRMED") {
+		t.Errorf("a reject must be worded as the complete verdict it is, never as the unresolved-sounding NOT CONFIRMED: %q", res.Content)
+	}
+}
+
+// TestDeclareVerification_EchoEndsThePass pins the echo's terminal wording for
+// every verdict kind: the verdict is recorded AND the echo says the pass is
+// over and names finish as the one call left — a reject is never phrased as an
+// unresolved state the model might read as "try again" (the continuation the
+// pass guard exists to stop).
+func TestDeclareVerification_EchoEndsThePass(t *testing.T) {
+	cases := []struct {
+		name  string
+		input declareVerificationInput
+		want  []string
+	}{
+		{
+			name:  "confirmed",
+			input: declareVerificationInput{Confirmed: true, Reason: "all tests pass.", Evidence: []goal.GoalEvidence{{Type: goal.EvidenceTypeTestOutput, Ref: "go test ./...", Summary: "PASS"}}},
+			want:  []string{"CONFIRMED", "all tests pass.", "The pass is complete", "call `finish`"},
+		},
+		{
+			name:  "rejected with findings",
+			input: declareVerificationInput{Confirmed: false, Reason: "F1 open", Findings: []goal.GoalFinding{{ID: "F1", Ref: "x.go", Summary: "open"}}},
+			want:  []string{"REJECTED (confirmed=false)", "1 finding(s)", "complete verdict, not a request to try again", "The pass is complete", "call `finish`"},
+		},
+		{
+			name:  "rejected prose-only",
+			input: declareVerificationInput{Confirmed: false, Reason: "could not establish the condition"},
+			want:  []string{"REJECTED (confirmed=false)", "complete verdict, not a request to try again", "The pass is complete", "call `finish`"},
+		},
+		{
+			name:  "blocked",
+			input: declareVerificationInput{Blocked: true, Reason: "contradictory criteria"},
+			want:  []string{"BLOCKED", "contradictory criteria", "The pass is complete", "call `finish`"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tool := NewDeclareVerificationTool()
+			ctx := WithVerificationSink(context.Background(), &verifSink{})
+			input, err := json.Marshal(tc.input)
+			if err != nil {
+				t.Fatalf("marshal input: %v", err)
+			}
+			res, err := tool.Execute(ctx, input)
+			if err != nil || res.IsError {
+				t.Fatalf("Execute() = %+v, %v; want an accepted verdict", res, err)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(res.Content, want) {
+					t.Errorf("echo %q must contain %q", res.Content, want)
+				}
+			}
+			if strings.Contains(res.Content, "NOT CONFIRMED") {
+				t.Errorf("echo %q must not use the unresolved-sounding NOT CONFIRMED", res.Content)
+			}
+		})
 	}
 }
 

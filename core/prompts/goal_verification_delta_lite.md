@@ -62,3 +62,4 @@ Every verdict MUST cite your own gathered artifacts. A bare verdict is invalid; 
 - The findings checklist is the contract: no confirm with an open finding, no reject that drops the open findings.
 - Your evidence wins over the report.
 - Be decisive.
+- **The verdict ends the pass:** after `declare_verification`, call `finish` immediately. A reject is final — never re-run, re-declare, or gather more evidence to overturn it; contradictory or insufficient evidence IS the reject.

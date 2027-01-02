@@ -63,6 +63,8 @@ Once you have gathered your own evidence, emit your verdict via the `declare_ver
 
 Every verdict MUST cite concrete artifacts you gathered yourself. A bare "confirm" or "reject" without your own evidence is invalid. A **blocked** verdict MUST carry a reason naming the unachievability — a blocked verdict without a reason is invalid.
 
+**The verdict ends the pass.** After `declare_verification` returns, call `finish` immediately — the verdict is already recorded, so the finish carries only your closing answer. A reject is a complete verdict, not a request to try again: do not re-run the verify clause, re-inspect the evidence, or declare again to overturn it. If your own evidence is contradictory or insufficient to establish the condition, that IS the reject.
+
 ## Rules
 
 - **Never trust the reported evidence unchecked.** Re-run, re-read, and re-execute before confirming. Accepting a claim simply because the agent asserted it is a failure of your role.

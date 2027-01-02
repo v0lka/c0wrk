@@ -471,6 +471,17 @@ type systemPromptSpec struct {
 	// allowLiteVariants is set AND Lite is active (shell-tool substitution
 	// already applied); empty keeps the verbose directive even under Lite.
 	liteCoreDirective string
+
+	// judgeRole marks a run that ADJUDICATES rather than works — the goal
+	// verifier (specs/domains/goal-mode.md, Independent Verification). The
+	// family overlay is then the judge variant (prompts.JudgeFamilyPrompt):
+	// the worker execution directives some families carry ("never end your
+	// turn without concrete progress", "exhaustive research before
+	// modification") are omitted, because in a pass whose only exit is
+	// declare_verification → finish they read as an instruction never to
+	// finish. Every other shared section — Epistemic Discipline, injection
+	// defense, workspace, env, AGENTS.md, skills — is appended unchanged.
+	judgeRole bool
 }
 
 // buildSystemPrompt assembles the system prompt for a normal orchestrator
@@ -505,6 +516,28 @@ func buildSpecializedSystemPromptWithLite(ctx context.Context, userMessage strin
 		liteCoreDirective: liteCoreDirective,
 		specialized:       true,
 		allowLiteVariants: true,
+	})
+}
+
+// buildVerifierSystemPrompt is buildSpecializedSystemPromptWithLite for the
+// goal VERIFIER — a judge, not a working agent: the same specialized
+// composition (core directive + Lite swap + Epistemic Discipline + injection
+// defense + workspace + env + AGENTS.md + skills), except that the family
+// overlay is the judge variant (prompts.JudgeFamilyPrompt), which omits the
+// worker execution directives the OpenAI-family overlays carry. Those
+// directives — "NEVER end your turn without having made concrete progress
+// toward the goal … try an alternative approach", "exhaustive research BEFORE
+// any code modification" — are the executor's contract; in a verification
+// pass, whose whole shape is delegate → declare_verification → finish, they
+// push the model to keep working after its verdict instead of finishing it.
+// See specs/domains/goal-mode.md (Independent Verification).
+func buildVerifierSystemPrompt(ctx context.Context, userMessage string, modelMeta llm.ModelMetadata, coreDirective, liteCoreDirective string) string {
+	return buildSystemPromptWith(ctx, userMessage, modelMeta, systemPromptSpec{
+		coreDirective:     coreDirective,
+		liteCoreDirective: liteCoreDirective,
+		specialized:       true,
+		allowLiteVariants: true,
+		judgeRole:         true,
 	})
 }
 
@@ -566,12 +599,19 @@ func buildSystemPromptWith(ctx context.Context, userMessage string, modelMeta ll
 
 	// Stable prefix: core directive + family overlay + verification + injection
 	// defense + workspace + (mode + goal) + env + AGENTS.md + skills — all
-	// session-invariant and cache-friendly, identical across run types.
+	// session-invariant and cache-friendly, identical across run types. A
+	// judge run (the goal verifier) takes the judge variant of the family
+	// overlay — empty for the families whose overlay is worker directives
+	// only (the builder skips empty sections).
+	familyOverlay := prompts.FamilyPrompt("orchestrator", family)
+	if spec.judgeRole {
+		familyOverlay = prompts.JudgeFamilyPrompt(family)
+	}
 	b := prompt.NewBuilder().
 		Core(coreDirective).
 		Core(scaffold).
 		Core(fewShot).
-		Core(prompts.FamilyPrompt("orchestrator", family)).
+		Core(familyOverlay).
 		Core(prompts.VerificationMandate)
 	if ctx.Value(InjectionDefenseKey) != nil {
 		b.Core(prompts.InjectionDefense)

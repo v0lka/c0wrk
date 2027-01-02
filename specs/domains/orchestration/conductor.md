@@ -31,7 +31,10 @@ RunConductor(ctx, message, bb, availableTools, deps, plansDir)  // core/conducto
 ├─ 1. Install the system-prompt factory (ConductorConfig.SystemPrompt)
 │     ├─ Core: orchestrator system + family overlay + verification mandate
 │     │    (orchestrator system + plan context have their `{shell_tool}` placeholders
-│     │     resolved to the active platform's shell tool via prompts.SubstituteShellTool)
+│     │     resolved to the active platform's shell tool via prompts.SubstituteShellTool;
+│     │     a specialized run's factory supplies its own core directive — the goal
+│     │     verifier's buildVerifierSystemPrompt takes the JUDGE variant of the family
+│     │     overlay, prompts.JudgeFamilyPrompt, ADR-179)
 │     ├─ [Model Profiles Lite] when the active profile's system_prompt.lite is on, the verbose
 │     │    orchestrator core directive swaps to the compact OrchestratorSystemLite,
 │     │    optionally appending the reasoning scaffold and few-shot blocks. The
@@ -98,7 +101,11 @@ RunConductor(ctx, message, bb, availableTools, deps, plansDir)  // core/conducto
 │     check first, then the host's ConductorConfig.FinishGuard predicate)
 │     rejects finish while async delegations are pending (the join recipe)
 │     or while the host's precondition is unmet (the goal verifier's
-│     no-verdict gate, ADR-161 — "declare a verdict before finishing"); the
+│     no-verdict gate, ADR-161 — "declare a verdict before finishing"; the
+│     verifier pass's tool-exec pass guard covers the converse — once a
+│     verdict is recorded every call but finish (and the read_step_output
+│     poll) is refused with the call-finish nudge, and the pass's delegate
+│     launches are capped per pass, ADR-179); the
 │     executor injects a nudge and retries — finish is accepted only once
 │     each pending delegation completes or is cancelled via cancel_delegation
 │     AND the host predicate passes (no implicit join: the model waits
